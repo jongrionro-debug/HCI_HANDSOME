@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatScreen, chatStart } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -63,6 +63,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let freshChips = new Set();
   // Phase 3 chat screen (STYLEMATE_UI=chat): garment tile on the start card, mobile panel drawer, thread length.
   let startGarment = "";
+  let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
   let chatLength = 0;
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
@@ -96,7 +97,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   // ADR 0013 graph engine: 8-card multi-select grid with product-level "별로".
   const graphMode = () => Boolean(state?.graph) && isOpen();
   const chatMode = () => state?.ui === "chat" && state?.engine === "graph";
-  const chatStartShown = () => chatMode() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
+  const chatPendingShown = () => chatMode() && Boolean(chatPendingStart) && panel !== "preferences";
+  const chatStartShown = () => chatMode() && !chatPendingShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
   const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
@@ -562,18 +564,19 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
+      pending: chatPendingStart,
       overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${state.request?.final_selection && isOpen() ? graphFinalMarkup() : ""}` };
   }
   function render() {
     if (disposed) return;
     cancelDrag();
-    if (state && (chatStartShown() || chatShown())) {
+    if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.id;
       const focusData = focused ? { ...focused.dataset } : {};
       const selection = focused?.selectionStart !== undefined ? [focused.selectionStart, focused.selectionEnd] : null;
       if (chatStartShown()) startMode = "shopping";
-      root.innerHTML = chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -715,7 +718,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       updateState(result.state);
       if (result.outcome === "rejected") localError = result.error ?? result.state.error ?? { code: "invalid_input" };
       else {
-        notice = state?.graph && state.request?.mode === "shopping" ? "" : fixture ? "화면 연습에 반영했어요. 실제 저장이나 처리는 하지 않았어요." : result.outcome === "accepted" ? "입력을 접수했어요. 해석 완료와 내용 확인은 별도예요." : "변경 내용을 반영했어요.";
+        notice = (state?.graph && state.request?.mode === "shopping") || chatMode() ? "" : fixture ? "화면 연습에 반영했어요. 실제 저장이나 처리는 하지 않았어요." : result.outcome === "accepted" ? "입력을 접수했어요. 해석 완료와 내용 확인은 별도예요." : "변경 내용을 반영했어요.";
         if (["grid_feedback", "submit_feedback"].includes(outgoing.action.op)) composerOpen = false;
         if (outgoing.action.op === "start_request") {
           panel = null;
@@ -793,12 +796,18 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
         break;
-      case "new": panel = "start"; startMode = "shopping"; part = null; render(); focusMain(); break;
+      case "new": chatPendingStart = null; panel = "start"; startMode = "shopping"; part = null; render(); focusMain(); break;
       case "preferences": panel = "preferences"; part = null; render(); focusMain(); break;
       case "close-preferences": panel = null; render(); focusMain(); break;
       case "teach-preferences": panel = "start"; startMode = "onboarding"; render(); root.querySelector("#initial-text")?.focus(); break;
       case "skip-onboarding": startMode = "shopping"; render(); root.querySelector("#initial-text")?.focus(); break;
       case "cancel-start": panel = null; render(); focusMain(); break;
+      case "cancel-pending": chatPendingStart = null; panel = "start"; startMode = "shopping"; render(); focusMain(); break;
+      case "start-quick": {  // fills the occasion; the user can add a feeling before sending
+        if (!chatPendingStart) return;
+        chatPendingStart.text = chatPendingStart.text.trim() ? `${chatPendingStart.text.trim()} ${b.dataset.text}` : b.dataset.text;
+        render(); root.querySelector("#start-text")?.focus(); break;
+      }
       case "resume": {
         generation += 1; readSequence += 1; busy = true; clearTimeout(pollTimer); render();
         try { updateState(await adapter.state(b.dataset.request)); panel = null; }
@@ -963,6 +972,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (graphMode() && Boolean(root.querySelector('[data-submit="grid"]')) !== canSubmit(d)) render();
     }
     if (t.id === "initial-text") initialText[startMode] = t.value;
+    if (t.id === "start-text" && chatPendingStart) {
+      chatPendingStart.text = t.value;
+      const sendButton = root.querySelector('[data-form="chat-start"] .c-send');
+      if (sendButton) sendButton.disabled = busy || !t.value.trim();
+    }
     if (t.id === "free-situation") freeSituation = t.value;
     if (t.id === "memory-edit" && editing) editing.text = t.value;
     if (t.dataset.coordinate && part) {
@@ -985,6 +999,19 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (!form) return;
     event.preventDefault();
     if (busy || uncertain) return;
+    if (form.dataset.form === "start" && chatMode() && startMode === "shopping") {
+      // Phase 3: gender and garment only; the request starts with the user's first words (the occasion).
+      chatPendingStart = { gender: startGender, garment: form.querySelector("#target").value, text: "" };
+      panel = null; render(); root.querySelector("#start-text")?.focus();
+      return;
+    }
+    if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
+      const pending = chatPendingStart;
+      const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
+        targets: [{ target_id: "item-1", garment_type: pending.garment }], text: pending.text.trim(), gender: pending.gender || null, situation: null });
+      if (result && result.outcome !== "rejected") { chatPendingStart = null; render(); }
+      return;
+    }
     if (form.dataset.form === "start") {
       const mode = startMode;
       const result = await send({ op: "start_request", mode, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
@@ -1048,6 +1075,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (previous?.stage.hasPointerCapture(previous.id)) previous.stage.releasePointerCapture(previous.id);
   }
   function onKeydown(event) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "start-text" && chatPendingShown()) {
+      event.preventDefault();
+      if (chatPendingStart.text.trim()) root.querySelector('[data-form="chat-start"]')?.requestSubmit();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "free-text" && chatShown()) {
       event.preventDefault();  // chat composer: Enter sends, Shift+Enter is a new line
       if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();

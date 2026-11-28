@@ -61,15 +61,39 @@ export function chatStart(x) {
 function topBar(x, g) {
   const { state, esc, button } = x;
   const gender = { men: "남성", women: "여성" }[g?.gender] ?? (g ? "전체" : null);
-  const garment = g ? x.garmentLabel(state.request?.targets?.[0]?.garment_type ?? "") : null;
+  const garment = g ? x.garmentLabel(g.garment ?? state.request?.targets?.[0]?.garment_type ?? "") : null;
   const count = (g?.shortlist ?? []).length;
   return `<header class="c-top"><div class="c-top-left"><span class="c-mark" aria-label="LUMI">LUMI</span>
-      ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span><span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}</div>
+      ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span>${g.turn ? `<span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}` : ""}</div>
     <nav class="c-top-right" aria-label="주요 메뉴">
-      ${g && x.isOpen() ? button("drawer", `<span class="c-long">이해한 것 · </span>후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
+      ${g && !g.pending && x.isOpen() ? button("drawer", `<span class="c-long">이해한 것 · </span>후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
       ${button("preferences", "평소 취향", 'class="c-btn quiet"', false)}
-      ${g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
+      ${g?.pending ? button("cancel-pending", "품목 다시 고르기", 'class="c-btn ghost"', false)
+        : g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
     </nav></header>`;
+}
+
+const SITUATIONS = ["출근할 때 입을 옷이에요", "데이트에 입고 갈 거예요", "주말에 편하게 입을 거예요", "여행 갈 때 입으려고요"];
+
+/** After gender and garment: the conversation opens, but nothing is recommended until the user says the occasion. */
+export function chatPending(x) {
+  const { esc, button } = x;
+  const garment = x.garmentLabel(x.pending.garment);
+  const g = { pending: true, gender: x.pending.gender || null, garment: x.pending.garment, turn: 0, shortlist: [] };
+  const remembered = x.longTermMemories().slice(0, 3);
+  return `<div class="chat-ui">${topBar(x, g)}
+    <div class="c-body"><main class="c-thread c-solo" id="workspace" tabindex="-1" aria-label="대화">
+      ${lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. <strong>어떤 자리에서 입으실 건가요?</strong> 상황과 원하는 느낌을 편하게 말씀해 주세요.</p>
+        <p class="c-hint">예: 다음 주 발표가 있어서 단정한데 너무 딱딱하지 않은 옷이요</p>
+        ${remembered.length ? `<p class="c-hint">기억하고 있는 취향 ${remembered.length}개도 함께 참고할게요.</p>` : ""}
+        <div class="c-quick" role="group" aria-label="상황 예시">${SITUATIONS.map(s => button("start-quick", esc(s), `data-text="${esc(s)}" class="c-chip"`, x.busy)).join("")}</div>`).replace('class="c-row ', 'class="c-row c-enter ')}
+      ${x.busy ? thinking(x) : ""}
+      <div class="c-status-slot">${x.statusMarkup()}</div>
+      <form data-form="chat-start" class="c-composer" aria-label="상황 보내기">
+        <label for="start-text" class="visually-hidden">상황과 원하는 느낌</label>
+        <textarea id="start-text" rows="1" maxlength="4000" placeholder="어떤 자리에 입을 옷인지 알려 주세요" ${x.busy ? "disabled" : ""}>${esc(x.pending.text)}</textarea>
+        <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !x.pending.text.trim() ? "disabled" : ""}>${SEND_ICON}</button></form>
+    </main></div></div>`;
 }
 
 export function chatScreen(x) {
@@ -103,7 +127,7 @@ function greeting(x, g) {
   const chips = (g.memory?.chips ?? []).map(chip => button("adjust", `${esc(chip.text)}<span class="c-x" aria-hidden="true">${chip.enabled ? "끄기" : "켜기"}</span>`,
     `data-adjust="${chip.enabled ? "memory_off" : "memory_on"}" data-key="${esc(chip.memory_id)}" aria-pressed="${chip.enabled}" class="c-mem"`, !x.canFeedback())).join("");
   const line = n ? `${n.situations.length ? `지난번 ${n.situations.map(esc).join(" · ")} 때 고르신 취향` : "평소 취향"}을 참고할게요.` : "";
-  return lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. ${line} 마음에 드는 걸 누르거나 편하게 말씀해 주세요.</p>
+  return lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. <strong>어떤 자리에서 입으실 건가요?</strong> ${line}</p>
     ${chips ? `<div class="c-mems">${chips}</div>` : ""}`);
 }
 
@@ -269,6 +293,8 @@ function liveBanners(x, g) {
 
 function thinking(x) {
   const op = x.state.operation;
+  if (x.pending) return `<div class="c-row lumi" role="status" aria-live="polite"><span class="c-avatar" aria-hidden="true">L</span>
+    <span class="c-thinking"><span class="c-dots" aria-hidden="true"><i></i><i></i><i></i></span>말씀을 읽고 옷을 고르고 있어요</span></div>`;
   if (!(x.busy || op === "running" || op === "interpretation_pending" || !x.state.graph)) return "";
   return `<div class="c-row lumi" role="status" aria-live="polite"><span class="c-avatar" aria-hidden="true">L</span>
     <span class="c-thinking"><span class="c-dots" aria-hidden="true"><i></i><i></i><i></i></span>${op === "interpretation_pending" ? "말씀을 정리하고 있어요" : "옷을 고르고 있어요"}</span></div>`;
@@ -291,6 +317,9 @@ function understood(x, g) {
   const rows = [];
   const chip = (cls, label, main, removeAttrs, source) => `<li><span class="c-u ${cls}">${main ?? `<span class="c-u-label">${label}</span>`}
       ${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-u-x"`, off) : ""}</span><span class="c-u-src">${source}</span></li>`;
+  for (const s of g.situations ?? []) {  // the occasion the user described (parse / agent situations)
+    rows.push(`<li><span class="c-u confirmed"><span class="c-u-label">상황 · ${esc(s.raw || s.value)}</span></span><span class="c-u-src">말씀하신 것</span></li>`);
+  }
   for (const s of g.said ?? []) {
     const text = `${esc(s.label_ko)} · ${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`;
     rows.push(chip("fixed", text, null, `data-adjust="said_remove" data-key="${esc(s.key)}" aria-label="${text} 풀기"`, `말씀하신 것${s.strength === "hard" ? " · 꼭" : ""}`));

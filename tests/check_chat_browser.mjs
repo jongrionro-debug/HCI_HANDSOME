@@ -57,9 +57,17 @@ try {
   await snap(page, "start-mobile");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.click(".c-cta");
-  await page.waitForSelector(".c-thread");
-  await settle(page);
+  // the conversation opens but nothing is recommended until the occasion is sent
+  await page.waitForSelector("#start-text");
+  assert.equal(await page.locator(".c-card, .c-ask").count(), 0);
+  assert.equal(await page.locator('[data-form="chat-start"] .c-send').isDisabled(), true);
   assert.match(await page.locator(".c-pill").innerText(), /여성 · 상의/);
+  await snap(page, "occasion");
+  await page.click('[data-action="start-quick"]');  // 출근할 때 입을 옷이에요
+  await page.press("#start-text", "Enter");
+  await page.waitForSelector(".c-thread .c-row.user");
+  await settle(page);
+  assert.match(await page.locator(".c-row.user").first().innerText(), /출근할 때 입을 옷이에요/);
   await snap(page, "first-turn");
 
   let texts = ["깔끔한 니트로 볼래요"];
@@ -188,7 +196,9 @@ try {
   await page.waitForSelector(".c-start-card");
   await page.click('[data-action="garment"][data-garment="Top"]');
   await page.click(".c-cta");
-  await page.waitForSelector(".c-thread");
+  await page.fill("#start-text", "주말에 편하게 입을 거예요");
+  await page.press("#start-text", "Enter");
+  await page.waitForSelector(".c-thread .c-row.user");
   await settle(page);
   for (let step = 0; step < 25 && !modes.has("reason_chips"); step++) {
     const ask = page.locator(".c-ask.is-live");
