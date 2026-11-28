@@ -259,7 +259,9 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         # Values the user named (update_pi / parse PI): shown as fixed chips, x releases them
         "said": [{"key": w["key"], "feature": b["feature"], "label_ko": labels.get(b["feature"], b["feature"]),
                   "values_ko": [value_label(b["feature"], v) for v in b["values"]], "polarity": w["polarity"],
-                  "strength": w["strength"]} for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")],
+                  "strength": w["strength"]} for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
+                + [{"key": w["key"], "feature": "Price", "label_ko": labels.get("Price", "가격"), "values_ko": [_price_label(w["price"])],
+                    "polarity": "prefer", "strength": "hard"} for w in intent["wishes"] if w.get("price")],
         "situations": [{"key": s["key"], "value": s["value"], "raw": s["raw"]} for s in intent["situations"]],
         "converged": intent["converged"], "shortage": intent.get("shortage", False),
         "hidden_count": len(intent["hidden"]), "unresolved_hard_fea": intent["unresolved_hard_fea"],
@@ -292,6 +294,15 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         "ui": grid_plan.ui_mode(),
         "chat": _chat_view(service, intent),
     }
+
+
+def _price_label(price: dict[str, Any]) -> str:
+    won = lambda v: f"{v // 10000}만원" if v % 10000 == 0 else f"{v:,}원"  # noqa: E731
+    if price["op"] in ("lte", "lt"):
+        return f"{won(price['max_krw'])} 이하"
+    if price["op"] in ("gte", "gt"):
+        return f"{won(price['min_krw'])} 이상"
+    return f"{won(price['min_krw'])}~{won(price['max_krw'])}"
 
 
 def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:

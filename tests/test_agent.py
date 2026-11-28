@@ -472,6 +472,14 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(out["parse"]["wishes"][0]["source_ids"], ["e001"])
         self.assertEqual(out["critiques"][0]["step"], "step_small")
 
+    def test_request_scope_with_stray_situation_ids_is_repaired(self):
+        payload, registry = self.payload()
+        out = ag.convert({"situations": [], "tools": [{"name": "update_pi", "id": "call-1", "args": dict(
+            target_id="top", axis="Color", values=["Navy"], polarity="prefer", strength="soft", quote="네이비", content="네이비",
+            applies={"mode": "request", "situation_ids": ["s1"]}, price=None)}]}, payload, registry)
+        self.assertEqual(out["accepted"], ["update_pi"])  # an extra wrapper key does not drop the call
+        self.assertEqual(out["parse"]["wishes"][0]["applies"], {"mode": "request", "situation_ids": []})
+
     def test_schema_lists_every_tool(self):
         schema = ag.agent_schema()
         names = [item["properties"]["name"]["enum"][0] for item in schema["properties"]["tools"]["items"]["anyOf"]]

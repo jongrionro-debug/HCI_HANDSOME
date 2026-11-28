@@ -73,13 +73,16 @@ occasion|season|activity, value from situation_dictionary or "기타", raw = use
 quote = exact fragment of a cited user_text source, source_ids).
 
 tools (call only what this turn needs, in any order):
-- update_pi: a product attribute the user NAMED ("네이비", "셔츠", "슬림핏", "5만원 이하"). axis and values are
+- update_pi: a product attribute the user NAMED ("네이비", "셔츠", "슬림핏", "5만원 이하"). A garment kind the user names
+  ("니트", "셔츠", "코트", "패딩", "슬랙스") is ALWAYS update_pi on Type, never an impression hypothesis. axis and values are
   copied from registry.product_information for that target's garment (values_by_garment_type). quote = exact
   fragment of the user's text that names it. content = one Korean sentence. strength=hard only for explicit
   must/never wording. polarity avoid for "~는 싫어요/빼 주세요". Price: axis "Price", values [], price
   {op, min_krw, max_krw}. A replacement ("후드티로 바꿀래") is a new update_pi; code replaces the old value.
 - add_impression: a feeling or need that is not one attribute ("단정한데 딱딱하지 않게", "편하게", "포근한").
-  fea = tags from consumer_needs_taxonomy. hypotheses = PI readings of THIS wording: each {axis, values} with
+  quote = the SHORTEST exact fragment that carries the feeling ("단정하면서", "깔끔한"), not the whole sentence; it is
+  shown back to the user. fea = at least one tag from consumer_needs_taxonomy (the closest one; an impression without
+  a tag is dropped). hypotheses = PI readings of THIS wording: each {axis, values} with
   values from the dictionary. When one word can mean several values on one axis ("깔끔한" -> Style Minimal or
   Formal), put those values together in one hypothesis; code may then ask the user which one. Never put an
   axis the user already named in hypotheses.
@@ -122,6 +125,14 @@ def _garment(payload: dict[str, Any], target_id: Any) -> str | None:
     return target["garment_type"] if target else None
 
 
+def _applies(value: Any) -> Any:
+    """Only the self-contradicting case is repaired: a request/baseline scope never carries situation IDs.
+    A broken situation reference is left for parse to hold (a condition is never widened silently)."""
+    if isinstance(value, dict) and value.get("mode") in ("request", "baseline") and value.get("situation_ids"):
+        return {"mode": value["mode"], "situation_ids": []}
+    return value
+
+
 def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
     """Split the answer: parse v2 input (situations + wishes) and checked side proposals.
 
@@ -146,7 +157,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
     for call in raw["tools"][:MAX_TOOLS]:
         name = call.get("name") if isinstance(call, dict) else None
         args = call.get("args") if isinstance(call, dict) else None
-        if name not in TOOL_NAMES or not isinstance(args, dict) or set(call) != {"name", "args"}:
+        if name not in TOOL_NAMES or not isinstance(args, dict):  # extra wrapper keys are ignored
             drop(str(name)[:40], "tool_shape")
             continue
         target_id = args.get("target_id")
@@ -184,7 +195,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
             wishes.append({"key": key, "content": args.get("content") or args["quote"], "target_id": target_id,
                            "source_ids": ids, "quote": args["quote"], "origin": "explicit",
                            "polarity": args.get("polarity"), "strength": args.get("strength"),
-                           "applies": args.get("applies"), "pi": bindings, "fea": [], "price": price})
+                           "applies": _applies(args.get("applies")), "pi": bindings, "fea": [], "price": price})
             accepted.append(name)
         elif name == "add_impression":
             ids = _user_ids(payload, args.get("quote"))
@@ -197,7 +208,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
             key = f"w{len(wishes) + 1}"
             wishes.append({"key": key, "content": args.get("content") or args["quote"], "target_id": target_id,
                            "source_ids": ids, "quote": args["quote"], "origin": "explicit", "polarity": "prefer",
-                           "strength": args.get("strength"), "applies": args.get("applies"), "pi": [],
+                           "strength": args.get("strength"), "applies": _applies(args.get("applies")), "pi": [],
                            "fea": args["fea"], "price": None})
             hypotheses = args.get("hypotheses") if isinstance(args.get("hypotheses"), list) else []
             impressions.append({"wish_key": key, "target_id": target_id, "quote": args["quote"],

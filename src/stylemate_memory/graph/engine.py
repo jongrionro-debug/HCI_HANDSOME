@@ -627,6 +627,8 @@ class GraphEngine:
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
+        fixed = it.fixed_axes(intent)  # a value the user named now settles that axis: earlier readings of it go
+        intent["hypotheses"] = [h for h in intent["hypotheses"] if h["axis"] not in fixed.get(h["target_id"], [])]
         self._agent_visual(intent, out["visual"])
         for critique in out["critiques"][:1]:  # one "이것보다" per turn; a second one would fight the first
             reason = self._agent_critique(intent, critique, scope)
@@ -640,7 +642,7 @@ class GraphEngine:
         if quotes:
             intent["impression_note"] = quotes
         questions.log(intent, {"turn": intent["turn"], "event": "agent", "ok": True, "accepted": out["accepted"],
-                               "rejected": rejected, "ask": out["ask"]})
+                               "rejected": rejected, "ask": out["ask"], "parse_warnings": parsed["warnings"]})
 
     @staticmethod
     def _replace_named(intent: dict[str, Any], wishes: list[dict[str, Any]], impression_keys: set[str]) -> None:
