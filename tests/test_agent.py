@@ -1,0 +1,410 @@
+"""ADR 0022: the single agent call for a turn with text, its tool checks, retry and call log.
+
+A fake gateway opted in with ``agent = True`` returns fixed agent answers; no network. Synthetic lumi-pi-v5.1
+tops with v3 scores so critique and the question loop run over the real graph engine.
+"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from stylemate_memory import contracts as c
+from stylemate_memory.graph import agent as ag
+from stylemate_memory.graph.engine import graph_available
+from stylemate_memory.model_io import FakeModelGateway
+from stylemate_memory.registry import load_registry
+from tests.test_graph_engine import PNG
+
+FITS = ["Slim", "Regular", "Relaxed", "Oversized"]
+TONES = [(20.0, "Dark"), (50.0, "Medium"), (78.0, "Light")]
+
+
+def top(index):
+    pid = f"t{index:02}"
+    fit = FITS[index % 4]
+    tone_score, tone = TONES[index % 3]
+    kind = "Cardigan" if index % 2 else "Sweater"
+    return {"format_version": c.CATALOG_FORMAT_VERSION, "product_id": pid,
+            "source": {"source_id": "synthetic-agent", "url": f"https://example.invalid/{pid}",
+                       "collected_at": "2026-11-28T09:00:00+09:00"},
+            "title": f"합성 상의 {pid}", "description": "판매 상품이 아닌 에이전트 검증 fixture", "garment_type": "Top",
+            "raw_metadata": {"group": "top", "gender": "women", "pi_schema": "lumi-pi-v5.1",
+                             "type": [kind], "fit": [fit], "tone": [tone], "color": ["Beige" if index % 2 else "Navy"],
+                             "style": ["Casual" if index % 3 else "Minimal"],
+                             "pi_v3": {"price_krw": 50000 + index * 1000,
+                                       "axes": {"Fit": {"score": float(FITS.index(fit) + 1)}, "Tone": {"score": tone_score},
+                                                "Length": {"score": 2.0, "scale": "top"}}}},
+            "labels": [], "images": [{"image_id": f"image-{pid}", "kind": "local", "location": f"{pid}.png",
+                                      "source_revision": "synthetic-v1", "sha256": None, "regions": []}]}
+
+
+class AgentGateway(FakeModelGateway):
+    """Fixed agent answers in order. A callable answer receives the payload; an exception is raised."""
+
+    model = "scripted-agent"
+    agent = True
+
+    def __init__(self, answers=()):
+        super().__init__()
+        self.answers = list(answers)
+        self.calls = []
+        self.payloads = []
+
+    def complete(self, instructions, payload, schema):
+        if instructions == ag.AGENT_INSTRUCTIONS:
+            self.calls.append("agent")
+            self.payloads.append(payload)
+            answer = self.answers.pop(0) if self.answers else {"situations": [], "tools": []}
+            if isinstance(answer, Exception):
+                raise answer
+            return answer(payload) if callable(answer) else answer
+        if "candidate_id" in schema.get("properties", {}):
+            self.calls.append("choose")
+            first = payload["candidates"][0]
+            return {"candidate_id": first["id"], "mode": first["allowed"][0], "signals": [], "reason": "first"}
+        self.calls.append("other")
+        return super().complete(instructions, payload, schema)
+
+
+def user_text(payload):
+    return next(s for s in payload["sources"] if s["kind"] == "user_text")
+
+
+def tool(name, **args):
+    return {"name": name, "args": args}
+
+
+REQUEST = {"mode": "request", "situation_ids": []}
+
+
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class AgentEngineTests(unittest.TestCase):
+    def setUp(self):
+        from stylemate_memory.app import ConsumerService
+        self.temp = tempfile.TemporaryDirectory(prefix="lumi-agent-")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        images = root / "images"
+        images.mkdir()
+        records = [top(i) for i in range(12)]
+        for record in records:
+            (images / record["images"][0]["location"]).write_bytes(PNG)
+        (root / "catalog.json").write_text(json.dumps(records), encoding="utf-8")
+        self.root, self.images = root, images
+        self.serial = 0
+
+    def service(self, gateway):
+        from stylemate_memory.app import ConsumerService
+        service = ConsumerService(self.root / f"memory-{id(gateway)}.sqlite3", self.root / f"catalog-{id(gateway)}.sqlite3",
+                                  gateway, user_id="synthetic-user", image_root=self.images, engine="graph",
+                                  registry=load_registry("lumi-pi-v5.1"))
+        self.addCleanup(service.close)
+        service.import_catalog(self.root / "catalog.json")
+        service.build_catalog_maps()
+        self.svc = service
+        return service
+
+    def send(self, action, ok=True):
+        s = self.svc.state()
+        self.serial += 1
+        start = action["op"] == "start_request"
+        command = {"contract_version": c.CONTRACT_VERSION, "command_id": f"a-{self.serial}",
+                   "request_id": None if start else s["request"]["id"], "expected": None if start else s["expected"],
+                   "action": action}
+        result = self.svc.command(command)
+        if ok:
+            self.assertNotEqual(result["outcome"], "rejected", result)
+        self.svc.wait_idle()
+        return result
+
+    def start(self, text):
+        return self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
+                          "targets": [{"target_id": "top", "garment_type": "Top"}], "text": text, "gender": "women",
+                          "situation": None})
+
+    def say(self, text):
+        return self.send({"op": "submit_feedback", "round_id": None, "candidate_set_id": None, "reaction": "text_only",
+                          "selections": [], "text": text, "question_id": None})
+
+    def intent(self):
+        return self.svc._graph.intent(self.svc.state()["request"]["id"])
+
+    def log(self, event):
+        return [e for e in self.intent()["question_log"] if e.get("event") == event]
+
+    # ---- tools -------------------------------------------------------------------------------------------
+    def test_update_pi_with_quote_fixes_the_value_and_one_call_per_text_turn(self):
+        def answer(payload):
+            text = user_text(payload)
+            self.assertIn("question_candidates", payload)
+            self.assertIn("screen_products", payload)
+            return {"situations": [], "tools": [
+                tool("update_pi", target_id="top", axis="Type", values=["Cardigan"], polarity="prefer", strength="soft",
+                     quote="카디건", content="카디건을 찾는다.", applies=REQUEST, price=None)]}
+        gateway = AgentGateway([answer])
+        self.service(gateway)
+        self.start("카디건 보여 주세요")
+        intent = self.intent()
+        self.assertEqual([h["values"] for h in intent["hard"] if h["feature"] == "Type"], [["Cardigan"]])
+        cards = self.svc.state()["cards"]
+        self.assertTrue(cards)
+        self.assertEqual(gateway.calls.count("agent"), 1)
+        self.assertNotIn("choose", gateway.calls)  # the text turn used its one call
+        calls = self.log("llm_call")
+        self.assertEqual([e["kind"] for e in calls], ["agent"])
+        self.assertTrue(calls[0]["ok"])
+        self.assertIsInstance(calls[0]["ms"], int)
+
+    def test_update_pi_without_quote_or_outside_dictionary_is_rejected_alone(self):
+        gateway = AgentGateway([{"situations": [], "tools": [
+            tool("update_pi", target_id="top", axis="Fit", values=["Slim"], polarity="prefer", strength="soft",
+                 quote="슬림핏", content="슬림핏", applies=REQUEST, price=None),  # not in the text
+            tool("update_pi", target_id="top", axis="Fit", values=["Skinny"], polarity="prefer", strength="soft",
+                 quote="니트", content="니트", applies=REQUEST, price=None),  # not a Top value
+            tool("update_pi", target_id="top", axis="Type", values=["Sweater"], polarity="prefer", strength="soft",
+                 quote="니트", content="니트를 찾는다.", applies=REQUEST, price=None)]}])
+        self.service(gateway)
+        self.start("니트 찾아요")
+        agent = self.log("agent")[-1]
+        self.assertEqual(agent["accepted"], ["update_pi"])
+        self.assertEqual(sorted(r["reason"] for r in agent["rejected"]), ["quote_not_in_text", "value_not_in_dictionary"])
+        self.assertEqual([h["values"] for h in self.intent()["hard"]], [["Sweater"]])
+
+    def test_replacement_drops_the_earlier_named_value(self):
+        gateway = AgentGateway([
+            {"situations": [], "tools": [tool("update_pi", target_id="top", axis="Type", values=["Sweater"], polarity="prefer",
+                                              strength="soft", quote="니트", content="니트", applies=REQUEST, price=None)]},
+            {"situations": [], "tools": [tool("update_pi", target_id="top", axis="Type", values=["Cardigan"], polarity="prefer",
+                                              strength="soft", quote="카디건으로", content="카디건으로 바꾼다.", applies=REQUEST,
+                                              price=None)]}])
+        self.service(gateway)
+        self.start("니트 찾아요")
+        self.say("카디건으로 바꿀래요")
+        types = [h["values"] for h in self.intent()["hard"] if h["feature"] == "Type"]
+        self.assertEqual(types, [["Cardigan"]])
+        self.assertIsNone(self.svc.state()["graph"]["question"])  # no hard-conflict question
+        self.assertEqual(len(self.log("replaced")), 1)
+
+    def test_impression_hypotheses_come_from_the_agent_and_feed_the_word_question(self):
+        gateway = AgentGateway([{"situations": [], "tools": [
+            tool("add_impression", target_id="top", quote="깔끔한", content="출근용으로 깔끔한 옷을 원한다.",
+                 fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
+                 hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft", applies=REQUEST)]}])
+        self.service(gateway)
+        self.start("깔끔한 상의")
+        intent = self.intent()
+        self.assertEqual(len(intent["fea_needs"]), 1)
+        self.assertEqual([(h["axis"], h["values"]) for h in intent["hypotheses"]], [("Style", ["Minimal", "Casual"])])
+        self.assertNotIn("other", gateway.calls)  # no separate hypothesis call
+        ask = self.svc.state()["graph"]["ask"]
+        self.assertIsNotNone(ask)
+        self.assertEqual((ask["mode"], ask["term"]), ("explain_images", "깔끔한"))
+        notices = self.svc.state()["graph"]["notices"]
+        self.assertEqual(notices[0]["text"], "'깔끔한' 느낌으로 골라 봤어요.")
+
+    def test_visual_condition_is_a_chip_not_a_filter(self):
+        gateway = AgentGateway([{"situations": [], "tools": [
+            tool("add_visual_condition", target_id="top", target="큰 로고", direction="absent", strength="must",
+                 quote="큰 로고는 싫어요")]}])
+        self.service(gateway)
+        self.start("상의요. 큰 로고는 싫어요")
+        graph = self.svc.state()["graph"]
+        self.assertEqual([(v["target"], v["direction"], v["status"]) for v in graph["visual_conditions"]],
+                         [("큰 로고", "absent", "unchecked")])
+        self.assertEqual(len(self.svc.state()["cards"]), 8)  # nothing filtered before the VLM check
+        self.assertIn("큰 로고 여부는 아직 사진으로 확인하지 못했어요.", [n["text"] for n in graph["notices"]])
+        self.assertEqual(self.log("visual_condition")[-1]["status"], "unchecked")
+        vid = graph["visual_conditions"][0]["id"]
+        self.send({"op": "adjust_intent", "action": "visual_remove", "key": vid, "feature": None})
+        self.assertEqual(self.svc.state()["graph"]["visual_conditions"], [])
+
+    def test_critique_moves_from_a_screen_product_and_says_what_it_found(self):
+        state = {}
+
+        def critique(payload):
+            screen = payload["screen_products"]
+            base = next(p for p in screen if p["facts"].get("Tone") == ["Dark"])
+            state["base"] = base["product_id"]
+            return {"situations": [], "tools": [tool("critique", base_product_id=base["product_id"], axis="Tone",
+                                                     direction="up", step="large", quote="훨씬 밝게")]}
+        gateway = AgentGateway([{"situations": [], "tools": []}, critique])
+        self.service(gateway)
+        self.start("상의 보여 주세요")
+        self.say("이것보다 훨씬 밝게")
+        intent = self.intent()
+        self.assertEqual([t["axis"] for t in intent.get("v3_targets", [])], ["Tone"])
+        notice = next(n for n in self.svc.state()["graph"]["notices"] if n["kind"] == "critique")
+        self.assertTrue(notice["text"].startswith("톤만 더 밝은"), notice)
+
+    def test_critique_on_a_product_not_on_screen_is_rejected(self):
+        gateway = AgentGateway([{"situations": [], "tools": []},
+                                {"situations": [], "tools": [tool("critique", base_product_id="t99", axis="Fit", direction="up",
+                                                                  step="small", quote="이것보다")]}])
+        self.service(gateway)
+        self.start("상의 보여 주세요")
+        self.say("이것보다 여유 있게")
+        self.assertIn({"tool": "critique", "reason": "base_not_on_screen"}, self.log("agent")[-1]["rejected"])
+        self.assertFalse(self.intent().get("v3_targets"))
+
+    def test_critique_sentence_when_nothing_moves(self):
+        self.assertEqual(ag.critique_sentence("Tone", 1, False, "카디건"), "그 방향으로는 더 없어요.")
+        self.assertEqual(ag.critique_sentence("Fit", 1, True, "카디건"), "핏만 더 여유 있는 카디건을 찾았어요.")
+        self.assertEqual(ag.critique_sentence("Length", -1, True, "셔츠"), "기장만 더 짧은 셔츠를 찾았어요.")
+
+    # ---- ask_question --------------------------------------------------------------------------------------
+    def _ask_after(self, pick):
+        gateway = AgentGateway([{"situations": [], "tools": []}, pick])
+        self.service(gateway)
+        self.start("상의")
+        before = self.svc.state()["graph"]["ask"]
+        self.send({"op": "answer_question", "question_id": before["question_id"], "choice": "skip", "option_ids": [],
+                   "switch_to": None})
+        self.say("음 글쎄요 아무거나 괜찮아요")
+        return self.log("ask")[-1]["decision"], gateway
+
+    def test_ask_question_from_the_agent_is_used_when_still_listed(self):
+        def pick(payload):
+            second = payload["question_candidates"][1]  # not the rule's first: needs a true signal
+            return {"situations": [], "tools": [tool("ask_question", candidate_id=second["id"], mode=second["allowed"][0],
+                                                     signals=["split"], prompt="어떤 핏이 편하세요?")]}
+        decision, gateway = self._ask_after(pick)
+        self.assertEqual(decision["decided_by"], "llm")
+        self.assertEqual(decision["shadow"]["decided_by"], "rule")
+        self.assertFalse(decision["agree"])
+        self.assertEqual(self.svc.state()["graph"]["ask"]["prompt"], "어떤 핏이 편하세요?")
+        # Both text turns used their one agent call; the skip keeps the screen, so no mode-choice call either.
+        self.assertEqual(gateway.calls, ["agent", "agent"])
+
+    def test_ask_question_without_a_true_signal_falls_back_to_the_rule(self):
+        def pick(payload):
+            second = payload["question_candidates"][1]
+            return {"situations": [], "tools": [tool("ask_question", candidate_id=second["id"], mode=second["allowed"][0],
+                                                     signals=["unsure_repeat"], prompt="어떤 핏이 편하세요?")]}
+        decision, _ = self._ask_after(pick)
+        self.assertEqual(decision["decided_by"], "rule")
+        self.assertIn("rejected_llm", decision["reason"])
+        self.assertNotEqual(self.svc.state()["graph"]["ask"]["prompt"], "어떤 핏이 편하세요?")
+
+    def test_stale_candidate_after_the_text_changes_the_list(self):
+        def answer(payload):
+            return {"situations": [], "tools": [
+                tool("update_pi", target_id="top", axis="Type", values=["Cardigan"], polarity="prefer", strength="soft",
+                     quote="카디건", content="카디건", applies=REQUEST, price=None),
+                tool("ask_question", candidate_id="top:Type", mode="photo_chips", signals=["user_mentioned_axis"], prompt="")]}
+        gateway = AgentGateway([answer])
+        self.service(gateway)
+        self.start("카디건")
+        payload = gateway.payloads[0]
+        if "top:Type" not in {c["id"] for c in payload["question_candidates"]}:
+            self.skipTest("Type was not a candidate before the text")
+        decision = self.log("ask")[-1]["decision"]
+        self.assertEqual(decision["decided_by"], "rule")
+        self.assertIn("stale_candidate", decision["reason"])
+        self.assertEqual(decision["shadow"]["decided_by"], "rule")
+
+    def test_turn_without_text_uses_the_mode_choice_model_only(self):
+        gateway = AgentGateway([{"situations": [], "tools": []}])
+        self.service(gateway)
+        self.start("상의")
+        gateway.calls.clear()
+        ask = self.svc.state()["graph"]["ask"]
+        if ask is None:
+            self.skipTest("no question on the first grid")
+        self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [],
+                   "switch_to": None})
+        self.assertNotIn("agent", gateway.calls)
+        self.assertLessEqual(gateway.calls.count("choose"), 1)
+
+    # ---- retry and failure ---------------------------------------------------------------------------------
+    def test_malformed_answer_is_retried_once_then_succeeds(self):
+        good = {"situations": [], "tools": [tool("update_pi", target_id="top", axis="Type", values=["Sweater"],
+                                                 polarity="prefer", strength="soft", quote="니트", content="니트",
+                                                 applies=REQUEST, price=None)]}
+        gateway = AgentGateway([{"tools": "nope"}, good])
+        self.service(gateway)
+        self.start("니트")
+        self.assertEqual(gateway.calls.count("agent"), 2)
+        self.assertEqual([e["kind"] for e in self.log("llm_call")], ["agent", "agent_retry"])
+        self.assertEqual([h["values"] for h in self.intent()["hard"]], [["Sweater"]])
+        self.assertIsNone(self.svc.state()["error"])
+
+    def test_two_malformed_answers_leave_the_turn_pending_with_the_rule(self):
+        gateway = AgentGateway([{"tools": []}, {"tools": []}])
+        self.service(gateway)
+        self.start("니트")
+        self.assertEqual(gateway.calls.count("agent"), 2)
+        self.assertEqual(self.svc.state()["operation"], "interpretation_pending")
+        self.assertFalse(self.log("agent")[-1]["ok"])
+
+    def test_forged_situation_quote_fails_the_answer_as_a_whole(self):
+        forged = {"situations": [{"id": "s1", "key": "occasion", "value": "출근", "raw": "출근", "quote": "출근할 때",
+                                  "source_ids": ["e001"]}], "tools": []}
+        gateway = AgentGateway([forged, forged])
+        self.service(gateway)
+        self.start("니트 찾아요")
+        self.assertEqual(gateway.calls.count("agent"), 2)
+        self.assertEqual(self.intent()["situations"], [])
+
+    def test_provider_error_is_not_retried(self):
+        from stylemate_memory.errors import StyleMateError
+        gateway = AgentGateway([StyleMateError("provider_timeout")])
+        self.service(gateway)
+        self.start("니트")
+        self.assertEqual(gateway.calls.count("agent"), 1)
+        call = self.log("llm_call")[-1]
+        self.assertEqual((call["ok"], call["error"]), (False, "provider_timeout"))
+
+    def test_fake_gateway_keeps_parse_turn_and_rule_choice(self):
+        gateway = FakeModelGateway()
+        self.service(gateway)
+        self.start("니트")
+        self.assertEqual([e["kind"] for e in self.log("llm_call")], ["parse"])
+        self.assertTrue(all(e["decision"]["decided_by"] == "rule" for e in self.log("ask")))
+
+
+class ConvertTests(unittest.TestCase):
+    def payload(self):
+        from stylemate_memory.graph.agent import build_agent_payload
+        sources = [{"source_id": "e001", "kind": "user_text", "content": "네이비 셔츠, 큰 로고는 싫어요",
+                    "selector": {"garment_type": None, "slot_id": None}}]
+        return build_agent_payload(sources, [{"target_id": "top", "garment_type": "Top"}], load_registry("lumi-pi-v5.1"),
+                                   [], None, [{"id": "top:Fit", "kind": "gap", "axis": "Fit", "trigger": None, "term": None,
+                                               "allowed": ["photo_chips"]}], {"split": True},
+                                   [{"product_id": "p1", "target_id": "top", "facts": {"Tone": ["Dark"]}}])
+
+    def test_whole_answer_shape_and_forbidden_keys_fail(self):
+        payload, registry = self.payload()
+        for bad in ({"tools": []}, {"situations": [], "tools": [], "x": 1}, {"situations": [], "tools": [], "confirmed": True},
+                    {"situations": [], "tools": {}}, []):
+            with self.assertRaises(Exception):
+                ag.convert(bad, payload, registry)
+
+    def test_each_tool_is_checked_on_its_own(self):
+        payload, registry = self.payload()
+        out = ag.convert({"situations": [], "tools": [
+            tool("update_pi", target_id="top", axis="Color", values=["Navy"], polarity="prefer", strength="soft",
+                 quote="네이비", content="네이비", applies=REQUEST, price=None),
+            tool("update_pi", target_id="nope", axis="Color", values=["Navy"], polarity="prefer", strength="soft",
+                 quote="네이비", content="네이비", applies=REQUEST, price=None),
+            tool("add_visual_condition", target_id=None, target="큰 로고", direction="absent", strength="must", quote="큰 로고"),
+            tool("ask_question", candidate_id="top:Color", mode="text_options", signals=[], prompt=""),
+            tool("ask_question", candidate_id="top:Fit", mode="photo_chips", signals=[], prompt=""),
+            tool("ask_question", candidate_id="top:Fit", mode="photo_chips", signals=[], prompt=""),
+            tool("critique", base_product_id="p1", axis="Color", direction="up", step="small", quote="셔츠"),
+            tool("critique", base_product_id="p1", axis="Tone", direction="up", step="small", quote="셔츠"),
+            {"name": "save_memory", "args": {}}]}, payload, registry)
+        self.assertEqual(out["accepted"], ["update_pi", "add_visual_condition", "ask_question", "critique"])
+        self.assertEqual(sorted(r["reason"] for r in out["rejected"]),
+                         sorted(["unknown_target", "not_in_candidates", "second_question", "not_ordinal", "tool_shape"]))
+        self.assertEqual(out["parse"]["wishes"][0]["source_ids"], ["e001"])
+        self.assertEqual(out["critiques"][0]["step"], "step_small")
+
+    def test_schema_lists_every_tool(self):
+        schema = ag.agent_schema()
+        names = [item["properties"]["name"]["enum"][0] for item in schema["properties"]["tools"]["items"]["anyOf"]]
+        self.assertEqual(names, list(ag.TOOL_NAMES))
+
+
+if __name__ == "__main__":
+    unittest.main()

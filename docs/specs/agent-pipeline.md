@@ -2,7 +2,7 @@
 
 팀원이 낸 **tool 안**(턴당 LLM 1회 + tool)을 뼈대로 삼고, **플래너 안**(LLM 플래너가 코드가 정한 행동 중 하나를 고르는 구조)의 규칙 다섯 가지를 얹은 설계다. [Issue #18](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/18)의 "대화형으로 바꾸기" 논의에서 나왔다.
 
-**현재 상태:** 2026-11-24에 뼈대와 아래 [결정 사항](#결정-사항)을 정했고, 2026-11-28에 질문 설계 v1(1-modes·2-feedback·3-mapping, [ADR 0020](../adr/0020-question-loop-v1.md))을 이 파이프라인에 맞췄다. 이 문서가 앞으로 시스템 작업의 기준이다. 아직 구현하지 않았고 ADR로 남기지 않았다. 질문 방식·답 반영·방식 선택은 [질문 설계 작업 공간](../../research/question-design/README.md)([ADR 0017](../adr/0017-question-design-research-workspace.md))이 정해 graph 엔진의 [questions.py](../../src/stylemate_memory/graph/questions.py)에 구현했고 기본으로 켜져 있다([ADR 0020](../adr/0020-question-loop-v1.md)). 이 문서의 `ask_question`·질문 후보 계산·충분 판정은 그 실행 계약을 따른다. 나머지 tool(`update_pi`·`add_impression`·`add_visual_condition`·`critique`)과 단계별 tool은 아직 구현하지 않았다. 기존 결정 중 FEA→PI 가설은 [ADR 0006](../adr/0006-fea-to-pi-hypothesis-comparison.md), 종료 후 동의는 [ADR 0007](../adr/0007-joint-feedback-and-end-consent.md), 카탈로그는 [ADR 0014](../adr/0014-crawled-catalog-pi-v2.md), PI 축과 값 형태는 [ADR 0016](../adr/0016-pi-v3-value-shapes.md)(v3), 기억 warm start는 [ADR 0015](../adr/0015-top-memory-warm-start.md)를 따른다. 한 사용자가 이 구조 전체를 거치는 예시는 [agent-scenario.md](agent-scenario.md)에 있다.
+**현재 상태:** 2026-11-24에 뼈대와 아래 [결정 사항](#결정-사항)을 정했고, 2026-11-28에 질문 설계 v1(1-modes·2-feedback·3-mapping, [ADR 0020](../adr/0020-question-loop-v1.md))을 이 파이프라인에 맞췄다. 이 문서가 앞으로 시스템 작업의 기준이다. 2026-11-28에 ⑤ 에이전트 1회 호출과 ⑥ 검증을 구현했다([ADR 0022](../adr/0022-agent-single-call.md)): 글이 있는 턴은 실제 provider에서 에이전트를 한 번 부르고, tool 5개를 코드가 하나씩 확인한다. 질문 방식·답 반영·방식 선택은 [질문 설계 작업 공간](../../research/question-design/README.md)([ADR 0017](../adr/0017-question-design-research-workspace.md))이 정해 graph 엔진의 [questions.py](../../src/stylemate_memory/graph/questions.py)에 구현했고 기본으로 켜져 있다([ADR 0020](../adr/0020-question-loop-v1.md)). 이 문서의 `ask_question`·질문 후보 계산·충분 판정은 그 실행 계약을 따른다. `add_visual_condition`은 저장·표시만 하고 VLM 판정(시각 조건 판정·`describe_selection`)과 단계별 tool `compare_candidates`, 채팅형 화면은 아직 구현하지 않았다. 기존 결정 중 FEA→PI 가설은 [ADR 0006](../adr/0006-fea-to-pi-hypothesis-comparison.md), 종료 후 동의는 [ADR 0007](../adr/0007-joint-feedback-and-end-consent.md), 카탈로그는 [ADR 0014](../adr/0014-crawled-catalog-pi-v2.md), PI 축과 값 형태는 [ADR 0016](../adr/0016-pi-v3-value-shapes.md)(v3), 기억 warm start는 [ADR 0015](../adr/0015-top-memory-warm-start.md)를 따른다. 한 사용자가 이 구조 전체를 거치는 예시는 [agent-scenario.md](agent-scenario.md)에 있다.
 
 ## 결정 사항
 
@@ -219,5 +219,6 @@ tool 안의 7개에 `add_visual_condition` 하나를 더해 8개다. 모든 tool
 - [ ] 파일럿 뒤 상한·시간 예산이 필요한지
 - [ ] "인상"과 FEA 용어를 어떻게 맞출지 (보고서 반영)
 - [ ] 시각 조건 판정·`describe_selection`에 쓸 VLM과 판정할 상위 개수
-- [ ] 구현: 에이전트 1회 호출로 `parse_turn`과 방식 선택 LLM 합치기, `add_visual_condition`·`critique`·VLM 두 곳·`compare_candidates`, 채팅형 화면
+- [x] 구현: 에이전트 1회 호출로 `parse_turn`과 방식 선택 LLM 합치기, `add_visual_condition`(저장·표시)·`critique` ([ADR 0022](../adr/0022-agent-single-call.md), 2026-11-28)
+- [ ] 구현: VLM 두 곳·`compare_candidates`, 채팅형 화면
 - [ ] 결정 사항을 ADR로 남기기
