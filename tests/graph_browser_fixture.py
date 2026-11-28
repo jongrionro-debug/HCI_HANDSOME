@@ -1,5 +1,6 @@
 """ADR 0013 graph engine over real HTTP/SQLite with a scripted model and synthetic images."""
 import json
+import os
 import sys
 import threading
 
@@ -11,6 +12,7 @@ COLORS = {"Wide": (40, 70, 110), "Straight": (110, 80, 50), "Skinny": (60, 60, 6
 
 
 def main():
+    os.environ.setdefault("STYLEMATE_UI", "grid")  # the grid browser check; the chat check sets chat
     case = GraphEngineTests("test_turn_loop_grid_feedback_adjust_final_and_checkpoint")
     case.setUp()
     for path in sorted((case.root / "images").glob("*.png")):

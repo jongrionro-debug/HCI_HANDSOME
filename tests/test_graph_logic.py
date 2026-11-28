@@ -1,5 +1,6 @@
 """ADR 0013 pure graph logic: parse_turn v2, hypotheses, route, scoring, grid. No langgraph needed."""
 
+import os
 import random
 import unittest
 
@@ -13,6 +14,23 @@ from stylemate_memory.registry import load_registry
 REGISTRY = load_registry(c.V1_REGISTRY_VERSION)
 TARGETS = [{"target_id": "pants", "garment_type": "Pants"}]
 TEXT = "회사 발표 때 입을 편한 슬랙스, 원래 와이드핏 좋아해요"
+
+
+_UI = None
+
+
+def setUpModule():
+    """These tests describe the 8-card grid screen; the chat screen (default) has its own tests."""
+    global _UI
+    _UI = os.environ.get("STYLEMATE_UI")
+    os.environ["STYLEMATE_UI"] = "grid"
+
+
+def tearDownModule():
+    if _UI is None:
+        os.environ.pop("STYLEMATE_UI", None)
+    else:
+        os.environ["STYLEMATE_UI"] = _UI
 
 
 def payload(text=TEXT):

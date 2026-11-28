@@ -316,6 +316,9 @@ class ConsumerService:
             "memories": [], "cards": [], "reviews": [], "questions": [], "error": None,
             "comparison": None, "garment_types": self._garment_options(), "engine": self.engine,
         }
+        if self.engine == "graph":
+            from .graph.grid import ui_mode
+            result["ui"] = ui_mode()  # Phase 3: STYLEMATE_UI=chat (default) | grid
         if request_id is None:
             return result
         snapshot = self._snapshot(request_id)

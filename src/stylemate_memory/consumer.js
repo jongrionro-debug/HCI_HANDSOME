@@ -1,6 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
+import { chatScreen, chatStart } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -60,6 +61,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let ghostCards = null;
   let seenChips = { request: null, keys: new Set() };
   let freshChips = new Set();
+  // Phase 3 chat screen (STYLEMATE_UI=chat): garment tile on the start card, mobile panel drawer, thread length.
+  let startGarment = "";
+  let drawerOpen = false;
+  let chatLength = 0;
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
@@ -90,6 +95,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const canFeedback = () => isOpen() && !disabled() && state.operation !== "interpretation_pending";
   // ADR 0013 graph engine: 8-card multi-select grid with product-level "별로".
   const graphMode = () => Boolean(state?.graph) && isOpen();
+  const chatMode = () => state?.ui === "chat" && state?.engine === "graph";
+  const chatStartShown = () => chatMode() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
+  const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
   const gridSignal = d => d.selections.some(s => !isKept(s.candidate_id)) || keptIds().some(id => !d.selections.some(s => s.candidate_id === id))
@@ -550,9 +558,36 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           </form></section>
         </aside></div>`;
   }
+  function chatCtx() {
+    return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
+      startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+      askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
+      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${state.request?.final_selection && isOpen() ? graphFinalMarkup() : ""}` };
+  }
   function render() {
     if (disposed) return;
     cancelDrag();
+    if (state && (chatStartShown() || chatShown())) {
+      const focused = root.contains(document.activeElement) ? document.activeElement : null;
+      const focusId = focused?.id;
+      const focusData = focused ? { ...focused.dataset } : {};
+      const selection = focused?.selectionStart !== undefined ? [focused.selectionStart, focused.selectionEnd] : null;
+      if (chatStartShown()) startMode = "shopping";
+      root.innerHTML = chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
+        ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
+      if (target && !target.disabled) {
+        target.focus({ preventScroll: true });
+        if (selection && target.setSelectionRange) target.setSelectionRange(...selection);
+      }
+      const length = state.graph?.chat?.length ?? 0;
+      if (chatShown() && length !== chatLength) {
+        chatLength = length;  // read as animateFrom by the next render: only newer bubbles animate
+        const rows = root.querySelectorAll(".c-thread > .c-row");
+        rows[rows.length - 1]?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      }
+      return;
+    }
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     const focusId = focused?.id;
     const focusAction = focused?.dataset.action;
@@ -863,6 +898,22 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         else await send({ op: "end_request" });
         break;
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
+      case "garment": startGarment = b.dataset.garment; render(); break;
+      case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "quick": {
+        if (!canFeedback()) return;
+        d.text = b.dataset.text; d.version += 1; render();
+        root.querySelector("#feedback-form")?.requestSubmit(); break;
+      }
+      case "ask-chip": {  // reason chips on the chat screen: one tap picks the chip with that strength, a second tap clears it
+        const id = b.dataset.option;
+        const same = askPick.picks.includes(id) && (askPick.strengths[id] ?? "more") === b.dataset.strength;
+        askPick.picks = askPick.picks.filter(p => p !== id);
+        delete askPick.strengths[id];
+        if (!same) { askPick.picks.push(id); askPick.strengths[id] = b.dataset.strength; }
+        render(); break;
+      }
+      case "set-base": await send({ op: "adjust_intent", action: "set_base", key: b.dataset.product, feature: null }); break;
       case "situation":
         startSituation = startSituation === b.dataset.situation ? null : b.dataset.situation; render();
         if (startSituation === "free") root.querySelector("#free-situation")?.focus();
@@ -997,6 +1048,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (previous?.stage.hasPointerCapture(previous.id)) previous.stage.releasePointerCapture(previous.id);
   }
   function onKeydown(event) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "free-text" && chatShown()) {
+      event.preventDefault();  // chat composer: Enter sends, Shift+Enter is a new line
+      if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();
+      return;
+    }
+    if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }

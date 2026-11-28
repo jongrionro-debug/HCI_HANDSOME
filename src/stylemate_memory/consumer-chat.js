@@ -1,0 +1,337 @@
+/** Chat screen (Phase 3, STYLEMATE_UI=chat). Markup only: state, sending and events stay in consumer.js.
+ * Every control reuses an existing action (select, answer-q, ask-pick, adjust, end ...) so the server contract
+ * is the grid screen's. Bubbles come from graph_view.chat; the latest card set and the open question are live.
+ */
+const GENDERS = [["", "전체"], ["women", "여성"], ["men", "남성"]];
+const GARMENT_ICON = {
+  Top: "M8 4 3 7l2 4 3-1v10h8V10l3 1 2-4-5-3c-.6 1.8-2.1 3-4 3s-3.4-1.2-4-3z",
+  Bottom: "M7 3h10l1.2 18h-4.4L12 10l-1.8 11H5.8z",
+  Outer: "M8.5 3 4 6v15h5.5v-9L12 8l2.5 4v9H20V6l-4.5-3L12 8z",
+  Skirt: "M8 4h8l4.5 16h-17z",
+  Pants: "M7 3h10l1.2 18h-4.4L12 10l-1.8 11H5.8z",
+};
+const GARMENT_SUB = { Top: "니트 · 셔츠 · 카디건", Bottom: "슬랙스 · 데님 · 쇼츠", Outer: "코트 · 재킷 · 패딩", Skirt: "미니 · 미디 · 롱" };
+const SWITCH_LABEL = { text_options: "말로 할게요", photo_chips: "사진으로 볼게요", select_images: "사진으로 비교할게요" };
+const IMAGE_MODES = ["select_images", "photo_chips", "explain_images", "relative_adjust"];
+const QUICK = ["이런 느낌 좋아요", "조금 더 캐주얼하게", "색을 바꿔 볼래요"];
+const FACT_AXES = ["Fit", "Tone", "Length", "Color", "Texture"];
+
+const svg = (path, size = 22) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"></path></svg>`;
+const SEND_ICON = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"></path></svg>';
+const ARROW = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>';
+
+export function chatStart(x) {
+  const { state, esc, button } = x;
+  const options = (state.garment_types ?? []).filter(g => !(x.startGender === "men" && g.value === "Skirt"));
+  const garment = options.some(g => g.value === x.startGarment) ? x.startGarment : options[0]?.value;
+  const label = options.find(g => g.value === garment)?.label_ko ?? "옷";
+  const remembered = x.longTermMemories().slice(0, 4);
+  const open = state.requests.filter(r => r.mode === "shopping" && r.status === "open");
+  return `<div class="chat-ui c-start">
+    ${topBar(x, null)}
+    <main class="c-start-main" id="workspace" tabindex="-1">${x.statusMarkup()}
+      <section class="c-hero">
+        <span class="c-eyebrow">새 요청</span>
+        <h1>오늘은 어떤 옷을<br>찾아볼까요?</h1>
+        <p>누구 옷인지와 품목만 골라 주세요. 나머지는 대화하면서 사진을 보고 함께 좁혀 갈게요.</p>
+        ${remembered.length ? `<section class="c-remember" aria-label="기억하고 있는 취향"><h2>기억하고 있는 취향</h2>
+          <ul>${remembered.map(m => `<li>${esc(m.content)}</li>`).join("")}</ul>
+          <p class="c-hint">시작한 뒤 오른쪽 패널에서 하나씩 끌 수 있어요.</p></section>` : ""}
+        ${open.length ? `<section class="c-resume" aria-label="이어서 보기"><h2>이어서 보기</h2>${open.map((r, i) =>
+          button("resume", `${esc(x.garmentLabel(r.targets?.[0]?.garment_type ?? ""))} 요청 ${i + 1} 이어서 보기`, `data-request="${esc(r.id)}" class="c-btn ghost"`)).join("")}</section>` : ""}
+      </section>
+      <form class="c-start-card" data-form="start" aria-label="새 요청 시작">
+        <fieldset><legend>누구 옷을 볼까요?</legend>
+          <div class="c-seg" role="group" aria-label="성별">${GENDERS.map(([value, name]) =>
+            button("gender", name, `data-gender="${value}" aria-pressed="${x.startGender === value}" class="c-seg-btn"`, x.busy)).join("")}</div>
+        </fieldset>
+        <fieldset><legend>어떤 옷을 찾으세요?</legend>
+          <div class="c-tiles">${options.map(g => button("garment", `<span class="c-tile-icon">${svg(GARMENT_ICON[g.value] ?? GARMENT_ICON.Top, 30)}</span>
+            <span class="c-tile-text"><strong>${esc(g.label_ko)}</strong><span>${esc(GARMENT_SUB[g.value] ?? "")}</span></span>`,
+            `data-garment="${esc(g.value)}" aria-pressed="${g.value === garment}" class="c-tile"`, x.busy)).join("")}</div>
+          ${x.startGender === "men" ? '<p class="c-hint">스커트는 여성 · 전체에서 볼 수 있어요.</p>' : ""}
+        </fieldset>
+        <input type="hidden" id="target" name="target" value="${esc(garment ?? "")}">
+        <button class="c-btn primary c-cta" ${x.busy || !garment ? "disabled" : ""}>${esc(label)} 찾기 시작 ${ARROW}</button>
+        ${state.request ? button("cancel-start", "보던 대화로 돌아가기", 'class="c-btn quiet"') : ""}
+      </form>
+    </main></div>`;
+}
+
+function topBar(x, g) {
+  const { state, esc, button } = x;
+  const gender = { men: "남성", women: "여성" }[g?.gender] ?? (g ? "전체" : null);
+  const garment = g ? x.garmentLabel(state.request?.targets?.[0]?.garment_type ?? "") : null;
+  const count = (g?.shortlist ?? []).length;
+  return `<header class="c-top"><div class="c-top-left"><span class="c-mark" aria-label="LUMI">LUMI</span>
+      ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span><span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}</div>
+    <nav class="c-top-right" aria-label="주요 메뉴">
+      ${g && x.isOpen() ? button("drawer", `<span class="c-long">이해한 것 · </span>후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
+      ${button("preferences", "평소 취향", 'class="c-btn quiet"', false)}
+      ${g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
+    </nav></header>`;
+}
+
+export function chatScreen(x) {
+  const { state, button } = x;
+  // Before the first turn finishes there is no graph view yet: draw the empty conversation with "고르고 있어요".
+  const g = state.graph ?? { chat: [], turn: 0, shortlist: [], chips: [], hypotheses: [], said: [], visual_conditions: [], memory: {} };
+  if (!x.isOpen()) {
+    return `<div class="chat-ui">${topBar(x, g)}<main class="c-done" id="workspace" tabindex="-1">${x.statusMarkup()}${x.doneMarkup()}</main></div>`;
+  }
+  return `<div class="chat-ui">${topBar(x, g)}
+    <div class="c-body">
+      <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
+        ${enter(greeting(x, g), x.animateFrom === 0)}${(g.chat ?? []).map((entry, i) => enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${liveBanners(x, g)}${thinking(x)}
+        <div class="c-status-slot">${x.statusMarkup()}</div>
+        ${composer(x, g)}
+      </main>
+      ${x.drawerOpen ? button("drawer", "", 'class="c-scrim" aria-label="패널 닫기"', false) : ""}
+      <aside class="c-side" id="c-side" aria-label="이해한 것과 후보함" data-open="${x.drawerOpen}">${understood(x, g)}${tray(x, g)}</aside>
+    </div>
+    ${x.overlays()}</div>`;
+}
+
+// New bubbles slide in once; a re-render of the same conversation never replays the animation.
+const enter = (html, fresh) => fresh ? html.replace('class="c-row ', 'class="c-row c-enter ') : html;
+const lumi = (body, label = "LUMI") => `<section class="c-row lumi" aria-label="${label}"><span class="c-avatar" aria-hidden="true">L</span><div class="c-col">${body}</div></section>`;
+
+function greeting(x, g) {
+  const { esc, button } = x;
+  const garment = x.garmentLabel(x.state.request?.targets?.[0]?.garment_type ?? "");
+  const n = g.memory_notice;
+  const chips = (g.memory?.chips ?? []).map(chip => button("adjust", `${esc(chip.text)}<span class="c-x" aria-hidden="true">${chip.enabled ? "끄기" : "켜기"}</span>`,
+    `data-adjust="${chip.enabled ? "memory_off" : "memory_on"}" data-key="${esc(chip.memory_id)}" aria-pressed="${chip.enabled}" class="c-mem"`, !x.canFeedback())).join("");
+  const line = n ? `${n.situations.length ? `지난번 ${n.situations.map(esc).join(" · ")} 때 고르신 취향` : "평소 취향"}을 참고할게요.` : "";
+  return lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. ${line} 마음에 드는 걸 누르거나 편하게 말씀해 주세요.</p>
+    ${chips ? `<div class="c-mems">${chips}</div>` : ""}`);
+}
+
+function josa(word) {
+  const last = word.charCodeAt(word.length - 1);
+  return last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 ? "을" : "를";
+}
+
+function bubble(x, g, entry) {
+  const { esc } = x;
+  if (entry.role === "user") {
+    const parts = [];
+    if (entry.answer) parts.push(`<p>${esc(entry.answer)}</p>`);
+    if (entry.picks?.length) parts.push(`<div class="c-picked"><span>${entry.picks.length}벌 담았어요</span><span class="c-picked-thumbs">${entry.picks.slice(0, 4).map(p =>
+      p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
+    if (entry.all_bad) parts.push("<p>이번엔 다 별로예요</p>");
+    if (entry.text) parts.push(`<p>${esc(entry.text)}</p>`);
+    return parts.length ? `<div class="c-row user"><div class="c-user">${parts.join("")}</div></div>` : "";
+  }
+  if (entry.kind === "ask") return askBubble(x, g, entry);
+  const notices = (entry.notices ?? []).map(n => n.kind === "impression"
+    ? `<p class="c-say">${highlight(esc(n.text))}</p>`
+    : n.kind === "visual" ? `<p class="c-note">${esc(n.text)}</p>` : `<p class="c-say">${esc(n.text)}</p>`).join("");
+  const text = entry.text ? `<p class="c-say">${esc(entry.text)}</p>` : "";
+  const empty = entry.empty ? `<p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "조건에 맞는 옷이 없어요. 조건을 바꾸거나 칩을 풀어 보세요."}</p>
+    ${entry.empty === "hidden_empty" && liveSet(x, g, entry) ? x.button("adjust", "숨긴 옷 다시 보기", 'data-adjust="unhide" class="c-btn ghost"', !x.canFeedback()) : ""}` : "";
+  // An image question takes the place of the cards only while it is open: skipped or answered, the live set shows again.
+  const imageAskOpen = Boolean(g.ask && IMAGE_MODES.includes(g.ask.mode));
+  const hidden = entry.hidden_by_ask && !(liveSet(x, g, entry) && !imageAskOpen);
+  let cards = "";
+  if (entry.cards?.length && !hidden) cards = entry.kind === "compare" ? compareCards(x, g, entry) : recCards(x, g, entry);
+  const intro = entry.cards?.length && !hidden && !notices && entry.kind !== "compare"
+    ? '<p class="c-say">이런 옷은 어떠세요? 마음에 드는 걸 눌러 담아 주세요.</p>'
+    : entry.kind === "compare" && entry.cards?.length ? '<p class="c-say">후보함의 옷을 나란히 놓아 봤어요.</p>' : "";
+  if (!notices && !text && !empty && !cards && !intro) return "";
+  return lumi(`${notices}${intro}${text}${empty}${cards}`);
+}
+
+const highlight = html => html.replace(/^'([^']+)'/, (_, q) => `<mark>‘${q}’</mark>`);
+const liveSet = (x, g, entry) => entry.set_id && entry.set_id === g.set_id && x.isOpen();
+
+function recCards(x, g, entry) {
+  const { esc, button } = x;
+  const live = liveSet(x, g, entry);
+  const d = x.draft();
+  const inTray = new Set((g.shortlist ?? []).map(s => s.product_id));
+  const cards = entry.cards.map(card => {
+    const picked = live ? d.selections.some(s => s.candidate_id === card.candidate_id) : inTray.has(card.product_id);
+    const image = card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : '<span class="c-noimg">사진 없음</span>';
+    const badge = card.slot === "novel" ? '<span class="c-new">새로운 스타일</span>' : "";
+    const frame = `${image}${badge}<span class="c-check" aria-hidden="true">✓</span>`;
+    const pic = live
+      ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "빼기" : "담기"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
+      : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
+    return `<article class="c-card">${pic}<span class="c-card-title">${esc(card.title)}</span><span class="c-card-why">${esc(factLine(x, card.facts))}</span></article>`;
+  }).join("");
+  if (!live) return `<div class="c-cards past">${cards}</div>`;
+  const count = d.selections.length;
+  // Shown only when there is something to send: picks, "다 별로" (text goes through the composer).
+  const submit = count || d.allBad ? `<button type="submit" form="feedback-form" class="c-btn primary" data-submit="grid" ${x.canSubmit(d) ? "" : "disabled"}>${d.allBad ? "다른 방향으로 보기" : `${count}벌 담고 더 보기`}</button>` : "";
+  return `<div class="c-cards">${cards}</div>
+    <div class="c-card-actions" role="group" aria-label="이번 추천">${submit}
+      ${button("explore", "다른 옷 보기", 'class="c-btn ghost"', !x.canFeedback() || Boolean(count || d.text))}
+      ${button("all-bad", d.allBad ? "다 별로 취소" : "다 별로예요", `aria-pressed="${d.allBad}" class="c-btn quiet"`, !x.canFeedback())}</div>
+    <div class="c-quick" role="group" aria-label="빠른 답">${QUICK.map(q => button("quick", esc(q), `data-text="${esc(q)}" class="c-chip"`, !x.canFeedback())).join("")}</div>`;
+}
+
+function factLine(x, facts) {
+  return FACT_AXES.filter(a => facts?.[a]?.length).slice(0, 3).map(a => facts[a].map(v => x.valueLabel(a, v)).join("·")).join(" · ");
+}
+
+function compareCards(x, g, entry) {
+  const { esc, button } = x;
+  const live = liveSet(x, g, entry);
+  return `<div class="c-compare">${entry.cards.map(card => `<article class="c-cmp">
+      <div class="c-cmp-img">${card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : ""}</div>
+      <strong>${esc(card.title)}</strong>
+      <p class="c-cmp-facts"><span class="c-tag ok">확인된 속성</span>${esc(factLine(x, card.facts) || "확인된 속성이 아직 없어요")}</p>
+      ${live ? `<div class="c-cmp-actions">${button("preview-final", "이걸로 결정", `data-card="${esc(card.candidate_id)}" class="c-btn primary"`, !x.canFeedback())}
+        ${button("adjust", "빼기", `data-adjust="shortlist_remove" data-key="${esc(card.product_id)}" class="c-btn quiet"`, !x.canFeedback())}</div>` : ""}
+    </article>`).join("")}</div>
+    ${live ? `<div class="c-card-actions">${button("explore", "더 둘러볼게요", 'class="c-btn ghost"', !x.canFeedback())}</div>` : ""}`;
+}
+
+function askBubble(x, g, entry) {
+  const { esc, button } = x;
+  const live = !entry.answer && g.ask?.question_id === entry.question_id && x.isOpen();
+  const q = live ? g.ask : entry.ask;
+  if (!q) return "";
+  if (live) x.syncAsk(q.question_id);
+  const off = !live || !x.canFeedback();
+  const ans = entry.answer ?? {};
+  const pick = x.askPick();
+  const chosen = id => live ? pick.picks.includes(id) : (ans.option_ids ?? []).includes(id);
+  const done = entry.answer ? `<span class="c-done-tag">${ans.choice === "closed" ? "지나간 질문" : "답했어요"}</span>` : "";
+  const prompt = q.mode === "explain_images" && q.term ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?` : esc(q.prompt);
+  if (q.mode === "propose_compare") {
+    return lumi(`<div class="c-propose ${entry.answer ? "is-done" : ""}"><div><strong>${prompt}</strong><span>고르신 기준으로 나란히 보여 드려요.</span></div>
+      <div class="c-propose-actions">${q.options.map((o, i) => button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" class="c-btn ${i ? "outline" : "light"}" aria-pressed="${chosen(o.id)}"`, off)).join("")}</div>${done}</div>`, "LUMI 비교 제안");
+  }
+  let body = "";
+  const actions = [];
+  if (q.mode === "reason_chips") {
+    body = `<ul class="c-reasons">${q.options.map(o => {
+      const s = live ? (pick.picks.includes(o.id) ? pick.strengths[o.id] ?? "more" : null)
+        : (ans.option_ids ?? []).includes(o.id) ? ans.strengths?.[o.id] ?? "more" : null;
+      return `<li><span>${esc(o.label)}</span><span class="c-pair" role="group" aria-label="${esc(o.label)} 중요도">
+        ${button("ask-chip", "꼭 있어야 해요", `data-option="${esc(o.id)}" data-strength="only" aria-pressed="${s === "only"}" class="c-chip"`, off)}
+        ${button("ask-chip", "있으면 좋아요", `data-option="${esc(o.id)}" data-strength="more" aria-pressed="${s === "more"}" class="c-chip"`, off)}</span></li>`;
+    }).join("")}</ul>`;
+    actions.push(button("ask-submit", "확인", 'class="c-btn primary"', off || !pick.picks.length));
+  } else if (q.mode === "relative_adjust") {
+    const groups = {};
+    for (const o of q.options) (groups[o.axis] ??= []).push(o);
+    const axisName = { Fit: "핏", Tone: "톤", Length: "기장", Weight: "두께" };
+    const bases = q.base_choices?.length >= 2 ? `<div class="c-bases"><span class="c-hint">어느 옷을 기준으로 할까요?</span><div>${q.base_choices.map(c =>
+      button("set-base", c.image_url ? `<img src="${esc(c.image_url)}" alt="">` : "기준", `data-product="${esc(c.product_id)}" aria-pressed="${c.product_id === q.base?.product_id}" class="c-base-pick" aria-label="이 옷을 기준으로"`, off)).join("")}</div></div>` : "";
+    body = `<div class="c-adjust">${q.base?.image_url ? `<figure class="c-base"><img src="${esc(q.base.image_url)}" alt="기준 상품"><figcaption>기준</figcaption></figure>` : ""}
+      <div class="c-adjust-body">${bases}${Object.entries(groups).map(([axis, opts]) => `<div class="c-adjust-row"><span>${axisName[axis] ?? axis}</span>${opts.map(o =>
+        button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-chip"`, off)).join("")}</div>`).join("")}
+      ${live ? '<p class="c-hint">아래 입력창에 “이것보다 조금 더 짧게”처럼 적어도 돼요.</p>' : ""}</div></div>`;
+  } else if (q.options.some(o => o.image_url)) {
+    const pair = q.layout === "pair";
+    const multi = q.multi && !pair;
+    body = `<div class="c-photos ${pair ? "pair" : ""} n${q.options.length}">${q.options.map(o => {
+      const inner = `<span class="c-photo-img">${o.image_url ? `<img src="${esc(o.image_url)}" alt="" loading="lazy">` : ""}<span class="c-check" aria-hidden="true">✓</span></span><span class="c-photo-label">${esc(o.label)}</span>`;
+      return multi ? button("ask-pick", inner, `data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-photo"`, off)
+        : button("answer-q", inner, `data-choice="options" data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-photo"`, off);
+    }).join("")}</div>`;
+    if (multi) actions.push(button("ask-submit", "골랐어요", 'class="c-btn primary"', off || !pick.picks.length));
+    if (pair) actions.push(button("ask-both", "둘 다 좋아요", 'class="c-btn ghost"', off));
+  } else {
+    body = `<div class="c-options">${q.options.map(o => button(q.multi ? "ask-pick" : "answer-q", esc(o.label),
+      `${q.multi ? "" : 'data-choice="options"'} data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-chip"`, off)).join("")}</div>`;
+    if (q.multi) actions.push(button("ask-submit", "확인", 'class="c-btn primary"', off || !pick.picks.length));
+  }
+  const allow = q.allow ?? [];
+  if (allow.includes("neither")) actions.push(button("answer-q", q.layout === "pair" ? "둘 다 아니에요" : "다 별로예요", 'data-choice="neither" class="c-btn quiet"', off));
+  if (allow.includes("unsure")) actions.push(button("answer-q", "모르겠어요", 'data-choice="unsure" class="c-btn quiet"', off));
+  actions.push(button("answer-q", "건너뛰기", 'data-choice="skip" class="c-btn quiet"', off));
+  for (const m of q.switch_to ?? []) actions.push(button("answer-q", SWITCH_LABEL[m] ?? m, `data-choice="switch" data-mode="${esc(m)}" class="c-btn quiet"`, off));
+  return lumi(`<div class="c-ask ${live ? "is-live" : "is-done"}" data-mode="${esc(q.mode)}"><div class="c-ask-head"><p class="c-ask-q">${prompt}</p>${done}</div>${body}
+    ${live ? `<div class="c-ask-actions">${actions.join("")}</div>` : ""}</div>`, "LUMI 질문");
+}
+
+function liveBanners(x, g) {
+  const { esc, button } = x;
+  const off = !x.canFeedback();
+  const out = [];
+  if (g.reason_prompt && !g.ask) {
+    const options = g.reason_prompt.options ?? g.reason_prompt.axes.map(a => ({ feature: a.feature, label: a.label_ko }));
+    out.push(lumi(`<div class="c-ask is-live" data-mode="reason_prompt"><p class="c-ask-q">${esc(g.reason_prompt.question ?? "고르신 옷의 어떤 점이 좋았어요?")}</p><div class="c-options">
+      ${options.map(o => button("adjust", esc(o.label), `data-adjust="reason" data-feature="${esc(o.feature)}" class="c-chip"`, off)).join("")}
+      ${button("adjust", "건너뛰기", 'data-adjust="reason_skip" class="c-btn quiet"', off)}</div></div>`));
+  }
+  if (g.memory?.novelty_prompt) out.push(lumi(`<div class="c-ask is-live"><p class="c-ask-q">이번엔 새로운 스타일로 볼까요?</p><div class="c-options">
+    ${button("adjust", "네, 새롭게 볼래요", 'data-adjust="novelty_yes" class="c-chip"', off)}${button("adjust", "아니요", 'data-adjust="novelty_no" class="c-btn quiet"', off)}</div></div>`));
+  if (g.memory?.taste_prompt) out.push(lumi(`<div class="c-ask is-live"><p class="c-ask-q">“${esc(g.memory.taste_prompt.text)}”와 다르게 고르고 계세요. 취향이 바뀌었나요?</p><div class="c-options">
+    ${button("adjust", "네, 이번엔 빼 주세요", 'data-adjust="taste_yes" class="c-chip"', off)}${button("adjust", "아니요", 'data-adjust="taste_no" class="c-btn quiet"', off)}</div></div>`));
+  if (g.question && !g.ask) out.push(lumi(`<p class="c-say">${esc(g.question)}</p>`));
+  return out.join("");
+}
+
+function thinking(x) {
+  const op = x.state.operation;
+  if (!(x.busy || op === "running" || op === "interpretation_pending" || !x.state.graph)) return "";
+  return `<div class="c-row lumi" role="status" aria-live="polite"><span class="c-avatar" aria-hidden="true">L</span>
+    <span class="c-thinking"><span class="c-dots" aria-hidden="true"><i></i><i></i><i></i></span>${op === "interpretation_pending" ? "말씀을 정리하고 있어요" : "옷을 고르고 있어요"}</span></div>`;
+}
+
+function composer(x, g) {
+  const { esc } = x;
+  const d = x.draft();
+  const ask = g.ask;
+  const hint = ask && IMAGE_MODES.includes(ask.mode) ? "사진 대신 말로 답해도 돼요" : ask?.mode === "relative_adjust" ? "이것보다 어떻게 바꿀까요?" : "편하게 말씀해 주세요. 예: 소매가 너무 길지 않았으면 해요";
+  return `<form data-form="feedback" id="feedback-form" class="c-composer" aria-label="메시지 보내기">
+    <label for="free-text" class="visually-hidden">메시지</label>
+    <textarea id="free-text" rows="1" maxlength="4000" placeholder="${esc(hint)}" ${x.canFeedback() ? "" : "disabled"}>${esc(d.text)}</textarea>
+    <button type="submit" class="c-send" data-submit="grid" aria-label="보내기" ${x.canSubmit(d) ? "" : "disabled"}>${SEND_ICON}</button></form>`;
+}
+
+function understood(x, g) {
+  const { esc, button } = x;
+  const off = !x.canFeedback();
+  const rows = [];
+  const chip = (cls, label, main, removeAttrs, source) => `<li><span class="c-u ${cls}">${main ?? `<span class="c-u-label">${label}</span>`}
+      ${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-u-x"`, off) : ""}</span><span class="c-u-src">${source}</span></li>`;
+  for (const s of g.said ?? []) {
+    const text = `${esc(s.label_ko)} · ${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`;
+    rows.push(chip("fixed", text, null, `data-adjust="said_remove" data-key="${esc(s.key)}" aria-label="${text} 풀기"`, `말씀하신 것${s.strength === "hard" ? " · 꼭" : ""}`));
+  }
+  const named = new Set((g.said ?? []).filter(s => s.polarity === "prefer").flatMap(s => s.values_ko.map(v => `${s.label_ko}|${v}`)));
+  for (const c of g.chips ?? []) {
+    if (named.has(`${c.label_ko}|${c.value_label_ko ?? c.value}`)) continue;  // the value the user named is already shown
+    const label = `${esc(c.label_ko)} · ${esc(c.value_label_ko ?? c.value)}`;
+    const cls = c.pinned ? "fixed" : c.confirmed ? "confirmed" : "rising";
+    const main = button("adjust", `<span class="c-u-label">${label}</span>`, `data-adjust="${c.pinned ? "unpin" : "pin"}" data-key="${esc(c.key)}" aria-pressed="${c.pinned}" class="c-u-main" title="${c.pinned ? "고정 풀기" : "누르면 꼭 지킬게요"}"`, off);
+    const src = c.pinned ? "꼭" : c.confirmed ? "확인함" : c.evidence ? `고른 ${c.evidence.of}벌 중 ${c.evidence.with}벌` : "고른 사진";
+    rows.push(chip(cls, label, main, `data-adjust="remove" data-key="${esc(c.key)}" aria-label="${label} 빼기"`, src));
+  }
+  const chipKeys = new Set((g.chips ?? []).map(c => c.key));
+  for (const h of g.hypotheses ?? []) {
+    for (const item of h.items ?? []) {
+      if (chipKeys.has(item.key)) continue;
+      const label = `${esc(h.label_ko)} · ${esc(item.value_label_ko)}`;
+      const main = button("adjust", `<span class="c-u-label">${label}</span><span class="c-q" aria-hidden="true">?</span>`, `data-adjust="confirm" data-key="${esc(item.key)}" class="c-u-main" title="맞으면 눌러 주세요"`, off);
+      rows.push(chip("hyp", label, main, `data-adjust="hyp_drop" data-key="${esc(item.key)}" aria-label="${label} 추정 빼기"`, esc(h.reason)));
+    }
+  }
+  for (const v of g.visual_conditions ?? []) {
+    const label = `${esc(v.target)} ${v.direction === "absent" ? "없음" : "있음"}`;
+    rows.push(chip("fixed", label, null, `data-adjust="visual_remove" data-key="${esc(v.id)}" aria-label="${label} 풀기"`, `말씀하신 것 · ${v.strength === "must" ? "꼭" : "원함"} · 사진 확인 전`));
+  }
+  for (const m of g.memory?.chips ?? []) {
+    const main = button("adjust", `<span class="c-u-label">${esc(m.text)}</span>`, `data-adjust="${m.enabled ? "memory_off" : "memory_on"}" data-key="${esc(m.memory_id)}" aria-pressed="${m.enabled}" class="c-u-main" title="${m.enabled ? "이번엔 끄기" : "다시 켜기"}"`, off);
+    rows.push(chip(`memory ${m.enabled ? "" : "off"}`, "", main, null, m.enabled ? "기억 · 누르면 이번엔 꺼요" : "기억 · 꺼짐"));
+  }
+  return `<section class="c-panel" aria-labelledby="c-understood"><h2 id="c-understood">지금까지 이해한 것</h2>
+    ${rows.length ? `<ul class="c-us">${rows.join("")}</ul>` : '<p class="c-hint">대화하면서 알게 된 취향이 여기에 쌓여요.</p>'}
+    <div class="c-legend" aria-hidden="true"><span><i class="fixed"></i>꼭</span><span><i class="confirmed"></i>확인함</span><span><i class="hyp"></i>추정 · 눌러서 확인</span><span><i class="memory"></i>기억</span></div></section>`;
+}
+
+function tray(x, g) {
+  const { esc, button } = x;
+  const items = g.shortlist ?? [];
+  return `<section class="c-panel" aria-labelledby="c-tray"><div class="c-panel-head"><h2 id="c-tray">후보함</h2><span>${items.length}벌</span></div>
+    ${items.length ? `<ul class="c-tray">${items.slice().reverse().map(item => `<li><span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
+      <span class="c-tray-title">${esc(item.title)}</span>${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
+      : '<p class="c-hint">대화 속 옷을 눌러 담으면 여기에 모여요.</p>'}
+    ${button("adjust", "후보 비교하기", 'data-adjust="shortlist_compare" class="c-btn primary c-wide"', !x.canFeedback() || items.length < 2)}</section>`;
+}

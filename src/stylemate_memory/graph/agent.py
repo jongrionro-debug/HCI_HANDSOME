@@ -150,6 +150,8 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
             drop(str(name)[:40], "tool_shape")
             continue
         target_id = args.get("target_id")
+        if target_id is None and len(targets) == 1:
+            target_id = next(iter(targets))  # one item per request: a missing target means that item (FEA needs a garment)
         if name in ("update_pi", "add_impression", "add_visual_condition") and target_id is not None and target_id not in targets:
             drop(name, "unknown_target")
             continue

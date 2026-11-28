@@ -22,7 +22,7 @@
 | [Team4_mid-term_report.pdf](sources/Team4_mid-term_report.pdf) | 시스템·연구 설계 원문. 3.2~3.6: 메모리·조회·목표 Map·상품 검색·피드백, 3.7: UI, 2장·4~5장: RQ·평가 |
 | [Team4_mid-term_presentation.pdf](sources/Team4_mid-term_presentation.pdf) | 발표용 보조 자료. 보고서와 승인된 결정을 덮어쓰지 않음 |
 | [Feature Map JSON](../output/feature-map/park-2025-feature-map.json) | 논문에서 차용한 값·FEA 분류·출처·라이선스와 현재 실행 사전의 기계 판독 정본. 수집 후 확정할 PI value 사전과 구분. [CSV](../output/feature-map/park-2025-feature-map.csv)는 보기용 |
-| [ADR 목록](adr/README.md) | 결정 이유·승인·대체 관계. 현재 시스템의 직접 근거는 0006(FEA→PI 가설)·0007(종료 후 동의)·0010(수집 기반 value)·0013(graph 엔진)·0014·0016(PI v2·v3)·0015(기억 warm start)·0017(질문 설계 작업 공간)·0020(질문 루프 v1)·0021(통합 PI map v5.1 실행)·0022(에이전트 1회 호출) |
+| [ADR 목록](adr/README.md) | 결정 이유·승인·대체 관계. 현재 시스템의 직접 근거는 0006(FEA→PI 가설)·0007(종료 후 동의)·0010(수집 기반 value)·0013(graph 엔진)·0014·0016(PI v2·v3)·0015(기억 warm start)·0017(질문 설계 작업 공간)·0020(질문 루프 v1)·0021(통합 PI map v5.1 실행)·0022(에이전트 1회 호출)·0023(채팅형 화면) |
 
 두 PDF는 인계된 원본을 보존한다. 중간보고서는 20쪽·737,007 bytes·SHA-256 `97cdd6791d4aed737d3faae93d46e26ef112d06346ecef34b3a3c3af4b8a69f5`, 발표자료는 14쪽·41,281,335 bytes·SHA-256 `5b708cbef817a999fec1b1ee5ba0c2119ed7d07e9d08164b53146521bf1d2248`다.
 
@@ -66,8 +66,20 @@
 - 모델 보조(F1·F2·F4): 고른 상품이 가설 밖 축의 값을 공유하면(고른 장의 60% 이상, 최소 2장) 직전 호출 3턴 뒤 가설을 다시 만든다. 빈 결과·실패는 기존 가설을 유지한다. 종료 요약 문장은 모델이 다듬되 모든 값 이름과 거절 표현이 남은 문장만 받고, 아니면 규칙 문장을 쓴다(저장 binding은 항상 규칙 제안). 값 귀속이 안 될 때 모델이 질문 1개·선택지 2~3개(실제로 다른 축만)를 쓰고, 실패하면 축 칩 최대 3개로 묻는다. fake provider에서는 셋 다 기존 동작이다.
 - 꼭 필요한 FEA(F5): hard FEA 요구에서 나온 가설 값에 Beta 사전값 2.0을 더한다. hard 필터는 아니다.
 - 프로필 다시 쓰기(F3): `STYLEMATE_PROFILE_REWRITE=off`로 끌 수 있다. 기본은 켜짐이며, user study에서 끌지는 팀 합의·ADR 대상이다.
-- 화면(U1~U7·U9): 값은 한국어 라벨(`graph/labels.py`, 표시 전용)로 보인다. 오른쪽 패널·카드별 좋았던 점·가설 표시를 없애고, 이해 칩은 제목 줄(누르면 고정, ×는 빼기, 새 칩에 "새로"·근거 한 줄), 질문은 grid 위 배너 한 줄, 입력은 "말로 덧붙이기"를 누를 때만 연다. 종료 요약은 문장별 [평소에도]/[OO할 때만] 두 버튼이고 누르지 않은 문장은 저장하지 않는다. 다음 grid를 고르는 동안 이전 grid를 흐리게 남긴다. 평소 취향 페이지는 상황별로 묶어 보인다(끄기·지우기는 아직 없음). 디자인은 개선안의 흑백·각진 모서리·입체 버튼 값을 쓰고 웹폰트는 요청하지 않는다.
+- grid 화면(U1~U7·U9, `STYLEMATE_UI=grid`): 값은 한국어 라벨(`graph/labels.py`, 표시 전용)로 보인다. 오른쪽 패널·카드별 좋았던 점·가설 표시를 없애고, 이해 칩은 제목 줄(누르면 고정, ×는 빼기, 새 칩에 "새로"·근거 한 줄), 질문은 grid 위 배너 한 줄, 입력은 "말로 덧붙이기"를 누를 때만 연다. 종료 요약은 문장별 [평소에도]/[OO할 때만] 두 버튼이고 누르지 않은 문장은 저장하지 않는다. 다음 grid를 고르는 동안 이전 grid를 흐리게 남긴다. 평소 취향 페이지는 상황별로 묶어 보인다(끄기·지우기는 아직 없음). 디자인은 개선안의 흑백·각진 모서리·입체 버튼 값을 쓰고 웹폰트는 요청하지 않는다.
 - 미반영: F6(VLM), F7(수치 확정), F12·U8(이미지 온보딩)과 평소 취향 끄기·지우기. 화면 확인은 `tests/check_graph_browser.mjs`(합성)와 실제 상의 1,098개·fake provider 수동 캡처까지이며, 실제 DeepSeek 응답의 질문·요약 문장 품질은 확인하지 않았다.
+
+### 채팅형 화면
+
+`STYLEMATE_UI=chat`(기본)이면 쇼핑 요청을 채팅형으로 보인다([consumer-chat.js](../src/stylemate_memory/consumer-chat.js)·[consumer-chat.css](../src/stylemate_memory/consumer-chat.css), 시안은 팀 디자인 캔버스). 서버 응답(`graph_view`)과 액션은 grid 화면과 같고, 화면만 다르다.
+
+- **시작**: 성별(전체·여성·남성)과 품목(상의·하의·아우터·스커트, 남성이면 스커트 숨김)만 고른다. 상황 칩과 첫 글은 받지 않는다(글에서 상황이 나오면 parse·에이전트가 상황으로 남긴다).
+- **대화**: `graph_view.chat`이 요청의 말풍선 기록(사용자 글·질문 답·담은 옷, LUMI 결과 문장·추천·질문)이다. graph 체크포인트에 있고 요청을 지우면 함께 지운다. 답한 질문은 답한 상태로 고정되어 남는다. 질문 6개 방식과 비교 제안·비교 결과(후보함, Phase 5 전에는 확인된 속성 한 줄)가 말풍선 안에 있고, 입력창은 항상 열려 있다(Enter 보내기).
+- **추천 4장**: 질문하지 않는 턴은 4장(기억을 적용했으면 새로움 1장)이고 서버가 4장만 발행한다. 고르지 않은 카드는 귀속에서 L−1과 자동 제외 연속 횟수에 들어가므로, 화면에 안 보인 카드를 발행하지 않는다. 이미 고른 상품은 다시 보이지 않고 후보함에 있다. 카드를 눌러 체크한 뒤 [N벌 담고 더 보기] 또는 글 보내기로 한 번에 반영한다(기존 `grid_feedback`).
+- **오른쪽 패널(모바일은 서랍)**: 이해 칩 — 말한 값(`said`, 검정·× 풀기), 고정(검정)·확인(실선)·고른 사진에서 오른 값, 가설(점선 "?", 누르면 확인 L3·× 가설에서만 빼기), 시각 조건(사진 확인 전), 기억(끄기·켜기) — 과 후보함·[후보 비교하기].
+- **기준 상품 고르기**: 공통점 칩 "있으면 좋아요" 뒤 기준 이미지 조정에서 고른 상품 썸네일을 눌러 기준을 바꾼다(`adjust_intent` `set_base`).
+- **종료 요약**: 기존 제안 문장 화면을 채팅 스타일 시트로 쓴다. 저장 범위는 [평소에도]와, 글에서 상황이 나왔을 때 [OO할 때만]이다. PI 값이 품목별 사전이라 기억은 저장한 품목의 요청에만 적용된다.
+- 글꼴은 패키지에 넣은 Pretendard(SIL OFL 1.1, [fonts/](../src/stylemate_memory/fonts/))이고 외부 웹폰트 요청은 없다.
 
 ### 질문 루프
 
@@ -253,6 +265,7 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 | STYLEMATE_REGISTRY | `--registry lumi-pi-v5.1 / lumi-pi-v3 / park-2025-source-v1`, 기본 `lumi-pi-v5.1`. 카탈로그 적재·Map·서버에 같은 값을 쓴다 |
 | OPENAI_API_KEY | openai를 명시적으로 선택할 때만 조회 |
 | STYLEMATE_PROFILE_REWRITE | graph 종료 요약 뒤 프로필 다시 쓰기. 기본 on, `off`면 고른 문장을 그대로 두고 다시 묻지 않음 |
+| STYLEMATE_UI | graph 엔진의 소비자 화면. 기본 `chat`(채팅형, 추천 4장), `grid`면 이전 8장 그리드 화면. 서버는 화면이 보여 주는 장수만 발행한다(아래 [채팅형 화면](#채팅형-화면)) |
 | STYLEMATE_QUESTION_LOOP | graph 엔진의 질문 루프([questions.py](../src/stylemate_memory/graph/questions.py), [ADR 0020](adr/0020-question-loop-v1.md)). 기본 on, `off`면 질문 없이 그리드만 쓴다 |
 | STYLEMATE_ENGINE | `--engine graph / legacy`, 기본 graph. graph는 선택 의존성 `pip install -e '.[graph]'`(langgraph)이 필요하고, 없으면 안내 오류로 멈춘다. 체크포인트는 메모리 DB 옆 `<이름>.graph.sqlite3`에 둔다. `catalog-import`·`catalog-map`은 엔진과 무관하게 의존성 없이 돈다 |
 
@@ -371,6 +384,7 @@ node --test tests/test_naver_crawler.mjs
 # graph 엔진(선택 의존성, 저장소 밖 venv 예: ~/.venvs/lumi-graph)
 PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m unittest tests.test_graph_engine tests.test_graph_logic -q
 LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_graph_browser.mjs
+LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs   # 채팅형 화면, 데스크톱·모바일 캡처
 ```
 
 [graph 순수 로직 검사](../tests/test_graph_logic.py)는 의존성 없이 돌고, [graph 통합 검사](../tests/test_graph_engine.py)는 langgraph가 없으면 skip한다. CI는 graph 의존성을 설치해 두 검사를 모두 실행한다. 각본 모델과 합성 상품이므로 실제 가설 품질·추천 품질을 보이지 않는다.
@@ -399,7 +413,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_graph_browser.
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
 | 사용자 연구 | 보고서 기준 파일럿·동의/과제 안내·설문·Baseline 환경·분석 준비. 참여자 자료는 저장소 밖 관리 |
-| Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022가 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
+| Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022·0023이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
 ### 지금 할 일 (2026-11-28 기준)
 

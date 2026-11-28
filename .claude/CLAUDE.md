@@ -42,6 +42,7 @@ node tests/check_hypothesis_browser.mjs
 # graph 엔진(저장소 밖 venv)
 PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m unittest tests.test_graph_engine tests.test_graph_logic -q
 LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_graph_browser.mjs
+LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs
 ```
 
 - 단일 테스트: `PYTHONPATH=src python3 -m unittest tests.test_store -q`

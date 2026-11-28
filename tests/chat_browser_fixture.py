@@ -1,0 +1,94 @@
+"""Phase 3 chat screen over real HTTP/SQLite: synthetic lumi-pi-v5.1 tops, a scripted agent, no network.
+
+Prints {"url"} and serves until stdin gets {"op": "close"}. The scripted agent reads only a few words so the
+browser check can reach every question mode: "니트" names the Type (update_pi), "깔끔한" is an impression with
+two Style readings (add_impression -> word question), "밝게" is a critique of the first product on screen.
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+os.environ["STYLEMATE_UI"] = "chat"
+
+from stylemate_memory.app import ConsumerService  # noqa: E402
+from stylemate_memory.consumer import make_server  # noqa: E402
+from stylemate_memory.graph import agent as ag  # noqa: E402
+from stylemate_memory.model_io import FakeModelGateway  # noqa: E402
+from stylemate_memory.registry import load_registry  # noqa: E402
+from tests.consumer_browser_fixture import synthetic_image  # noqa: E402
+from tests.test_agent import REQUEST, top, tool  # noqa: E402
+
+COLORS = [(40, 44, 60), (150, 150, 150), (225, 220, 205), (120, 90, 70)]
+
+
+class ChatScriptGateway(FakeModelGateway):
+    model = "scripted-chat"
+    agent = True
+
+    def complete(self, instructions, payload, schema):
+        if instructions == ag.AGENT_INSTRUCTIONS:
+            text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
+            tools = []
+            if "니트" in text:
+                tools.append(tool("update_pi", target_id=None, axis="Type", values=["Sweater"], polarity="prefer",
+                                  strength="soft", quote="니트", content="니트를 찾는다.", applies=REQUEST, price=None))
+            if "깔끔한" in text:
+                tools.append(tool("add_impression", target_id=None, quote="깔끔한", content="깔끔한 옷을 원한다.",
+                                  fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
+                                  hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft",
+                                  applies=REQUEST))
+            if "밝게" in text and payload["screen_products"]:
+                tools.append(tool("critique", base_product_id=payload["screen_products"][0]["product_id"], axis="Tone",
+                                  direction="up", step="small", quote="밝게"))
+            return {"situations": [], "tools": tools}
+        if "candidate_id" in schema.get("properties", {}):  # like the rule: text for colour, the image comparison once allowed
+            first = payload["candidates"][0]
+            allowed = first["allowed"]
+            mode = ("photo_chips" if first.get("axis") == "Type" and "photo_chips" in allowed
+                    else "text_options" if first.get("axis") == "Color" and "text_options" in allowed
+                    else "select_images" if "select_images" in allowed else allowed[0])
+            return {"candidate_id": first["id"], "mode": mode, "signals": [], "reason": "scripted"}
+        return super().complete(instructions, payload, schema)
+
+
+def main():
+    temp = tempfile.TemporaryDirectory(prefix="lumi-chat-")
+    root = Path(temp.name)
+    images = root / "images"
+    images.mkdir()
+    records = []
+    for i in range(48):  # twins: every fact set appears twice, so two picks can share values (shared-value chips)
+        record = top(i // 2)
+        pid = f"t{i:02}"
+        record = record | {"product_id": pid, "title": f"합성 상의 {pid}",
+                           "source": record["source"] | {"url": f"https://example.invalid/{pid}"},
+                           "images": [record["images"][0] | {"image_id": f"image-{pid}", "location": f"{pid}.png"}]}
+        records.append(record)
+    for i, record in enumerate(records):
+        (images / record["images"][0]["location"]).write_bytes(synthetic_image(COLORS[i % 4], "Slim" if i % 2 else "Wide"))
+    (root / "catalog.json").write_text(json.dumps(records), encoding="utf-8")
+    service = ConsumerService(root / "memory.sqlite3", root / "catalog.sqlite3", ChatScriptGateway(), user_id="synthetic-user",
+                              image_root=images, engine="graph", registry=load_registry("lumi-pi-v5.1"))
+    service.import_catalog(root / "catalog.json")
+    service.build_catalog_maps()
+    server = make_server(service, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    print(json.dumps({"url": f"http://127.0.0.1:{server.server_port}"}), flush=True)
+    try:
+        for line in sys.stdin:
+            if json.loads(line).get("op") == "close":
+                break
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+        service.close()
+        temp.cleanup()
+
+
+if __name__ == "__main__":
+    main()

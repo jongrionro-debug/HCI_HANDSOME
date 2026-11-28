@@ -22,6 +22,11 @@ ASSETS = {
     "/consumer.css": ("consumer.css", "text/css; charset=utf-8"),
     "/consumer.js": ("consumer.js", "text/javascript; charset=utf-8"),
     "/consumer-http.js": ("consumer-http.js", "text/javascript; charset=utf-8"),
+    # Phase 3 chat screen (STYLEMATE_UI=chat) and its locally bundled Pretendard (SIL OFL 1.1, no web-font request)
+    "/consumer-chat.js": ("consumer-chat.js", "text/javascript; charset=utf-8"),
+    "/consumer-chat.css": ("consumer-chat.css", "text/css; charset=utf-8"),
+    **{f"/fonts/Pretendard-{w}.subset.woff2": (f"fonts/Pretendard-{w}.subset.woff2", "font/woff2")
+       for w in ("Regular", "Medium", "SemiBold", "Bold")},
 }
 
 
