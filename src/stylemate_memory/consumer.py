@@ -84,7 +84,10 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 if url.scheme or url.netloc or url.fragment:
                     raise StyleMateError("invalid_input")
                 query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
-                if url.path in ("/", "/index.html", "/consumer.html") and not query:
+                # ADR 0025: the entry page may carry one study condition (?condition=B|L1|L2), nothing else.
+                study = (set(query) == {"condition"} and len(query["condition"]) == 1
+                         and query["condition"][0].upper() in ("B", "L1", "L2"))
+                if url.path in ("/", "/index.html", "/consumer.html") and (not query or study):
                     # E's fixture assets stay untouched. Only the served entry
                     # chooses A's real local command/state adapter.
                     html = (root / "consumer.html").read_text(encoding="utf-8")

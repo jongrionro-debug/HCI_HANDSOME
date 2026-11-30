@@ -63,6 +63,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let freshChips = new Set();
   // Phase 3 chat screen (STYLEMATE_UI=chat): garment tile on the start card, mobile panel drawer, thread length.
   let startGarment = "";
+  // ADR 0025 study condition from the page address (?condition=B|L1|L2); the server checks it again.
+  const studyCondition = (() => {
+    const value = new URLSearchParams(globalThis.location?.search ?? "").get("condition")?.toUpperCase();
+    return ["B", "L1", "L2"].includes(value) ? value : null;
+  })();
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
   let chatLength = 0;
@@ -1123,7 +1128,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
       const pending = chatPendingStart;
       const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
-        targets: [{ target_id: "item-1", garment_type: pending.garment }], text: pending.text.trim(), gender: pending.gender || null, situation: null });
+        targets: [{ target_id: "item-1", garment_type: pending.garment }], text: pending.text.trim(), gender: pending.gender || null, situation: null,
+        ...(studyCondition ? { condition: studyCondition } : {}) });
       if (result && result.outcome !== "rejected") { chatPendingStart = null; render(); }
       return;
     }
@@ -1131,7 +1137,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const mode = startMode;
       const result = await send({ op: "start_request", mode, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
         targets: [{ target_id: "item-1", garment_type: form.querySelector("#target").value }], text: initialText[mode].trim() ? initialText[mode] : null,
-        ...(state.engine === "graph" && mode === "shopping" ? { gender: startGender || null, situation: startSituationValue() } : {}) });
+        ...(state.engine === "graph" && mode === "shopping" ? { gender: startGender || null, situation: startSituationValue(),
+          ...(studyCondition ? { condition: studyCondition } : {}) } : {}) });
       if (result && result.outcome !== "rejected") focusMain();
     }
     if (form.dataset.form === "feedback" && canFeedback()) {

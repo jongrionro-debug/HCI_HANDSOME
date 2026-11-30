@@ -434,6 +434,19 @@ class TopMemoryTests(unittest.TestCase):
         self.assertNotIn("novel", s["graph"]["slots"].values())
         self.send({"op": "adjust_intent", "action": "memory_off", "key": "unknown", "feature": None}, ok=False)
 
+    def test_study_condition_reads_no_memory_and_proposes_nothing(self):
+        """ADR 0025: a study condition starts cold even with consented memory, and the end summary keeps nothing."""
+        self.first_request("평소 네이비 상의 좋아해요", None, [("평소 네이비 레귤러 핏을 좋아해요.", "baseline")])
+        self.assertEqual(len(self.long_term()), 1)
+        self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
+                   "targets": [{"target_id": "top", "garment_type": "Top"}], "text": "평소 네이비 상의 좋아해요",
+                   "gender": "men", "situation": None, "condition": "L2"})
+        s = self.service.state()
+        self.assertEqual(s["graph"]["memory"]["chips"], [])
+        self.assertEqual((self.intent()["lt_memories"], self.intent()["priors"]), ([], []))
+        self.assertNotIn("novel", s["graph"]["slots"].values())
+        self.assertEqual(self.summary("prepare")["proposals"], [])
+
     def test_free_situation_link_situation_priority_and_novelty_prompt(self):
         self.first_request("평소 네이비 좋아하고 회식엔 오버사이즈", {"kind": "free", "text": "팀 회식"},
                            [("평소 네이비 레귤러 핏을 좋아해요.", "baseline"), ("회식 때는 오버사이즈 핏을 좋아해요.", "situation")])
@@ -667,6 +680,115 @@ class PIV3RuntimeTests(unittest.TestCase):
             self.assertFalse(s["graph"]["question_loop"])
             self.assertIsNone(s["graph"]["ask"])
             self.assertEqual(len(s["cards"]), 8)
+
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class StudyConditionTests(unittest.TestCase):
+    """ADR 0025: B (no questions, no contrast credit, no panel), L1 (+ questions), L2 (+ panel); all without memory."""
+
+    setUp = PIV3RuntimeTests.setUp
+    send = GraphEngineTests.send
+    grid = GraphEngineTests.grid
+    intent = PIV3RuntimeTests.intent
+
+    def start(self, condition, ok=True):
+        action = {"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
+                  "targets": [{"target_id": "t", "garment_type": "Top"}], "text": None, "gender": "men", "situation": None}
+        if condition is not None:
+            action["condition"] = condition
+        return self.send(action, ok=ok)
+
+    def pick_pair(self):
+        cards = self.intent()["last_grid"]["cards"]
+        pair = next((a, b) for a in cards for b in cards if a["candidate_id"] < b["candidate_id"]
+                    and a["facts"].get("Type") == b["facts"].get("Type") and a["facts"].get("Color") == b["facts"].get("Color"))
+        self.send(self.grid(selections=[{"target_id": "t", "candidate_id": c["candidate_id"], "part_ref": None} for c in pair]))
+        return pair
+
+    def pin(self):
+        from stylemate_memory.graph import intent as it
+        from stylemate_memory.graph import scoring
+        key = scoring.score_key("t", it.scope_of(self.intent()), "Type", "Shirt")
+        set_id = self.service.state()["graph"]["set_id"]
+        self.send({"op": "adjust_intent", "action": "pin", "key": key, "feature": None})
+        return key, set_id
+
+    def test_b_has_no_questions_no_contrast_credit_and_no_panel(self):
+        self.start("B")
+        g = self.service.state()["graph"]
+        self.assertEqual((g["condition"], g["panel"]), ("B", False))
+        self.assertIsNone(g["ask"])
+        self.assertEqual(len(self.service.state()["cards"]), 8)
+        pair = self.pick_pair()
+        g, intent = self.service.state()["graph"], self.intent()
+        self.assertIsNone(g["ask"])  # L1/L2 would ask the shared-value chips here
+        self.assertIsNone(g["reason_prompt"])
+        self.assertEqual(intent["exposures"], {})  # no image-contrast pass at all
+        self.assertEqual({s["product_id"] for s in g["shortlist"]}, {c["product_id"] for c in pair})  # picks still fill the shortlist
+        key, set_id = self.pin()
+        self.assertEqual(self.intent()["pinned"], [])  # no panel to edit
+        self.assertEqual(self.service.state()["graph"]["set_id"], set_id)
+        self.assertFalse(any(e["event"] == "ask" for e in self.intent()["question_log"]))
+
+    def test_hard_fea_blocks_the_final_pick_only_where_it_can_be_asked(self):
+        """ADR 0025 B: FEA hypotheses count as "원함" without a question, so a hard FEA need cannot block the pick."""
+        from unittest import mock
+        for condition, ok in (("B", True), ("L2", False)):
+            self.start(condition)
+            if condition == "L2":
+                self.answer_skip()
+            pair = self.pick_pair()
+            snapshot = self.service.inspect_request(self.service.state()["request"]["id"])["snapshot"]
+            active = next(r for r in snapshot["rounds"] if r["status"] == "active")
+            final = next(c for c in self.intent()["last_grid"]["cards"] if c["product_id"] == pair[0]["product_id"])
+            real = self.service._graph.intent
+            with mock.patch.object(self.service._graph, "intent", lambda rid: (real(rid) or {}) | {"unresolved_hard_fea": True}):
+                result, _ = self.send({"op": "select_final", "candidate_set_ref": active["candidate_set_ref"],
+                                       "candidate_id": final["candidate_id"]}, ok=ok)
+            if not ok:
+                self.assertEqual(result["outcome"], "rejected")
+            self.send({"op": "end_request"})
+
+    def test_l1_asks_but_has_no_panel(self):
+        self.start("L1")
+        g = self.service.state()["graph"]
+        self.assertEqual((g["condition"], g["panel"]), ("L1", False))
+        self.assertEqual(g["ask"]["mode"], "photo_chips")
+        self.answer_skip()
+        self.pick_pair()
+        self.assertEqual(self.service.state()["graph"]["ask"]["mode"], "reason_chips")
+        self.pin()
+        self.assertEqual(self.intent()["pinned"], [])
+
+    def test_l2_asks_and_the_panel_edits(self):
+        self.start("L2")
+        g = self.service.state()["graph"]
+        self.assertEqual((g["condition"], g["panel"]), ("L2", True))
+        self.assertIsNotNone(g["ask"])
+        key, _ = self.pin()
+        self.assertEqual(self.intent()["pinned"], [{"key": key}])
+
+    def test_normal_lumi_env_default_and_invalid_condition(self):
+        import os
+        from unittest import mock
+        self.start(None)
+        g = self.service.state()["graph"]
+        self.assertNotIn("condition", g)  # the normal LUMI view keeps its fields
+        self.assertNotIn("panel", g)
+        self.send({"op": "end_request"})
+        with mock.patch.dict(os.environ, {"LUMI_STUDY_CONDITION": "b"}):
+            self.start(None)
+            self.assertEqual(self.service.state()["graph"]["condition"], "B")
+            self.send({"op": "end_request"})
+            self.start("L1")  # the page's condition wins over the server default
+            self.assertEqual(self.service.state()["graph"]["condition"], "L1")
+            self.send({"op": "end_request"})
+        result, _ = self.start("L3", ok=False)
+        self.assertEqual(result["outcome"], "rejected")
+
+    def answer_skip(self):
+        ask = self.service.state()["graph"]["ask"]
+        self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [], "switch_to": None})
+
 
 if __name__ == "__main__":
     unittest.main()

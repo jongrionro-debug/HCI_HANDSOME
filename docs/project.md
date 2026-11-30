@@ -279,6 +279,7 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 | OPENAI_API_KEY | openai를 명시적으로 선택할 때만 조회 |
 | STYLEMATE_PROFILE_REWRITE | graph 종료 요약 뒤 프로필 다시 쓰기. 기본 on, `off`면 고른 문장을 그대로 두고 다시 묻지 않음 |
 | STYLEMATE_UI | graph 엔진의 소비자 화면. 기본 `chat`(채팅형, 추천 4장), `grid`면 이전 8장 그리드 화면. 서버는 화면이 보여 주는 장수만 발행한다(아래 [채팅형 화면](#채팅형-화면)) |
+| LUMI_STUDY_CONDITION | 실험 조건 기본값 `B / L1 / L2`([ADR 0025](adr/0025-rq-and-three-condition-study.md)). 없으면 일반 LUMI(L2와 같은 화면). 페이지 주소 `?condition=B|L1|L2`가 요청마다 이 값보다 우선한다 |
 | STYLEMATE_QUESTION_LOOP | graph 엔진의 질문 루프([questions.py](../src/stylemate_memory/graph/questions.py), [ADR 0020](adr/0020-question-loop-v1.md)). 기본 on, `off`면 질문 없이 그리드만 쓴다 |
 | STYLEMATE_ENGINE | `--engine graph / legacy`, 기본 graph. graph는 선택 의존성 `pip install -e '.[graph]'`(langgraph)이 필요하고, 없으면 안내 오류로 멈춘다. 체크포인트는 메모리 DB 옆 `<이름>.graph.sqlite3`에 둔다. `catalog-import`·`catalog-map`은 엔진과 무관하게 의존성 없이 돈다 |
 
@@ -375,7 +376,8 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
   | L1 가설 질문 | B + 가설 질문(이미지 대조·사진·글 선택지)과 이미지 선택의 대조 귀속. 패널 숨김 |
   | L2 LUMI 전체 | L1 + 우측 이해 패널(빼기·고정·추정 확인). 지금 채팅 화면이 L2다 |
 
-- **구현 상태:** 조건 B·L1을 고르는 설정, 심어 둔 오해 주입, 결정 로그에서 RQ별 지표를 뽑는 스크립트는 main에 아직 없다.
+- **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
+- **구현 상태:** 심어 둔 오해 주입과 결정 로그에서 RQ별 지표를 뽑는 스크립트는 아직 없다.
 - **심어 둔 오해:** 세 조건 모두 같은 시점에 의도 카드에 없는 PI 값 하나를 "꼭"으로 넣고 발견·수정을 잰다. 과제 뒤 디브리핑한다.
 - **측정:** RQ1은 최종 상품의 의도 적합도(참가자 평정, 의도 카드 PI 만족 비율)·구체화·이해받는 느낌·Raw NASA-TLX와 가설 확인·기각 비율·턴 수. RQ2는 오해 발견률·수정 시간·통제감·투명성·신뢰와 L2 패널 조작 로그. 공통으로 SUS와 짧은 인터뷰.
 - **분석:** 계획한 비교 B↔L1, L1↔L2. Wilcoxon 부호 순위(발견률은 McNemar)·효과크기·측정 묶음별 Holm 보정, 인터뷰 주제 분석.
@@ -433,7 +435,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
-| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정·오해 주입·지표 추출 구현, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
+| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정은 구현([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)). 오해 주입·지표 추출 구현, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
 | Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022·0023이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
 ### 지금 할 일 (2026-11-28 기준)

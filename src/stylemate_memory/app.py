@@ -428,7 +428,7 @@ class ConsumerService:
                 if self._graph is not None and action["mode"] == "shopping":
                     from .graph.service import start_info as graph_start_info
                     start_info = graph_start_info(action)
-                elif action.get("gender") is not None or action.get("situation") is not None:
+                elif action.get("gender") is not None or action.get("situation") is not None or action.get("condition") is not None:
                     raise StyleMateError("invalid_input")
                 request = self._store.start_request(self.user_id, input_id=self._step(command_id, "start"),
                     text=action["text"], timezone=action["timezone"], mode=action["mode"], targets=action["targets"],
@@ -548,7 +548,7 @@ class ConsumerService:
             raise StyleMateError("invalid_input")
         optional = {"text"} if action["op"] == "respond_comparison" and "text" in action else set()
         if action["op"] == "start_request":
-            optional = {k for k in ("gender", "situation") if k in action}
+            optional = {k for k in ("gender", "situation", "condition") if k in action}
         if action["op"] == "grid_feedback" and "liked" in action:
             optional = {"liked"}
         if action["op"] == "answer_question" and "strengths" in action:

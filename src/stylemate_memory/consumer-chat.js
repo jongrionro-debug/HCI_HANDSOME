@@ -65,10 +65,11 @@ function topBar(x, g) {
   const gender = { men: "남성", women: "여성" }[g?.gender] ?? (g ? "전체" : null);
   const garment = g ? x.garmentLabel(g.garment ?? state.request?.targets?.[0]?.garment_type ?? "") : null;
   const count = (g?.shortlist ?? []).length;
+  const panel = g?.panel !== false;  // ADR 0025: B and L1 have no understanding panel
   return `<header class="c-top"><div class="c-top-left"><img class="c-logo" src="/brand/lumi-logo.png" alt="LUMI" width="96" height="36">
       ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span>${g.turn ? `<span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}` : ""}</div>
     <nav class="c-top-right" aria-label="주요 메뉴">
-      ${g && !g.pending && x.isOpen() ? button("drawer", `<span class="c-long">이해한 것 · </span>후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
+      ${g && !g.pending && x.isOpen() ? button("drawer", `${panel ? '<span class="c-long">이해한 것 · </span>' : ""}후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
       ${g?.pending ? button("cancel-pending", "품목 다시 고르기", 'class="c-btn ghost"', false)
         : g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
     </nav></header>`;
@@ -122,7 +123,7 @@ function recap(x, g) {
   const picked = (g.chips ?? []).filter(c => c.pinned || c.confirmed).map(c => `${esc(c.label_ko)} ${esc(c.value_label_ko ?? c.value)}`);
   const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
   const pills = [...named, ...picked].map(t => `<li class="c-p confirmed"><span class="c-p-text">${t}</span></li>`).join("");
-  const understood = situation || pills ? `<div class="c-wrap-sec"><span class="c-wrap-label">이해한 것</span>
+  const understood = (situation || pills) && g.panel !== false ? `<div class="c-wrap-sec"><span class="c-wrap-label">이해한 것</span>
     ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}${pills ? `<ul class="c-ps">${pills}</ul>` : ""}</div>` : "";
   return `${decided}${trayHtml}${understood}`;
 }
@@ -162,7 +163,7 @@ export function chatScreen(x) {
         ${composer(x, g)}
       </main>
       ${x.drawerOpen ? button("drawer", "", 'class="c-scrim" aria-label="패널 닫기"', false) : ""}
-      <aside class="c-side" id="c-side" aria-label="이해한 것과 후보함" data-open="${x.drawerOpen}">${understood(x, g)}${tray(x, g)}</aside>
+      <aside class="c-side" id="c-side" aria-label="${g.panel === false ? "후보함" : "이해한 것과 후보함"}" data-open="${x.drawerOpen}">${g.panel === false ? "" : understood(x, g)}${tray(x, g)}</aside>
     </div>
     ${x.overlays()}</div>`;
 }

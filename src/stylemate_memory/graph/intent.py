@@ -33,7 +33,29 @@ def new_intent(request_id: str, targets: list[dict[str, Any]]) -> dict[str, Any]
         "shortlist": [], "pick_history": [], "hyp_turn": 0, "compare_mode": False, "clarify": None,
         # Question loop seam (graph/questions.py): the open question, asked axes and the decision log.
         "ask": None, "asked": [], "question_log": [], "answer_changed": False,
+        # ADR 0025 study condition (B / L1 / L2), set once at the start; None = the normal LUMI.
+        "condition": None,
     }
+
+
+
+# ADR 0025: B = plain conversational recommender, L1 = + hypothesis questions, L2 = + the understanding panel.
+# Every study condition runs without memory (no warm start, no end-summary proposals).
+CONDITIONS = ("B", "L1", "L2")
+
+
+def condition(intent: dict[str, Any]) -> str | None:
+    return intent.get("condition")
+
+
+def asks(intent: dict[str, Any]) -> bool:
+    """Hypothesis questions, image-contrast credit and photo-style hypotheses (off in B)."""
+    return condition(intent) != "B"
+
+
+def panel(intent: dict[str, Any]) -> bool:
+    """The "지금까지 이해한 것" panel and its edits (L2 and the normal LUMI only)."""
+    return condition(intent) not in ("B", "L1")
 
 
 def scope_of(intent: dict[str, Any]) -> str:
