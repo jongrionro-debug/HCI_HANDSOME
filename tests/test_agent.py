@@ -437,8 +437,100 @@ class ChatViewTests(AgentHarness):
         chat = self.svc.state()["graph"]["chat"]
         entry = next(e for e in chat if e.get("question_id") == ask["question_id"])
         self.assertEqual(entry["answer"]["choice"], "skip")
-        self.assertEqual(chat[-1]["role"], "user")
-        self.assertEqual(chat[-1]["answer"], "건너뛸게요")
+        # The answer comes right after its question, and the cards that waited under it come after the answer.
+        user = max(i for i, e in enumerate(chat) if e["role"] == "user")
+        self.assertEqual(chat[user]["answer"], "건너뛸게요")
+        self.assertGreater(user, chat.index(entry))
+        live = next(i for i, e in enumerate(chat) if e.get("set_id") == self.svc.state()["graph"]["set_id"])
+        self.assertGreater(live, user)
+        self.assertFalse(chat[live]["hidden_by_ask"])
+
+    def grid(self, **kw):
+        s = self.svc.state()
+        snapshot = self.svc.inspect_request(s["request"]["id"])["snapshot"]
+        active = next(r for r in snapshot["rounds"] if r["status"] == "active")
+        return {"op": "grid_feedback", "round_id": active["id"], "candidate_set_id": s["graph"]["set_id"],
+                "selections": [], "dislikes": [], "similar": None, "all_bad": False, "text": None, "question_id": None} | kw
+
+    def test_picks_in_chat_ask_no_reason_question_and_cards_say_why(self):
+        gateway = AgentGateway([self.named()])
+        self.service(gateway)
+        self.start("니트 찾아요")
+        cards = self.svc.state()["graph"]["chat"][-1]["cards"]
+        knits = [c for c in cards if c["facts"].get("Type") == ["Sweater"]]
+        self.assertTrue(knits and all(c["why"] == "말씀하신 스웨터·니트" for c in knits))  # tied to the user's words
+        card = self.svc.state()["cards"][0]
+        calls = len(gateway.calls)
+        self.send(self.grid(selections=[{"target_id": "top", "candidate_id": card["candidate_id"], "part_ref": None}]))
+        graph = self.svc.state()["graph"]
+        self.assertIsNone(graph["reason_prompt"])  # no "어떤 점이 좋았어요?" (and no model call for it)
+        self.assertNotIn("other", gateway.calls[calls:])  # the F4 clarify call is gone (a question-mode choice may run)
+        self.assertFalse(any(e.get("kind") == "reason" for e in graph["chat"]))
+
+    def test_a_question_is_always_followed_by_a_recommendation_screen(self):
+        from stylemate_memory.graph import questions as q
+        intent = {"turn": 5, "asked": [{"target_id": "top", "axis": "Style", "turn": 4, "kind": "reactive", "term": "깔끔한"}]}
+        self.assertTrue(q.just_asked(intent))  # reactive questions too
+        self.assertFalse(q.just_asked(intent | {"turn": 6}))
+        self.service(AgentGateway([self.impression(), ChatViewTests.impression(self)]))
+        self.start("깔끔한 상의")
+        ask = self.svc.state()["graph"]["ask"]
+        self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "options",
+                   "option_ids": [ask["options"][0]["id"]], "switch_to": None})
+        graph = self.svc.state()["graph"]
+        self.assertIsNone(graph["ask"])  # the answer brings cards, not the next question
+        self.assertEqual(graph["chat"][-1]["set_id"], graph["set_id"])
+        self.say("깔끔한 느낌이면 좋겠어요")  # the same word again: its reading is not asked twice
+        self.say("더 보여 줘")
+        terms = [a for a in self.intent()["asked"] if a.get("term")]
+        self.assertEqual(len(terms), 1)
+
+    def test_the_tray_compares_the_latest_picks_or_the_one_to_decide(self):
+        from stylemate_memory.graph import grid
+        products = [{"product_id": f"p{i}", "target_id": "top", "image_id": f"i{i}", "facts": {}} for i in range(6)]
+        intent = {"shortlist": [{"product_id": f"p{i}", "target_id": "top"} for i in range(6)]}
+        self.assertEqual([c["product_id"] for c in grid.shortlist_grid(products, intent)["cards"]], ["p2", "p3", "p4", "p5"])
+        cards = grid.shortlist_grid(products, intent | {"compare_focus": "p0"})["cards"]
+        self.assertIn("p0", [c["product_id"] for c in cards])
+        self.assertEqual(len(cards), 4)
+
+    def test_similar_card_brings_its_look_alikes(self):
+        self.service(AgentGateway([{"situations": [], "tools": []}]))
+        self.start("출근할 때 입을 옷이에요")
+        card = self.svc.state()["cards"][1]
+        self.send(self.grid(similar=card["candidate_id"]))
+        graph = self.svc.state()["graph"]
+        user = graph["chat"][-2]
+        self.assertEqual(user["similar"]["product_id"], card["product_id"])
+        self.assertTrue(user["similar"]["image_url"])
+        self.assertIn("비슷한 옷", graph["chat"][-1]["notices"][0]["text"])
+        self.assertIsNone(graph["ask"])
+        anchor = top(int(card["product_id"][1:]))["raw_metadata"]
+        shown = [top(int(c["product_id"][1:]))["raw_metadata"] for c in self.svc.state()["cards"]]
+        # the strong anchor ranks the whole screen: every new card shares at least two of the anchor's values
+        axes = ("type", "fit", "tone", "color", "style")
+        self.assertTrue(all(sum(m[a] == anchor[a] for a in axes) >= 2 for m in shown), (anchor, shown))
+
+    def test_colour_chips_take_several_answers(self):
+        from stylemate_memory.graph import questions as q
+        built = q.MODES["text_options"]["build"]({"kind": "gap", "axis": "Color", "target_id": "top", "values": ["Navy", "Beige", "Black"]},
+                                                 [], {"Color": "색상"})
+        self.assertTrue(built["multi"])
+        fit = q.MODES["text_options"]["build"]({"kind": "gap", "axis": "Fit", "target_id": "top", "values": ["Slim", "Regular"]},
+                                               [], {"Fit": "핏"})
+        self.assertFalse(fit["multi"])  # ordinal axes stay single
+        question = built | {"question_id": "q1", "mode": "text_options", "kind": "gap", "target_id": "top", "axis": "Color",
+                            "switch_to": []}
+        from stylemate_memory.graph import intent as it
+        intent = it.new_intent("r", [{"target_id": "top", "garment_type": "Top"}])
+        answer = {"question_id": "q1", "choice": "options", "option_ids": ["o0", "o1"], "switch_to": None}
+        self.assertTrue(q.valid_answer(question, answer))
+        q.interpret(intent, question, answer, "request")
+        self.assertEqual(intent["pinned"], [])  # two colours are both fine: no AND filter
+        self.assertEqual(len(intent["confirmed"]), 2)
+        one = it.new_intent("r", [{"target_id": "top", "garment_type": "Top"}])
+        q.interpret(one, question, answer | {"option_ids": ["o0"]}, "request")
+        self.assertEqual(len(one["pinned"]), 1)  # one named colour is still fixed
 
     def test_hypothesis_chip_confirm_and_drop(self):
         self.service(AgentGateway([{"situations": [], "tools": [
@@ -458,16 +550,19 @@ class ChatViewTests(AgentHarness):
         self.start("니트 찾아요")
         graph = self.svc.state()["graph"]
         said = graph["said"][0]
-        self.assertTrue(said["hard"])  # a named Type is 꼭
-        self.send({"op": "adjust_intent", "action": "said_soft", "key": said["key"], "feature": None})
-        graph2 = self.svc.state()["graph"]
-        self.assertFalse(graph2["said"][0]["hard"])  # moved to 좋아하는 것: no longer a filter
+        # 2026-12-01: naming a Type is a strong preference, not a filter (only must/never wording is 꼭)
+        self.assertFalse(said["hard"])
         self.assertEqual(self.intent()["hard"], [])
-        self.assertEqual(graph2["set_id"], graph["set_id"])  # the cards wait for the search button
-        self.assertTrue(graph2["panel_dirty"])
+        self.assertEqual(self.intent()["soft"][0]["weight"], 2.0)
         self.send({"op": "adjust_intent", "action": "said_hard", "key": said["key"], "feature": None})
+        graph2 = self.svc.state()["graph"]
+        self.assertTrue(graph2["said"][0]["hard"])  # moved to 꼭: now a filter
         self.assertEqual([h["feature"] for h in self.intent()["hard"]], ["Type"])
-        self.send({"op": "explore"})  # "이 조건으로 다시 찾기"
+        self.assertEqual(graph2["set_id"], graph["set_id"])  # the cards wait for [바뀐 조건으로 보기]
+        self.assertTrue(graph2["panel_dirty"])
+        self.send({"op": "adjust_intent", "action": "said_soft", "key": said["key"], "feature": None})
+        self.assertEqual(self.intent()["hard"], [])
+        self.send({"op": "explore"})  # "바뀐 조건으로 보기"
         graph3 = self.svc.state()["graph"]
         self.assertNotEqual(graph3["set_id"], graph["set_id"])
         self.assertFalse(graph3["panel_dirty"])

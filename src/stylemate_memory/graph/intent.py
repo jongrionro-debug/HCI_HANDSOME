@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
 
 from .situations import matchable
@@ -74,12 +75,15 @@ def derive(intent: dict[str, Any]) -> None:
             # ("단추 없었으면") are hard for this request (decision 5; 2-feedback P3: exclusion only from explicit words).
             # The said-value chip x releases it.
             # Chat panel (ADR 0023): the user moves a value between 꼭 and 좋아하는 것 (forced / relaxed win over the rule).
+            # Chat (2026-12-01): a named Type is no longer hard by itself ("니트로 볼래요" keeps cardigans possible);
+            # only must/never wording or an avoid is. A named value stays a strong preference (weight 2).
             explicit = wish["origin"] == "explicit" and (wish["strength"] == "hard" or wish["polarity"] == "avoid"
-                                                         or (binding["feature"] == "Type" and wish["polarity"] == "prefer"))
+                                                         or (binding["feature"] == "Type" and wish["polarity"] == "prefer"
+                                                             and not _chat()))
             if wish.get("forced") or (explicit and not wish.get("relaxed")):
                 hard.append(entry)
             else:
-                soft.append(entry)
+                soft.append(entry | {"weight": 2.0 if wish["origin"] == "explicit" and _chat() else 1.0})
         if wish["price"] is not None:
             hard.append({"kind": "price", "target_id": target_id, "price": dict(wish["price"]), "source": wish["key"]})
         if wish["fea"] and wish["polarity"] == "prefer":
@@ -96,7 +100,11 @@ def wish_hard(wish: dict[str, Any]) -> bool:
     if wish.get("relaxed") or wish["origin"] != "explicit":
         return False
     return wish["strength"] == "hard" or wish["polarity"] == "avoid" or (
-        wish["polarity"] == "prefer" and any(b["feature"] == "Type" for b in wish["pi"]))
+        wish["polarity"] == "prefer" and any(b["feature"] == "Type" for b in wish["pi"]) and not _chat())
+
+
+def _chat() -> bool:
+    return os.environ.get("STYLEMATE_UI", "chat").strip().lower() != "grid"
 
 
 def fea_signature(intent: dict[str, Any]) -> str:

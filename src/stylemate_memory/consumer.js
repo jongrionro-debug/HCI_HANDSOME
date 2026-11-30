@@ -72,6 +72,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
   let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
   let askTyping = null;  // {key, text}: the "직접 입력" field open in a question card
+  let trayAll = false;  // 후보함: the older picks are folded until asked for
   let hypAxis = null;  // the attribute open under "맞는지 확인"
   let panelDrag = null;  // {kind, key, from} while a pill of the understood panel is dragged
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
@@ -572,7 +573,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft,
+      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
@@ -964,6 +965,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         render(); root.querySelector("#ask-text")?.focus(); break;
       }
       case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
+      case "similar-go": {  // "비슷한 옷 보기": one tap sends this card as the anchor (picks made so far go along)
+        if (!card || !canFeedback()) return;
+        d.similar = card.candidate_id; d.allBad = false; d.version += 1; render();
+        root.querySelector("#feedback-form")?.requestSubmit(); break;
+      }
       case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
         if (!canFeedback()) return;
         d.allBad = true; d.selections = []; d.dislikes = []; d.similar = null; d.liked = {}; d.reaction = "text_only";
@@ -985,12 +991,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       }
       case "tray-open": trayOpen = b.dataset.product; render(); root.querySelector('.c-detail [data-action="tray-close"].c-btn')?.focus(); break;
       case "tray-close": trayOpen = null; render(); break;
+      case "tray-more": trayAll = !trayAll; render(); break;
       case "tray-decide": {
         trayOpen = null;
         const product = b.dataset.product;
         let card = state.cards.find(c => c.product_id === product);
         if (!card) {
-          const result = await send({ op: "adjust_intent", action: "shortlist_compare", key: null, feature: null });
+          const result = await send({ op: "adjust_intent", action: "shortlist_compare", key: product, feature: null });
           if (!result || result.outcome === "rejected") break;
           for (let i = 0; i < 40 && state.operation === "running"; i++) { await new Promise(r => setTimeout(r, 300)); await refresh(requestId(), true); }
           card = state.cards.find(c => c.product_id === product);

@@ -32,6 +32,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import re
 from collections import Counter
 from typing import Any, Callable
 
@@ -48,6 +49,7 @@ TEXT_ONLY_AXES = ("Fabric", "Weight")  # 3-mapping 7절 ①: not checkable from 
 NAME_AXES = ("Color",)  # 3-mapping 7절 ③: the name already shows the look (ADR 0016: colour by talk first)
 ORDINAL_AXES = ("Fit", "Length", "Tone", "Weight")
 MULTI_AXES = ("Type", "Style", "Pattern", "Detail")  # photo_chips multi-select; ordinal axes stay single
+TEXT_MULTI_AXES = MULTI_AXES + ("Color", "Fabric")  # text chips: several colours or fabrics can all be fine
 MAX_OPTIONS = 4
 MIN_SHARED = 2  # reason_chips needs at least two shared values (가정)
 MAX_CHIPS = 4
@@ -173,13 +175,15 @@ def reactive(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fix
             result.append({"id": f"{selection['target_id']}:reason", "target_id": selection["target_id"], "axis": None,
                            "kind": "reactive", "trigger": "shared_values", "values": [], "chips": chips[:MAX_CHIPS],
                            "products": selection["product_ids"]})
-    asked_terms = {(a["target_id"], a.get("term"), a["axis"]) for a in intent.get("asked", []) if a.get("term")}
-    if intent.get("hyp_turn") is not None and intent.get("hyp_turn") == intent["turn"] - 1:
+    # A word's reading is asked once per axis: "깔끔한" and later "깔끔한 느낌" do not ask Style again.
+    asked_terms = {(a["target_id"], a["axis"]) for a in intent.get("asked", []) if a.get("term")}
+    # A word's reading waits one screen when the screen before was a question (chat never asks twice in a row).
+    if intent.get("hyp_turn") is not None and 1 <= intent["turn"] - intent["hyp_turn"] <= (2 if _chat() else 1):
         quotes = {n["key"]: n.get("quote") or n.get("content") for n in intent.get("fea_needs", [])}
         for h in intent.get("hypotheses", []):
             term = next((quotes[k] for k in h["fea_keys"] if quotes.get(k)), None)
             if (not term or len(h["values"]) < 2 or h["axis"] in TEXT_ONLY_AXES + SKIP_AXES
-                    or h["axis"] in fixed.get(h["target_id"], []) or (h["target_id"], term, h["axis"]) in asked_terms):
+                    or h["axis"] in fixed.get(h["target_id"], []) or (h["target_id"], h["axis"]) in asked_terms):
                 continue
             result.append({"id": f"{h['target_id']}:{h['axis']}:term", "target_id": h["target_id"], "axis": h["axis"],
                            "kind": "reactive", "trigger": "ambiguous_term", "values": list(h["values"]), "term": term})
@@ -265,6 +269,11 @@ def candidates(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], f
     return result
 
 
+def just_asked(intent: dict[str, Any]) -> bool:
+    """The screen before this one carried a question (asked on the previous turn or this one)."""
+    return any(intent["turn"] - a["turn"] <= 1 for a in intent.get("asked", []))
+
+
 def should_ask(intent: dict[str, Any]) -> bool:
     if intent.get("route_question") or intent.get("compare_mode"):
         return False
@@ -303,7 +312,8 @@ def _text_options(candidate: dict[str, Any], pool: list[dict[str, Any]], labels:
     if len(values) < 2:
         return None
     label = _label(labels, candidate["axis"])
-    return {"prompt": f"{label}{josa(label)} 어떤 쪽이 좋으세요?", "multi": False,
+    multi = candidate["axis"] in TEXT_MULTI_AXES
+    return {"prompt": f"{label}{josa(label)} 어떤 쪽이 좋으세요?" + (" 여러 개 골라도 돼요." if multi else ""), "multi": multi,
             "options": [{"id": f"o{i}", "label": value_label(candidate["axis"], v), "value": v} for i, v in enumerate(values)],
             "allow": ["unsure", "skip"], "strengths": []}
 
@@ -374,13 +384,22 @@ def _explain_images(candidate: dict[str, Any], pool: list[dict[str, Any]], label
             "allow": ["unsure", "skip"], "strengths": [], "term": term}
 
 
+def axis_value_label(axis_label: str, value_label: str) -> str:
+    """"여유 핏", not "핏(여유) · 여유 핏": the axis name only when the value does not already say it."""
+    short = re.sub(r"\s*\(.*?\)", "", axis_label).strip()
+    word = short.split()[-1] if short else ""
+    return value_label if word and word in value_label else f"{short} · {value_label}"
+
+
 def _reason_chips(candidate: dict[str, Any], pool: list[dict[str, Any]], labels: dict[str, str]) -> dict[str, Any] | None:
     if candidate.get("trigger") != "shared_values":
         return None
-    options = [{"id": f"o{i}", "label": f"{_label(labels, c['axis'])} · {value_label(c['axis'], c['value'])}",
+    options = [{"id": f"o{i}", "label": axis_value_label(_label(labels, c["axis"]), value_label(c["axis"], c["value"])),
                 "value": c["value"], "axis": c["axis"]} for i, c in enumerate(candidate["chips"])]
+    # Chat: one tap per chip ("있으면 좋아요", L2); how strongly is changed in the panel (꼭 ↔ 좋아하는 것).
     return {"prompt": "고르신 옷들의 공통점이에요. 어떤 게 좋았어요?", "multi": True, "options": options,
-            "allow": ["unsure", "skip"], "strengths": list(STRENGTHS), "products": list(candidate.get("products", []))}
+            "allow": ["unsure", "skip"], "strengths": [] if _chat() else list(STRENGTHS),
+            "products": list(candidate.get("products", []))}
 
 
 def _relative_adjust(candidate: dict[str, Any], pool: list[dict[str, Any]], labels: dict[str, str]) -> dict[str, Any] | None:
@@ -553,6 +572,8 @@ def options_for(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], 
     """Candidates with their allowed, buildable modes, in rule order (3-mapping 1절 ①②). [] = no question."""
     if not should_ask(intent):
         return []
+    if _chat() and just_asked(intent):
+        return []  # chat: a question is always followed by a recommendation screen, reactive ones too
     options = []
     for candidate in candidates(intent, pools, fixed, products, scope):
         if candidate.get("trigger") == "near_match":
@@ -721,9 +742,13 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
     elif choice == "neither" and mode == "select_images" and axis:
         intent["requeue"] = {"target_id": tid, "axis": axis, "prefer": "text_options"}
     elif choice == "options":
-        if mode == "text_options" or (mode == "photo_chips" and not question["multi"]):
+        if (mode == "text_options" and len(chosen) == 1) or (mode == "photo_chips" and not question["multi"]):
             for o in chosen:  # L4: the user named the value
                 _pin(intent, key(axis, o["value"]))
+                changed.append(key(axis, o["value"]))
+        elif mode == "text_options":  # several named values: each is liked (L3), none becomes a filter on its own
+            for o in chosen:
+                _confirm(intent, key(axis, o["value"]))
                 changed.append(key(axis, o["value"]))
         elif mode == "photo_chips" and rest:  # multi: L3 each, all chosen = L0, unchosen = L0
             for o in chosen:

@@ -437,7 +437,9 @@ class QuestionLoopTests(unittest.TestCase):
         question = q.plan(intent, {"t": POOL}, {}, V0_LABELS)
         answer = {"question_id": question["question_id"], "choice": "options", "option_ids": ["o1"], "switch_to": None}
         self.assertFalse(q.valid_answer(question, answer | {"option_ids": ["o9"]}))
-        self.assertFalse(q.valid_answer(question, answer | {"option_ids": ["o0", "o1"]}))  # single choice
+        self.assertTrue(question["multi"])  # colours: several can be fine (2026-12-01)
+        self.assertTrue(q.valid_answer(question, answer | {"option_ids": ["o0", "o1"]}))
+        self.assertFalse(q.valid_answer(question, answer | {"option_ids": ["o1", "o1"]}))
         self.assertFalse(q.valid_answer(question, answer | {"choice": "switch", "option_ids": [], "switch_to": "contrast_pair"}))
         self.assertTrue(q.valid_answer(question, answer))
         changed = q.interpret(intent, question, answer, "request")

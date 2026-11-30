@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import random
-from typing import Any
+from typing import Any, Callable
 
 from . import memory, scoring
 
@@ -94,7 +94,8 @@ def _soft(product: dict[str, Any], intent: dict[str, Any], target_id: str) -> fl
         if s["target_id"] not in (None, target_id):
             continue
         hit = bool(set(product["facts"].get(s["feature"]) or []) & set(s["values"]))
-        total += (1.0 if s["polarity"] == "prefer" else -1.0) if hit else 0.0
+        weight = s.get("weight", 1.0)
+        total += (weight if s["polarity"] == "prefer" else -weight) if hit else 0.0
     return total
 
 
@@ -129,7 +130,8 @@ def _v3_target(product: dict[str, Any], intent: dict[str, Any], target_id: str) 
 
 
 def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, Any], scope: str, size: int,
-                turn: int, rng: random.Random, anchor: dict[str, Any] | None) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, str]]]:
+                turn: int, rng: random.Random, anchor: dict[str, Any] | None,
+                image_score: Callable[[dict[str, Any]], float] | None = None) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, str]]]:
     """Return [(slot, product)] and the focused (axis, value) exposures of this turn."""
     space = scoring.active_values(intent["hypotheses"], intent["excluded"], scope).get(target_id, {})
     # ADR 0015: consented-memory values join the exploration space as Beta priors.
@@ -146,6 +148,9 @@ def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, An
         converge_n = max(0, converge_n - 4)
     if not space:
         converge_n = main_size
+    strong = bool(anchor and anchor.get("strong"))
+    if strong:  # "비슷한 옷 보기": every card follows the chosen one (still inside the hard filters)
+        novel_n, main_size, converge_n = 0, size, size
     samples, plain = {}, {}
     musts = must_values(intent)
     for axis, values in sorted(space.items()):
@@ -158,7 +163,8 @@ def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, An
             plain[(axis, value)] = scoring.sample(scoring.get(intent["scores"], key), rng)
 
     def converge_score(product: dict[str, Any]) -> float:
-        total = _soft(product, intent, target_id) + 0.5 * _similar(product, anchor) + _v3_target(product, intent, target_id)
+        total = (_soft(product, intent, target_id) + (3.0 if strong else 0.5) * _similar(product, anchor)
+                 + _v3_target(product, intent, target_id) + (image_score(product) if image_score else 0.0))
         for (axis, value), drawn in samples.items():
             if _has(product, axis, value):
                 total += drawn
@@ -233,7 +239,11 @@ def shortlist_grid(products: list[dict[str, Any]], intent: dict[str, Any]) -> di
     existing select_final contract (final = a displayed candidate) applies unchanged."""
     by_key = {(p["product_id"], p["target_id"]): p for p in products if p["image_id"]}
     found = [by_key.get((s["product_id"], s["target_id"])) for s in intent.get("shortlist", [])]
-    cards = [{"slot": "shortlist", **p} for p in found if p][-GRID_SIZE:]
+    found = [p for p in found if p]
+    cards = [{"slot": "shortlist", **p} for p in found][-grid_size():]  # chat: the 4 latest, as the tray shows them
+    focus = next((p for p in found if p["product_id"] == intent.get("compare_focus")), None)
+    if focus and all(c["product_id"] != focus["product_id"] for c in cards):
+        cards = [{"slot": "shortlist", **focus}] + cards[1:]  # an older pick the user wants to decide on joins the comparison
     return {"status": "results" if cards else "no_results", "cards": cards, "exposures": {},
             "pool_sizes": {}, "shortage": False, "compare": True}
 
@@ -263,7 +273,8 @@ def _unseen_first(pool: list[dict[str, Any]], intent: dict[str, Any], need: int)
 
 def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], intent: dict[str, Any], scope: str,
               turn: int, seed: str, anchor: dict[str, Any] | None = None,
-              kept: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+              kept: list[dict[str, Any]] | None = None,
+              image_score: Callable[[dict[str, Any]], float] | None = None) -> dict[str, Any]:
     """Return {status, cards, exposures, pool_sizes, shortage}.
 
     Kept products (earlier picks) come first with slot "kept" and fill part of
@@ -293,7 +304,7 @@ def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], int
         if quotas[tid] <= 0:
             continue
         picked, focus = plan_target(pool, tid, intent, scope, quotas[tid], turn, rng,
-                                    anchor if anchor and anchor["target_id"] == tid else None)
+                                    anchor if anchor and anchor["target_id"] == tid else None, image_score)
         exposures[tid] = focus
         for slot, product in picked:
             cards.append({"slot": slot, **product})
