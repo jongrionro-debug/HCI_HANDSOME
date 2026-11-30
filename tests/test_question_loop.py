@@ -274,7 +274,8 @@ class InterpretTests(unittest.TestCase):
         quest = question("relative_adjust", None, options, kind="reactive", base={"product_id": "s2", "image_id": "i", "image_version": 1})
         changed = q.interpret(intent, quest, answer(["o0"]), "request", base)
         self.assertIn(key("Fit", "Oversized"), changed)
-        self.assertEqual(intent["v3_targets"], [{"target_id": "t", "axis": "Fit", "score": 3.5}])
+        self.assertEqual(intent["v3_targets"], [{"target_id": "t", "axis": "Fit", "score": 3.5, "base": 3.0, "direction": 1,
+                                                 "said": "조금 더 여유롭게"}])
         self.assertEqual(intent["anchor"]["product_id"], "s2")
         self.assertEqual(q.interpret(new_intent(), quest, answer(["o0"]), "request", view("x", {}, None)), [])
         self.assertEqual(q.relative_values("Fit", 4.0, 1, "step_large"), (4.0, []))

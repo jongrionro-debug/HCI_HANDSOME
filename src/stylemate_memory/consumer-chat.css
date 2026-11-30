@@ -319,9 +319,6 @@
 .chat-ui .c-sk-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 6px; max-width: 680px; }
 .chat-ui .c-sk-cards span { aspect-ratio: 3 / 4; border-radius: 18px; }
 /* final decision */
-.chat-ui .c-card-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-.chat-ui .c-similar { min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--c-surface); border: 1px dashed var(--c-line-2); }
-.chat-ui .c-similar:hover:not(:disabled) { border-style: solid; border-color: var(--c-ink); transform: translateY(-1px); }
 .chat-ui .c-decide { align-self: flex-start; margin-top: 2px; min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--c-surface); border: 1px solid var(--c-line-2); }
 .chat-ui .c-decide:hover:not(:disabled) { background: var(--c-ink); color: #fff; border-color: var(--c-ink); transform: translateY(-1px); }
 .chat-ui .c-tray-decide { flex: 0 0 auto; min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--c-line-2); background: #fff; }

@@ -631,7 +631,8 @@ class PIV3RuntimeTests(unittest.TestCase):
         looser = next(o for o in ask["options"] if o["label"] == "조금 더 여유롭게")
         self.answer(ask, ids=[looser["id"]])
         intent = self.intent()
-        self.assertEqual(intent["v3_targets"], [{"target_id": "t", "axis": "Fit", "score": 2.5}])
+        self.assertEqual(intent["v3_targets"], [{"target_id": "t", "axis": "Fit", "score": 2.5, "base": 2.0, "direction": 1,
+                                                 "said": "조금 더 여유롭게"}])
         # T5: enough turns and two shortlisted picks -> offer the comparison; "비교해 볼게요" opens the shortlist grid.
         ask = self.ask()
         self.assertEqual(ask["mode"], "propose_compare")

@@ -106,6 +106,8 @@ def _main_lab(product: dict[str, Any]) -> list[float] | None:
 
 
 def _similar(product: dict[str, Any], anchor: dict[str, Any] | None) -> float:
+    if anchor and anchor.get("group"):  # several checked cards: as close as to the nearest of them
+        return max(_similar(product, a) for a in anchor["group"])
     if not anchor or anchor["product_id"] == product["product_id"]:
         return 0.0
     shared = sum(len(set(product["facts"].get(a) or []) & set(anchor["facts"].get(a) or [])) for a in anchor["facts"])

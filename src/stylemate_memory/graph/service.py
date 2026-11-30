@@ -371,9 +371,9 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
     result = []
     for entry in intent.get("chat", []):
         view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks", "similar")}
-        if entry.get("similar"):  # "비슷한 옷 보기": the card the user pointed at
-            view["similar"] = {"product_id": entry["similar"]["product_id"], "title": title(entry["similar"]["product_id"]),
-                               "image_url": url(entry["similar"])}
+        if entry.get("similar"):  # "비슷한 옷 보기": the cards the user pointed at (not picked)
+            items = entry["similar"] if isinstance(entry["similar"], list) else [entry["similar"]]
+            view["similar"] = [{"product_id": s["product_id"], "title": title(s["product_id"]), "image_url": url(s)} for s in items]
         if entry.get("role") == "user":
             view["rewind"] = entry["id"] in rewindable  # "여기로 돌아가기" / "고치기" on this bubble
         if entry.get("cards"):
@@ -794,8 +794,13 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         shown = set(by_id)
         selected = [s["candidate_id"] for s in action["selections"]]
         liked = action.get("liked", {})
+        raw = action["similar"]  # one candidate (grid screen) or the checked cards (chat "담지 않고 비슷한 옷 보기")
+        similar = [] if raw is None else [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else None
+        if (similar is None or len(similar) > 8 or len(set(map(str, similar))) != len(similar)
+                or not all(isinstance(c, str) and c in shown for c in similar)):
+            raise StyleMateError("invalid_input")
         if (not isinstance(action["dislikes"], list) or not set(action["dislikes"]) <= shown or not set(selected) <= shown
-                or (action["similar"] is not None and action["similar"] not in shown) or not isinstance(action["all_bad"], bool)
+                or not isinstance(action["all_bad"], bool)
                 or len(action["selections"]) > 8 or not isinstance(liked, dict) or not _valid_liked(liked, by_id, set(selected))):
             raise StyleMateError("invalid_input")
         # Earlier picks shown again (slot "kept") are carried, not re-recorded as new evidence.
@@ -816,7 +821,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         run_turn(service, request_id, command_id, {"type": "feedback", "feedback_ref": feedback_ref,
             "answers_question": bool(text), "chat_text": text, "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
             "grid": {"set_id": action["candidate_set_id"], "selected": selected,
-            "dislikes": list(action["dislikes"]), "similar": action["similar"], "all_bad": action["all_bad"],
+            "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": action["all_bad"],
             "liked": {cid: list(axes) for cid, axes in liked.items() if axes}}})
         return True
     if op == "graph_summary":

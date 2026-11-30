@@ -312,7 +312,7 @@ def _text_options(candidate: dict[str, Any], pool: list[dict[str, Any]], labels:
     if len(values) < 2:
         return None
     label = _label(labels, candidate["axis"])
-    multi = candidate["axis"] in TEXT_MULTI_AXES
+    multi = _chat() or candidate["axis"] in TEXT_MULTI_AXES  # chat (2026-12-01): every chip question is multi
     return {"prompt": f"{label}{josa(label)} 어떤 쪽이 좋으세요?" + (" 여러 개 골라도 돼요." if multi else ""), "multi": multi,
             "options": [{"id": f"o{i}", "label": value_label(candidate["axis"], v), "value": v} for i, v in enumerate(values)],
             "allow": ["unsure", "skip"], "strengths": []}
@@ -333,7 +333,7 @@ def _photo_chips(candidate: dict[str, Any], pool: list[dict[str, Any]], labels: 
     if len(options) < 2:
         return None
     label = _label(labels, axis)
-    multi = axis in MULTI_AXES
+    multi = _chat() or axis in MULTI_AXES
     prompt = f"{label}{josa(label)} 어떤 쪽이 좋으세요? 사진을 보고 " + ("마음에 드는 걸 모두 골라 주세요." if multi else "하나 골라 주세요.")
     return {"prompt": prompt, "multi": multi, "options": options, "allow": ["unsure", "skip"], "strengths": []}
 
@@ -380,7 +380,9 @@ def _explain_images(candidate: dict[str, Any], pool: list[dict[str, Any]], label
             return None  # every interpretation needs its picture (3-mapping 2절)
         options.append({"id": f"o{len(options)}", "label": value_label(axis, value), "value": value, **_image(product)})
     term = candidate["term"]
-    return {"prompt": f"'{term}'{josa(term)} 어느 쪽에 가까워요?", "multi": False, "options": options,
+    multi = _chat()  # chat: a word can mean both readings ("깔끔한" = 미니멀 and 포멀)
+    return {"prompt": f"'{term}'{josa(term)} 어느 쪽에 가까워요?" + (" 여러 개 골라도 돼요." if multi else ""),
+            "multi": multi, "options": options,
             "allow": ["unsure", "skip"], "strengths": [], "term": term}
 
 
@@ -423,7 +425,8 @@ def _relative_adjust(candidate: dict[str, Any], pool: list[dict[str, Any]], labe
             break
     if not options:
         return None
-    result = {"prompt": "이 옷을 기준으로 조금씩 바꿔 볼까요?", "multi": False, "options": options[:8],
+    # chat: one step per axis, several axes at once ("조금 더 길게" + "조금 더 밝게"); the screen keeps one per row
+    result = {"prompt": "이 옷을 기준으로 조금씩 바꿔 볼까요?", "multi": _chat(), "options": options[:8],
               "allow": ["skip"], "strengths": [], "base": {k: base[k] for k in ("product_id", "image_id", "image_version")}}
     if len(candidate.get("choices") or []) >= 2:
         result["base_choices"] = [dict(c) for c in candidate["choices"]]
@@ -650,6 +653,10 @@ def valid_answer(question: dict[str, Any] | None, answer: dict[str, Any]) -> boo
             or not set(strengths.values()) <= set(question.get("strengths") or [])):
         return False
     if answer["choice"] == "options":
+        if question["mode"] == "relative_adjust":  # two moves on the same axis would contradict each other
+            axes = [o["axis"] for o in question["options"] if o["id"] in ids]
+            if len(axes) != len(set(axes)):
+                return False
         return bool(ids) and len(set(ids)) == len(ids) and set(ids) <= known and (question["multi"] or len(ids) == 1)
     if answer["choice"] == "switch":
         return answer.get("switch_to") in question["switch_to"] and not ids
@@ -695,7 +702,7 @@ def relative_values(axis: str, base: float, direction: int, step: str,
 
 
 def apply_relative(intent: dict[str, Any], tid: str, scope: str, base_view: dict[str, Any] | None, axis: str,
-                   direction: int, step: str, scales: dict[str, Any] | None = None) -> list[str]:
+                   direction: int, step: str, scales: dict[str, Any] | None = None, said: str | None = None) -> list[str]:
     """L2 toward the base product's v3 score moved one step (2-feedback 4절). Shared by relative_adjust and
     the agent's critique (ADR 0022). A missing base score changes nothing (P7). Returns the changed keys."""
     score = v3_score(base_view, axis)
@@ -709,7 +716,9 @@ def apply_relative(intent: dict[str, Any], tid: str, scope: str, base_view: dict
         _gain(intent, key, a=scoring.REASON_GAIN)
         changed.append(key)
     targets = [t for t in intent.get("v3_targets", []) if not (t["target_id"] == tid and t["axis"] == axis)]
-    intent["v3_targets"] = targets + [{"target_id": tid, "axis": axis, "score": target}]
+    # base/direction/said: a card can say "‘좀 더 어둡게’ 반영" only when it really moved that way from the base
+    intent["v3_targets"] = targets + [{"target_id": tid, "axis": axis, "score": target, "base": score,
+                                       "direction": direction, "said": said}]
     intent["anchor"] = {k: base_view[k] for k in ("product_id", "target_id", "facts")} | {"v3": base_view.get("v3")}
     changed.append(f"v3:{tid}:{axis}")
     return changed
@@ -742,6 +751,8 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
     elif choice == "neither" and mode == "select_images" and axis:
         intent["requeue"] = {"target_id": tid, "axis": axis, "prefer": "text_options"}
     elif choice == "options":
+        # one named text value is fixed (L4); several are each liked (L3) and never an AND filter. Multi photo chips
+        # (every chat photo question) stay L3 even for one pick: a photo is a looser answer than a named value.
         if (mode == "text_options" and len(chosen) == 1) or (mode == "photo_chips" and not question["multi"]):
             for o in chosen:  # L4: the user named the value
                 _pin(intent, key(axis, o["value"]))
@@ -788,8 +799,9 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
                 intent.setdefault("trigger", {})["base"] = {"target_id": tid, "product_id": question["products"][0],
                                                             "reason": "more", "choices": list(question["products"])}
         elif mode == "relative_adjust":
-            o = chosen[0]
-            changed += apply_relative(intent, tid, scope, base_view, o["axis"], o["direction"], o["step"], scales)
+            for o in chosen:  # one move per axis (valid_answer)
+                changed += apply_relative(intent, tid, scope, base_view, o["axis"], o["direction"], o["step"], scales,
+                                          said=o.get("label"))
         elif mode == "propose_compare" and chosen and chosen[0]["value"] == "compare":
             intent["compare_mode"] = True
             changed.append("compare")

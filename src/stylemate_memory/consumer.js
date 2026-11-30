@@ -884,6 +884,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           option_ids: b.dataset.option ? [b.dataset.option] : [], switch_to: b.dataset.mode ?? null }); break;
       case "ask-pick": {
         const id = b.dataset.option;
+        if (b.dataset.group && !askPick.picks.includes(id)) {  // one per row (기준 상품 조정: one step per axis)
+          const row = [...root.querySelectorAll(`[data-action="ask-pick"][data-group="${CSS.escape(b.dataset.group)}"]`)].map(e => e.dataset.option);
+          askPick.picks = askPick.picks.filter(p => !row.includes(p));
+        }
         askPick.picks = askPick.picks.includes(id) ? askPick.picks.filter(p => p !== id) : [...askPick.picks, id];
         if (!askPick.picks.includes(id)) delete askPick.strengths[id];
         render(); root.querySelector(`[data-action="ask-pick"][data-option="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }); break;
@@ -965,9 +969,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         render(); root.querySelector("#ask-text")?.focus(); break;
       }
       case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
-      case "similar-go": {  // "비슷한 옷 보기": one tap sends this card as the anchor (picks made so far go along)
-        if (!card || !canFeedback()) return;
-        d.similar = card.candidate_id; d.allBad = false; d.version += 1; render();
+      case "similar-go": {  // "담지 않고 비슷한 옷 보기": the checked cards become the anchor, not picks (no tray, no learning)
+        if (!canFeedback() || !d.selections.length) return;
+        d.similar = d.selections.map(s => s.candidate_id); d.selections = []; d.liked = {}; d.allBad = false;
+        d.version += 1; render();
         root.querySelector("#feedback-form")?.requestSubmit(); break;
       }
       case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
