@@ -190,8 +190,12 @@ class GraphEngine:
         intent.pop("agent_ask", None)
         intent.pop("critique_note", None)
         intent.pop("impression_note", None)
+        intent["chat_fresh"] = False
         if event.get("command_id") and event["command_id"] in intent["processed"]:
             return {"intent": intent}
+        # Chat transcript (Phase 3): this turn's user side, kept in the checkpoint and erased with the request.
+        intent["chat_fresh"] = True
+        intent["chat_in"] = {"text": event["chat_text"][:4000]} if isinstance(event.get("chat_text"), str) and event["chat_text"].strip() else {}
         intent["trigger"] = {}  # reactive question triggers live for one turn (3-mapping 9절)
         self._note_hints(intent, event)
         # The shortlist grid is (re)drawn on "후보함에서 고르기" and on a removal made while comparing.
@@ -214,6 +218,8 @@ class GraphEngine:
             changed = [] if signal["all_bad"] or compare else scoring.attribute_grid(intent, cards, selected, scope, extra)
             if not compare:
                 self._note_picks(intent, cards, selected)
+                intent["chat_in"]["picks"] = [c["product_id"] for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
+                intent["chat_in"]["all_bad"] = bool(signal["all_bad"])
                 fresh = [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
                 if len(fresh) >= 2 and not signal["all_bad"]:
                     target = fresh[0]["target_id"]
@@ -233,7 +239,7 @@ class GraphEngine:
             similar = by_id.get(signal["similar"]) if signal.get("similar") else None
             intent["anchor"] = {k: similar[k] for k in ("product_id", "target_id", "facts")} if similar else None
             intent["kept"] = [{"product_id": c["product_id"], "target_id": c["target_id"]}
-                              for c in cards if c["candidate_id"] in selected][:grid_plan.MAX_KEPT]
+                              for c in cards if c["candidate_id"] in selected][:grid_plan.max_kept()]
             intent["reason_prompt"] = None
             intent["clarify"] = None
             if selected and not changed and not liked and not signal["all_bad"] and not compare:
@@ -313,6 +319,7 @@ class GraphEngine:
         intent["answer_changed"] = False
         if not questions.valid_answer(question, answer):
             return
+        self._chat_answer(intent, question, answer)
         if answer["choice"] == "switch":
             target = question["target_id"]
             pool = grid_plan.eligible(self.bridge.products(), target, intent, scope)[0]
@@ -370,6 +377,7 @@ class GraphEngine:
         unknown = bool((event.get("hints") or {}).get("unknown_term"))
         questions.log(intent, {"turn": intent["turn"], "event": "text_answer", "question_id": question["question_id"],
                                "mode": question["mode"], "unknown_term": unknown})
+        self._chat_mark(intent, question["question_id"], {"choice": "text"})
         if unknown and question.get("axis") and question["kind"] == "gap":
             terms = intent.setdefault("term_unknown", [])
             if question["axis"] not in terms:
@@ -432,6 +440,19 @@ class GraphEngine:
                 link["enabled"] = action == "link_on"
         elif action == "visual_remove" and key:  # ADR 0022: the user's x on a visual-condition chip
             intent["visual_conditions"] = [v for v in intent.get("visual_conditions", []) if v["id"] != key]
+        elif action == "set_base" and key:  # "있으면 좋아요": the user picks which chosen product is the base
+            self._set_base(intent, key, scope)
+        elif action == "confirm" and key:  # dashed hypothesis chip tapped: confirmed reading, L3 (2-feedback 5절)
+            if any(scoring.score_key(h["target_id"], scope, h["axis"], v) == key for h in intent["hypotheses"] for v in h["values"]):
+                questions._confirm(intent, key)
+        elif action == "hyp_drop" and key:  # x on a dashed chip: drop it from the hypothesis only (value L0)
+            for h in intent["hypotheses"]:
+                h["values"] = [v for v in h["values"] if scoring.score_key(h["target_id"], scope, h["axis"], v) != key]
+            intent["hypotheses"] = [h for h in intent["hypotheses"] if h["values"]]
+        elif action == "said_remove" and key:  # x on a value the user named: release it (the memory candidate stays)
+            intent["wishes"] = [w for w in intent["wishes"] if w["key"] != key]
+            it.derive(intent)
+            intent["fea_signature"] = it.fea_signature(intent)  # releasing a value is not a reason to re-read impressions
 
     def _start(self, intent: dict[str, Any], start: dict[str, Any]) -> None:
         """ADR 0015: gender, situation chip, consented memories and free-situation linking."""
@@ -606,6 +627,8 @@ class GraphEngine:
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
+        fixed = it.fixed_axes(intent)  # a value the user named now settles that axis: earlier readings of it go
+        intent["hypotheses"] = [h for h in intent["hypotheses"] if h["axis"] not in fixed.get(h["target_id"], [])]
         self._agent_visual(intent, out["visual"])
         for critique in out["critiques"][:1]:  # one "이것보다" per turn; a second one would fight the first
             reason = self._agent_critique(intent, critique, scope)
@@ -619,7 +642,7 @@ class GraphEngine:
         if quotes:
             intent["impression_note"] = quotes
         questions.log(intent, {"turn": intent["turn"], "event": "agent", "ok": True, "accepted": out["accepted"],
-                               "rejected": rejected, "ask": out["ask"]})
+                               "rejected": rejected, "ask": out["ask"], "parse_warnings": parsed["warnings"]})
 
     @staticmethod
     def _replace_named(intent: dict[str, Any], wishes: list[dict[str, Any]], impression_keys: set[str]) -> None:
@@ -763,7 +786,8 @@ class GraphEngine:
         if intent["event"]["type"] == "answer" and not intent.get("answer_changed"):
             return "hold"  # unsure / skip / switch / an invalid answer keeps the grid
         if intent["event"]["type"] == "adjust" and intent["event"].get("action") in (
-                "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove"):
+                "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove", "set_base",
+                "confirm", "hyp_drop"):
             return "hold"  # a liked-axis answer, a "no" or a shortlist removal keeps the grid
         return it.route(intent)
 
@@ -800,7 +824,88 @@ class GraphEngine:
     def _compose_turn(self, state: GraphState) -> dict[str, Any]:
         result = self._compose_core(state)
         self._result_sentences(result["intent"])
+        self._record_chat(result["intent"])
         return result
+
+    # ---- chat transcript (Phase 3, 채팅_UI_명세) ----------------------------------------------------------
+    CHAT_LIMIT = 150
+    ANSWER_WORDS = {"unsure": "잘 모르겠어요", "skip": "건너뛸게요", "neither": "다 아니에요"}
+
+    @staticmethod
+    def _chat_mark(intent: dict[str, Any], question_id: str, answer: dict[str, Any]) -> None:
+        for entry in intent.get("chat", []):
+            if entry.get("question_id") == question_id and entry.get("answer") is None:
+                entry["answer"] = answer
+
+    def _chat_answer(self, intent: dict[str, Any], question: dict[str, Any], answer: dict[str, Any]) -> None:
+        choice = answer["choice"]
+        if choice == "switch":
+            return  # the same question comes back in the other mode; _record_chat refreshes its bubble
+        labels = [o["label"] for o in question["options"] if o["id"] in (answer.get("option_ids") or [])]
+        strengths = answer.get("strengths") or {}
+        if question["mode"] == "reason_chips" and labels:
+            words = {"only": "꼭", "more": "있으면 좋아요"}
+            labels = [f"{o['label']} ({words.get(strengths.get(o['id'], 'more'))})" for o in question["options"]
+                      if o["id"] in answer["option_ids"]]
+        text = ", ".join(labels) if choice == "options" else self.ANSWER_WORDS.get(choice, choice)
+        self._chat_mark(intent, question["question_id"], {"choice": choice, "option_ids": list(answer.get("option_ids") or []),
+                                                          "strengths": dict(strengths)})
+        intent.setdefault("chat_in", {})["answer"] = text
+
+    def _set_base(self, intent: dict[str, Any], product_id: str, scope: str) -> None:
+        ask = intent.get("ask")
+        if not ask or ask["mode"] != "relative_adjust" or product_id not in {c["product_id"] for c in ask.get("base_choices", [])}:
+            return
+        view = next((v for v in self.bridge.products() if v["product_id"] == product_id and v["target_id"] == ask["target_id"]), None)
+        if view is None:
+            return
+        pools, fixed, _, _ = self._question_inputs(intent)
+        candidate = {"id": f"{ask['target_id']}:relative", "target_id": ask["target_id"], "axis": None, "kind": "reactive",
+                     "trigger": "near_match", "values": [], "reason": "more", "fixed": fixed.get(ask["target_id"], []),
+                     "scales": self._scales(), "choices": ask["base_choices"],
+                     "base": {k: view.get(k) for k in ("product_id", "target_id", "image_id", "image_version", "facts", "v3")}}
+        built = questions.MODES["relative_adjust"]["build"](candidate, pools.get(ask["target_id"], []), self._labels())
+        if built:
+            intent["ask"] = ask | {"options": built["options"], "base": built["base"]}
+            questions.log(intent, {"turn": intent["turn"], "event": "set_base", "question_id": ask["question_id"],
+                                   "product_id": product_id})
+
+    def _record_chat(self, intent: dict[str, Any]) -> None:
+        if not intent.pop("chat_fresh", False):
+            return
+        chat = intent.setdefault("chat", [])
+        said = intent.pop("chat_in", None) or {}
+        tag = intent["event"].get("command_id") or f"auto-{intent['turn']}"
+        if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad"):
+            chat.append({"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
+                         "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))})
+        ask = intent.get("ask")
+        grid = intent["last_grid"] if intent.get("outcome") == "grid" else None
+        entry: dict[str, Any] = {"id": f"l-{tag}", "role": "lumi", "notices": [dict(n) for n in intent.get("notices", [])]}
+        if grid and grid["set_id"] not in {e.get("set_id") for e in chat}:
+            views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+            cards = []
+            for card in grid["cards"]:
+                view = views.get((card["product_id"], card["target_id"])) or {}
+                cards.append({"candidate_id": card["candidate_id"], "product_id": card["product_id"], "target_id": card["target_id"],
+                              "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
+                              "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
+            entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
+                      "hidden_by_ask": bool(ask and ask["mode"] in questions.IMAGE_MODES and not grid.get("compare"))}
+        if intent.get("route_question"):
+            entry["text"] = intent["route_question"]
+        if intent.get("outcome") in ("no_results", "hidden_empty"):
+            entry["empty"] = intent["outcome"]
+        if entry.get("cards") or entry["notices"] or entry.get("text") or entry.get("empty"):
+            chat.append(entry)
+        if ask:
+            open_entry = next((e for e in chat if e.get("question_id") == ask["question_id"]), None)
+            if open_entry is None:
+                chat.append({"id": f"q-{ask['question_id']}", "role": "lumi", "kind": "ask", "question_id": ask["question_id"],
+                             "ask": questions.public(ask), "answer": None})
+            elif open_entry.get("answer") is None:
+                open_entry["ask"] = questions.public(ask)  # switched mode or a new base
+        intent["chat"] = chat[-self.CHAT_LIMIT:]
 
     def _result_sentences(self, intent: dict[str, Any]) -> None:
         """Sentences that depend on what code found are code templates (agent-pipeline 결정 사항)."""
@@ -870,6 +975,7 @@ class GraphEngine:
     def _plan_question(self, intent: dict[str, Any]) -> None:
         if intent.get("ask"):  # a new grid replaces an unanswered question; ASK_GAP keeps it from coming straight back
             questions.log(intent, {"turn": intent["turn"], "event": "ignored", "question_id": intent["ask"]["question_id"]})
+            self._chat_mark(intent, intent["ask"]["question_id"], {"choice": "closed"})
             if intent["ask"].get("kind", "gap") == "gap":
                 intent["ignored_turn"] = intent["turn"]
             intent["ask"] = None

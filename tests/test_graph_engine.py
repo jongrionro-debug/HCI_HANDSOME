@@ -4,6 +4,7 @@ Skipped when the optional ``graph`` dependency (langgraph) is not installed.
 """
 
 import base64
+import os
 import json
 from pathlib import Path
 import tempfile
@@ -13,6 +14,23 @@ from stylemate_memory import contracts as c
 from stylemate_memory.graph import intent as it, scoring
 from stylemate_memory.graph.engine import graph_available
 from stylemate_memory.model_io import FakeModelGateway
+
+
+_UI = None
+
+
+def setUpModule():
+    """These tests describe the 8-card grid screen; the chat screen (default) has its own tests."""
+    global _UI
+    _UI = os.environ.get("STYLEMATE_UI")
+    os.environ["STYLEMATE_UI"] = "grid"
+
+
+def tearDownModule():
+    if _UI is None:
+        os.environ.pop("STYLEMATE_UI", None)
+    else:
+        os.environ["STYLEMATE_UI"] = _UI
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPioAAAAASUVORK5CYII=")
 FITS = ["Wide"] * 4 + ["Straight"] * 4 + ["Skinny"] * 3 + ["Slim"] * 2

@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from .. import contracts as c
 from ..errors import V1_ERROR_CODES, StyleMateError
+from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
 from . import questions
@@ -220,6 +221,7 @@ def _ask_view(question: dict[str, Any] | None) -> dict[str, Any] | None:
     view["options"] = [o | ({"image_url": url(o)} if o.get("image_id") else {}) for o in view["options"]]
     if view.get("base"):
         view["base"] = view["base"] | {"image_url": url(view["base"])}
+    view["base_choices"] = [c | {"image_url": url(c)} for c in view.get("base_choices", [])]
     return view
 
 
@@ -249,7 +251,17 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
                            "question": clarify["question"] if clarify else None,
                            "options": [dict(o) for o in clarify["options"]] if clarify else None} if prompt else None),
         "hypotheses": [{"target_id": h["target_id"], "feature": h["axis"], "label_ko": labels.get(h["axis"], h["axis"]),
-                        "values": h["values"], "reason": h["reason"]} for h in intent["hypotheses"]],
+                        "values": h["values"], "reason": h["reason"],
+                        # Phase 3: per-value keys for the dashed chip (tap = confirm L3, x = drop from this hypothesis)
+                        "items": [{"value": v, "value_label_ko": value_label(h["axis"], v),
+                                   "key": scoring.score_key(h["target_id"], scope, h["axis"], v)} for v in h["values"]]}
+                       for h in intent["hypotheses"]],
+        # Values the user named (update_pi / parse PI): shown as fixed chips, x releases them
+        "said": [{"key": w["key"], "feature": b["feature"], "label_ko": labels.get(b["feature"], b["feature"]),
+                  "values_ko": [value_label(b["feature"], v) for v in b["values"]], "polarity": w["polarity"],
+                  "strength": w["strength"]} for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
+                + [{"key": w["key"], "feature": "Price", "label_ko": labels.get("Price", "가격"), "values_ko": [_price_label(w["price"])],
+                    "polarity": "prefer", "strength": "hard"} for w in intent["wishes"] if w.get("price")],
         "situations": [{"key": s["key"], "value": s["value"], "raw": s["raw"]} for s in intent["situations"]],
         "converged": intent["converged"], "shortage": intent.get("shortage", False),
         "hidden_count": len(intent["hidden"]), "unresolved_hard_fea": intent["unresolved_hard_fea"],
@@ -278,7 +290,52 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         "notices": [{"kind": n["kind"], "text": n["text"]} for n in intent.get("notices", [])],
         "visual_conditions": [{k: v.get(k) for k in ("id", "target_id", "target", "direction", "strength", "quote", "status")}
                               for v in intent.get("visual_conditions", [])],
+        # Phase 3 chat screen (STYLEMATE_UI=chat|grid): the request's conversation, newest last
+        "ui": grid_plan.ui_mode(),
+        "chat": _chat_view(service, intent),
     }
+
+
+def _price_label(price: dict[str, Any]) -> str:
+    won = lambda v: f"{v // 10000}만원" if v % 10000 == 0 else f"{v:,}원"  # noqa: E731
+    if price["op"] in ("lte", "lt"):
+        return f"{won(price['max_krw'])} 이하"
+    if price["op"] in ("gte", "gt"):
+        return f"{won(price['min_krw'])} 이상"
+    return f"{won(price['min_krw'])}~{won(price['max_krw'])}"
+
+
+def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
+    """Transcript bubbles with image URLs and titles. Cards keep their candidate IDs so the latest set stays clickable."""
+    titles: dict[str, str] = {}
+
+    def title(product_id: str) -> str:
+        if product_id not in titles:
+            try:
+                titles[product_id] = service._catalog.get_record(product_id)["title"]
+            except Exception:
+                titles[product_id] = ""
+        return titles[product_id]
+
+    def url(item: dict[str, Any]) -> str | None:
+        if not item.get("image_id"):
+            return None
+        return f"/api/images/{quote(item['image_id'], safe='')}?version={item['image_version']}"
+
+    shortlist = {s["product_id"]: s for s in intent.get("shortlist", [])}
+    result = []
+    for entry in intent.get("chat", []):
+        view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks")}
+        if entry.get("cards"):
+            view["cards"] = [{k: c.get(k) for k in ("candidate_id", "product_id", "target_id", "slot", "facts")}
+                             | {"title": title(c["product_id"]), "image_url": url(c)} for c in entry["cards"]]
+        if entry.get("ask"):
+            view["ask"] = _ask_view(entry["ask"])
+        if entry.get("picks"):
+            view["picks"] = [{"product_id": p, "title": title(p), "image_url": url(shortlist[p]) if p in shortlist else None}
+                             for p in entry["picks"]]
+        result.append(view)
+    return result
 
 
 def _taste(service: Any, request_id: str) -> list[dict[str, Any]]:
@@ -648,7 +705,8 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
-                  "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove")
+                  "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
+                  "said_remove")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:
@@ -667,6 +725,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         receipt = service._apply(request_id, service._step(command_id, "intake"), [action], command["expected"])
         run_turn(service, request_id, command_id, {"type": "feedback", "feedback_ref": service._feedback_ref(receipt),
                                                    "grid": None, "answers_question": action["question_id"] is not None,
+                                                   "chat_text": action["text"] if isinstance(action["text"], str) else None,
                                                    "novel_hint": bool(action["text"] and mem.NOVEL_HINT.search(action["text"])),
                                                    "hints": text_hints(action["text"])})
         return True
@@ -699,7 +758,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
                 command["expected"])
             feedback_ref = service._feedback_ref(receipt)
         run_turn(service, request_id, command_id, {"type": "feedback", "feedback_ref": feedback_ref,
-            "answers_question": bool(text), "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
+            "answers_question": bool(text), "chat_text": text, "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
             "grid": {"set_id": action["candidate_set_id"], "selected": selected,
             "dislikes": list(action["dislikes"]), "similar": action["similar"], "all_bad": action["all_bad"],
             "liked": {cid: list(axes) for cid, axes in liked.items() if axes}}})
@@ -762,14 +821,15 @@ def start_info(action: dict[str, Any]) -> dict[str, Any]:
         raise StyleMateError("invalid_input")
     text = action["text"] if isinstance(action.get("text"), str) else ""
     return {"gender": gender, "situation": mem.start_situation(action.get("situation")),
-            "novel_hint": bool(mem.NOVEL_HINT.search(text))}
+            "novel_hint": bool(mem.NOVEL_HINT.search(text)), "text": text.strip() or None}
 
 
 def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str, Any] | None,
           info: dict[str, Any] | None = None) -> None:
     event = {"type": "feedback", "feedback_ref": feedback_ref, "grid": None} if feedback_ref else {"type": "explore"}
     info = info or {"gender": None, "situation": None, "novel_hint": False}
-    event |= {"start": {"gender": info["gender"], "situation": info["situation"]}, "novel_hint": info["novel_hint"]}
+    event |= {"start": {"gender": info["gender"], "situation": info["situation"]}, "novel_hint": info["novel_hint"],
+              "chat_text": info.get("text")}
     run_turn(service, request_id, command_id, event)
 
 

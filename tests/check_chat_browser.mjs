@@ -1,0 +1,230 @@
+/** Phase 3 chat screen over real HTTP + SQLite with a scripted agent (tests/chat_browser_fixture.py), no network.
+ * Start (gender · garment) -> questions in all six modes -> picks -> compare offer -> compare -> decide -> end summary.
+ * LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs [capture-dir]
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright";
+
+const captures = process.argv[2] || await mkdtemp(join(tmpdir(), "lumi-chat-"));
+await mkdir(captures, { recursive: true });
+let stderr = "";
+const backend = spawn(process.env.LUMI_GRAPH_PYTHON || "python3", ["-u", "-B", "-W", "ignore", "-m", "tests.chat_browser_fixture"],
+  { env: { ...process.env, PYTHONPATH: "src:." }, stdio: ["pipe", "pipe", "pipe"] });
+backend.stderr.on("data", data => { stderr += data; });
+const lines = createInterface({ input: backend.stdout })[Symbol.asyncIterator]();
+const first = await Promise.race([lines.next(), new Promise((_, reject) => setTimeout(() => reject(new Error(stderr || "fixture timeout")), 30000))]);
+const { url } = JSON.parse(first.value);
+const browser = await chromium.launch({ headless: true });
+const errors = [];
+const modes = new Set();
+let shot = 0;
+const snap = async (page, name, full = true) => page.screenshot({ path: join(captures, `${String(++shot).padStart(2, "0")}-${name}.png`), fullPage: full });
+
+async function settle(page) {
+  await page.waitForTimeout(150);
+  await page.locator(".c-thinking").waitFor({ state: "detached", timeout: 15000 });  // the page CSP forbids eval
+  await page.waitForTimeout(150);
+}
+async function say(page, text) {
+  await page.fill("#free-text", text);
+  await page.press("#free-text", "Enter");
+  await settle(page);
+}
+async function noOverflow(page) {
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "page scrolls sideways");
+}
+
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" });
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto(url);
+  await page.waitForSelector(".c-start-card");
+  // start: gender segment and garment tiles; no situation, skirt only for women/all
+  assert.equal(await page.locator(".c-seg-btn").count(), 3);
+  await page.click('[data-action="gender"][data-gender="men"]');
+  assert.equal(await page.locator('[data-garment="Skirt"]').count(), 0);
+  await page.click('[data-action="gender"][data-gender="women"]');
+  assert.equal(await page.locator('[data-garment="Skirt"]').count(), 1);
+  await page.click('[data-action="garment"][data-garment="Top"]');
+  await snap(page, "start");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow(page);
+  await snap(page, "start-mobile");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.click(".c-cta");
+  // the conversation opens but nothing is recommended until the occasion is sent
+  await page.waitForSelector("#start-text");
+  assert.equal(await page.locator(".c-card, .c-ask").count(), 0);
+  assert.equal(await page.locator('[data-form="chat-start"] .c-send').isDisabled(), true);
+  assert.match(await page.locator(".c-pill").innerText(), /여성 · 상의/);
+  await snap(page, "occasion");
+  await page.click('[data-action="start-quick"]');  // 출근할 때 입을 옷이에요
+  await page.press("#start-text", "Enter");
+  await page.waitForSelector(".c-thread .c-row.user");
+  await settle(page);
+  assert.match(await page.locator(".c-row.user").first().innerText(), /출근할 때 입을 옷이에요/);
+  await snap(page, "first-turn");
+
+  let texts = ["깔끔한 니트로 볼래요"];
+  let decided = false, compared = false, critiqued = false;
+  for (let step = 0; step < 40 && !decided; step++) {
+    const ask = page.locator(".c-ask.is-live");
+    let repeat = false;
+    if (await ask.count()) {  // a mode counts once it is on screen (captured), whatever the step then does
+      const shown = await ask.getAttribute("data-mode");
+      repeat = modes.has(shown);
+      if (!repeat) { modes.add(shown); await snap(page, `ask-${shown}`); }
+    }
+    const propose = page.locator(".c-propose:not(.is-done) [data-action='answer-q']");
+    const compareDecide = page.locator(".c-compare [data-action='preview-final']");
+    if (await compareDecide.count()) {
+      compared = true;
+      await snap(page, "compare");
+      await compareDecide.first().click();
+      await page.waitForSelector('.sheet [data-action="confirm-final"]');
+      await snap(page, "decide-sheet", false);
+      await page.click('.sheet [data-action="confirm-final"]');
+      await settle(page);
+      decided = true;
+      break;
+    }
+    if (await propose.count()) {
+      const want = ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust"];
+      const accept = want.every(m => modes.has(m)) || step > 30;
+      if (!modes.has("propose_compare")) await snap(page, "propose");
+      modes.add("propose_compare");
+      await propose.nth(accept ? 0 : 1).click();  // 비교해 볼게요 / 더 둘러볼게요 until every mode was seen
+      await settle(page);
+      continue;
+    }
+    const all = ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust", "propose_compare"];
+    if (all.every(m => modes.has(m)) && await page.locator('.c-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
+      await page.click('.c-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
+      await settle(page);
+      continue;
+    }
+    if (texts.length && step >= 1) {
+      await say(page, texts.shift());
+      continue;
+    }
+    if (await ask.count()) {
+      const mode = await ask.getAttribute("data-mode");
+      if (repeat && ["photo_chips", "text_options", "explain_images", "reason_prompt"].includes(mode)) {
+        await ask.locator('[data-action="answer-q"][data-choice="skip"], [data-adjust="reason_skip"]').first().click();  // no pin: keeps axes open
+        await settle(page);
+        continue;
+      }
+      if (mode === "reason_prompt") {  // F4 "좋았던 점" (not one of the six modes)
+        await ask.locator('[data-action="adjust"]').first().click();
+      } else if (mode === "reason_chips") {
+        await ask.locator('[data-action="ask-chip"][data-strength="more"]').first().click();
+        await ask.locator('[data-action="ask-submit"]').click();
+      } else if (mode === "relative_adjust") {
+        if (!critiqued) {  // the agent's critique path first, from the same screen
+          critiqued = true;
+          await say(page, "이것보다 조금 더 밝게");
+          const notice = await page.locator(".c-say").allInnerTexts();
+          assert.ok(notice.some(t => /톤만 더 밝은|그 방향으로는 더 없어요/.test(t)), "critique sentence");
+          continue;
+        }
+        await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
+      } else if (await ask.locator('[data-action="ask-pick"]').count()) {
+        await ask.locator('[data-action="ask-pick"]').first().click();  // one pick: select_images then offers relative_adjust
+        await ask.locator('[data-action="ask-submit"]').click();
+      } else {
+        await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
+      }
+      await settle(page);
+      continue;
+    }
+    const cards = page.locator("button.c-card-img:not([disabled])");
+    if (await cards.count()) {
+      const many = await cards.count() > 2;  // picking every card leaves no contrast to learn from
+      // Pick two cards with the same facts line when there is one, so the picks share values (shared-value chips).
+      const facts = await page.locator(".c-cards:not(.past) .c-card-why").allInnerTexts();
+      const match = facts.flatMap((f, i) => facts.map((g, j) => (i < j && f === g ? [i, j] : null))).find(Boolean);
+      const pair = match ?? [0, 1];
+      await cards.nth(pair[0]).click();
+      if (many) await cards.nth(pair[1]).click();
+      assert.match(await page.locator('.c-card-actions [data-submit="grid"]').innerText(), many ? /2벌 담고 더 보기/ : /1벌 담고 더 보기/);
+      await page.click('.c-card-actions [data-submit="grid"]');
+      await settle(page);
+      continue;
+    }
+    if (await page.locator('[data-adjust="shortlist_compare"]:not([disabled])').count()) {
+      await page.click('[data-adjust="shortlist_compare"]');
+      await settle(page);
+      continue;
+    }
+    await snap(page, "stuck");
+    break;
+  }
+  for (const mode of ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust", "propose_compare"]) {
+    assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
+  }
+  assert.ok(compared && decided, "compare and decision");
+  // answered questions stay in the thread, locked
+  assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 3);
+  assert.ok(await page.locator(".c-tray li").count() >= 2);
+  await snap(page, "decided");
+  // mobile: one column, the panel opens as a drawer
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noOverflow(page);
+  await page.click(".c-drawer-btn");
+  await page.waitForTimeout(350);
+  assert.equal(await page.locator('.c-side[data-open="true"]').count(), 1);
+  await snap(page, "mobile-drawer", false);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  // end summary (기존 화면을 채팅 스타일로 재사용) -> save -> done
+  await page.click('.c-top [data-action="end"]');
+  await page.waitForSelector(".sheet.graph-summary");
+  await snap(page, "summary-sheet", false);
+  const scope = page.locator('.sheet [data-action="summary-choice"][data-choice="baseline"]');
+  if (await scope.count()) await scope.first().click();
+  await page.click('.sheet [data-action="summary-save"]');
+  await page.waitForSelector(".c-done, .done");
+  await settle(page);
+  await snap(page, "done");
+  // second request: few pinned axes yet, so two cards with the same facts share values -> shared-value chips
+  await page.click('[data-action="new"]');
+  await page.waitForSelector(".c-start-card");
+  await page.click('[data-action="garment"][data-garment="Top"]');
+  await page.click(".c-cta");
+  await page.fill("#start-text", "주말에 편하게 입을 거예요");
+  await page.press("#start-text", "Enter");
+  await page.waitForSelector(".c-thread .c-row.user");
+  await settle(page);
+  for (let step = 0; step < 25 && !modes.has("reason_chips"); step++) {
+    const ask = page.locator(".c-ask.is-live");
+    if (await ask.count()) {
+      const mode = await ask.getAttribute("data-mode");
+      if (mode === "reason_chips") { modes.add(mode); await snap(page, "ask-reason_chips"); break; }
+      await ask.locator('[data-action="answer-q"][data-choice="skip"], [data-adjust="reason_skip"]').first().click();  // no pin
+      await settle(page);
+      continue;
+    }
+    const facts = await page.locator(".c-cards:not(.past) .c-card-why").allInnerTexts();
+    const twin = facts.flatMap((f, i) => facts.map((g, j) => (i < j && f === g ? [i, j] : null))).find(Boolean);
+    const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
+    if (twin && await live.count() > 2) {
+      await live.nth(twin[0]).click();
+      await live.nth(twin[1]).click();
+      await page.click('.c-card-actions [data-submit="grid"]');
+    } else {
+      await page.click('.c-card-actions [data-action="explore"]');
+    }
+    await settle(page);
+  }
+  assert.ok(modes.has("reason_chips"), "mode not seen: reason_chips (second request)");
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ ok: true, captures, modes: [...modes] }));
+} finally {
+  await browser.close();
+  backend.stdin.end(`${JSON.stringify({ op: "close" })}\n`);
+}

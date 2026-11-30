@@ -5,12 +5,13 @@ tops with v3 scores so critique and the question loop run over the real graph en
 """
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from stylemate_memory import contracts as c
-from stylemate_memory.graph import agent as ag
+from stylemate_memory.graph import agent as ag, grid
 from stylemate_memory.graph.engine import graph_available
 from stylemate_memory.model_io import FakeModelGateway
 from stylemate_memory.registry import load_registry
@@ -78,8 +79,9 @@ def tool(name, **args):
 REQUEST = {"mode": "request", "situation_ids": []}
 
 
-@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
-class AgentEngineTests(unittest.TestCase):
+class AgentHarness(unittest.TestCase):
+    """Service over synthetic tops with an opted-in agent gateway; no test methods of its own."""
+
     def setUp(self):
         from stylemate_memory.app import ConsumerService
         self.temp = tempfile.TemporaryDirectory(prefix="lumi-agent-")
@@ -133,6 +135,10 @@ class AgentEngineTests(unittest.TestCase):
     def log(self, event):
         return [e for e in self.intent()["question_log"] if e.get("event") == event]
 
+
+
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class AgentEngineTests(AgentHarness):
     # ---- tools -------------------------------------------------------------------------------------------
     def test_update_pi_with_quote_fixes_the_value_and_one_call_per_text_turn(self):
         def answer(payload):
@@ -203,6 +209,16 @@ class AgentEngineTests(unittest.TestCase):
         notices = self.svc.state()["graph"]["notices"]
         self.assertEqual(notices[0]["text"], "'깔끔한' 느낌으로 골라 봤어요.")
 
+    def test_missing_target_means_the_only_item(self):
+        gateway = AgentGateway([{"situations": [], "tools": [
+            tool("add_impression", target_id=None, quote="깔끔한", content="깔끔한 옷을 원한다.",
+                 fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
+                 hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft", applies=REQUEST)]}])
+        self.service(gateway)
+        self.start("깔끔한 상의")
+        self.assertEqual([n["target_id"] for n in self.intent()["fea_needs"]], ["top"])
+        self.assertEqual(self.svc.state()["graph"]["ask"]["mode"], "explain_images")
+
     def test_visual_condition_is_a_chip_not_a_filter(self):
         gateway = AgentGateway([{"situations": [], "tools": [
             tool("add_visual_condition", target_id="top", target="큰 로고", direction="absent", strength="must",
@@ -212,7 +228,7 @@ class AgentEngineTests(unittest.TestCase):
         graph = self.svc.state()["graph"]
         self.assertEqual([(v["target"], v["direction"], v["status"]) for v in graph["visual_conditions"]],
                          [("큰 로고", "absent", "unchecked")])
-        self.assertEqual(len(self.svc.state()["cards"]), 8)  # nothing filtered before the VLM check
+        self.assertEqual(len(self.svc.state()["cards"]), grid.grid_size())  # nothing filtered before the VLM check
         self.assertIn("큰 로고 여부는 아직 사진으로 확인하지 못했어요.", [n["text"] for n in graph["notices"]])
         self.assertEqual(self.log("visual_condition")[-1]["status"], "unchecked")
         vid = graph["visual_conditions"][0]["id"]
@@ -363,6 +379,62 @@ class AgentEngineTests(unittest.TestCase):
         self.assertTrue(all(e["decision"]["decided_by"] == "rule" for e in self.log("ask")))
 
 
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class ChatViewTests(AgentHarness):
+    """Phase 3 (ADR 0023): the chat transcript, four published cards and the chip actions."""
+
+    def setUp(self):
+        super().setUp()
+        self._ui = os.environ.get("STYLEMATE_UI")
+        os.environ["STYLEMATE_UI"] = "chat"
+        self.addCleanup(lambda: os.environ.pop("STYLEMATE_UI", None) if self._ui is None else os.environ.__setitem__("STYLEMATE_UI", self._ui))
+
+    def named(self):
+        return {"situations": [], "tools": [tool("update_pi", target_id="top", axis="Type", values=["Sweater"], polarity="prefer",
+                                                 strength="soft", quote="니트", content="니트를 찾는다.", applies=REQUEST, price=None)]}
+
+    def test_transcript_four_cards_and_released_value(self):
+        self.service(AgentGateway([self.named()]))
+        self.start("니트 찾아요")
+        graph = self.svc.state()["graph"]
+        self.assertEqual(graph["ui"], "chat")
+        self.assertEqual(len(self.svc.state()["cards"]), 4)  # the server publishes what the chat shows
+        self.assertEqual(graph["chat"][0], {"id": graph["chat"][0]["id"], "role": "user", "text": "니트 찾아요", "answer": None,
+                                            "all_bad": False})
+        cards = next(e for e in graph["chat"] if e.get("cards"))
+        self.assertEqual(len(cards["cards"]), 4)
+        self.assertTrue(all(c["image_url"] and c["title"] for c in cards["cards"]))
+        said = graph["said"]
+        self.assertEqual([(s["feature"], s["values_ko"]) for s in said][0][0], "Type")
+        self.send({"op": "adjust_intent", "action": "said_remove", "key": said[0]["key"], "feature": None})
+        self.assertEqual(self.intent()["hard"], [])
+        self.assertEqual(self.svc.state()["graph"]["said"], [])
+
+    def test_answered_question_stays_in_the_thread(self):
+        self.service(AgentGateway([{"situations": [], "tools": []}]))
+        self.start("상의")
+        ask = self.svc.state()["graph"]["ask"]
+        self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [], "switch_to": None})
+        chat = self.svc.state()["graph"]["chat"]
+        entry = next(e for e in chat if e.get("question_id") == ask["question_id"])
+        self.assertEqual(entry["answer"]["choice"], "skip")
+        self.assertEqual(chat[-1]["role"], "user")
+        self.assertEqual(chat[-1]["answer"], "건너뛸게요")
+
+    def test_hypothesis_chip_confirm_and_drop(self):
+        self.service(AgentGateway([{"situations": [], "tools": [
+            tool("add_impression", target_id="top", quote="깔끔한", content="깔끔한 옷을 원한다.",
+                 fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
+                 hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft", applies=REQUEST)]}]))
+        self.start("깔끔한 상의")
+        items = self.svc.state()["graph"]["hypotheses"][0]["items"]
+        self.send({"op": "adjust_intent", "action": "confirm", "key": items[0]["key"], "feature": None})
+        self.assertIn(items[0]["key"], self.intent()["confirmed"])
+        self.send({"op": "adjust_intent", "action": "hyp_drop", "key": items[1]["key"], "feature": None})
+        self.assertEqual(self.intent()["hypotheses"][0]["values"], ["Minimal"])
+        self.assertNotIn(items[1]["key"], self.intent()["excluded"])  # dropped from the reading only (L0), not excluded
+
+
 class ConvertTests(unittest.TestCase):
     def payload(self):
         from stylemate_memory.graph.agent import build_agent_payload
@@ -399,6 +471,14 @@ class ConvertTests(unittest.TestCase):
                          sorted(["unknown_target", "not_in_candidates", "second_question", "not_ordinal", "tool_shape"]))
         self.assertEqual(out["parse"]["wishes"][0]["source_ids"], ["e001"])
         self.assertEqual(out["critiques"][0]["step"], "step_small")
+
+    def test_request_scope_with_stray_situation_ids_is_repaired(self):
+        payload, registry = self.payload()
+        out = ag.convert({"situations": [], "tools": [{"name": "update_pi", "id": "call-1", "args": dict(
+            target_id="top", axis="Color", values=["Navy"], polarity="prefer", strength="soft", quote="네이비", content="네이비",
+            applies={"mode": "request", "situation_ids": ["s1"]}, price=None)}]}, payload, registry)
+        self.assertEqual(out["accepted"], ["update_pi"])  # an extra wrapper key does not drop the call
+        self.assertEqual(out["parse"]["wishes"][0]["applies"], {"mode": "request", "situation_ids": []})
 
     def test_schema_lists_every_tool(self):
         schema = ag.agent_schema()

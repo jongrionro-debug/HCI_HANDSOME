@@ -6,6 +6,7 @@ model, writes storage, or treats an unknown PI as a negative case.
 
 from __future__ import annotations
 
+import os
 import random
 from typing import Any
 
@@ -14,6 +15,22 @@ from . import memory, scoring
 GRID_SIZE = 8
 MAX_FOCUS_AXES = 2
 MAX_KEPT = 4  # previously picked products shown first; the rest of the 8 stay new
+CHAT_SIZE = 4  # chat screen: 3-4 recommendations with one novelty card (3-mapping 9절, Phase 3)
+
+
+def ui_mode() -> str:
+    """STYLEMATE_UI=chat (default) | grid. The server publishes exactly what the screen shows, because grid
+    attribution treats every published, unpicked card as seen-and-passed (L-1 and the auto-exclusion streak)."""
+    return "grid" if os.environ.get("STYLEMATE_UI", "chat").strip().lower() == "grid" else "chat"
+
+
+def grid_size() -> int:
+    return CHAT_SIZE if ui_mode() == "chat" else GRID_SIZE
+
+
+def max_kept() -> int:
+    """Chat keeps earlier picks in the shortlist panel instead of showing them again."""
+    return 0 if ui_mode() == "chat" else MAX_KEPT
 MAX_SHORTLIST = 24  # F8: every pick of the request; the comparison grid shows the latest GRID_SIZE
 MAX_PICK_HISTORY = 80  # F11: picked cards' facts for chip evidence
 MUST_PRIOR = 2.0  # F5: extra Beta pseudo count for values hypothesized from a "꼭" FEA need (pilot assumption)
@@ -121,6 +138,8 @@ def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, An
         if kept:
             space = {**space, axis: set(space.get(axis, set())) | kept}
     novel_n = min(memory.novel_slots(intent, target_id), max(0, size - 1))
+    if size <= CHAT_SIZE:
+        novel_n = min(novel_n, 1)  # 추천 3~4장(새로움 1) (agent-pipeline ⑦)
     main_size = size - novel_n
     converge_n = min(6, 2 * max(1, turn))
     if intent.get("all_bad"):
@@ -223,7 +242,7 @@ def kept_products(products: list[dict[str, Any]], intent: dict[str, Any]) -> lis
     """Products the user kept selected, in pick order (still in the catalog view)."""
     by_key = {(p["product_id"], p["target_id"]): p for p in products if p["image_id"]}
     found = [by_key.get((k["product_id"], k["target_id"])) for k in intent.get("kept", [])]
-    return [p for p in found if p][:MAX_KEPT]
+    return [p for p in found if p][:max_kept()]
 
 
 def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], intent: dict[str, Any], scope: str,
@@ -236,9 +255,9 @@ def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], int
     status: results | no_results (conditions) | hidden_empty (hiding emptied the pool).
     """
     rng = random.Random(seed)
-    kept_cards = [{"slot": "kept", **p} for p in (kept or [])[:MAX_KEPT]]
+    kept_cards = [{"slot": "kept", **p} for p in (kept or [])[:max_kept()]]
     kept_ids = {p["product_id"] for p in kept_cards}
-    room = GRID_SIZE - len(kept_cards)
+    room = grid_size() - len(kept_cards)
     quotas = {t["target_id"]: room // len(targets) for t in targets}
     for t in targets[:room % len(targets)]:
         quotas[t["target_id"]] += 1

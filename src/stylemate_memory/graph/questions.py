@@ -186,9 +186,13 @@ def reactive(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fix
     if base:
         view = next((p for p in products if p["product_id"] == base["product_id"] and p["target_id"] == base["target_id"]), None)
         if view:
+            choices = [p for pid in base.get("choices", []) for p in products
+                       if p["product_id"] == pid and p["target_id"] == base["target_id"] and p.get("image_id")]
             result.append({"id": f"{base['target_id']}:relative", "target_id": base["target_id"], "axis": None,
                            "kind": "reactive", "trigger": "near_match", "values": [], "reason": base["reason"],
-                           "base": {k: view.get(k) for k in ("product_id", "target_id", "image_id", "image_version", "facts", "v3")}})
+                           "base": {k: view.get(k) for k in ("product_id", "target_id", "image_id", "image_version", "facts", "v3")},
+                           # "있으면 좋아요": the user picks the base among the chosen products (agent-pipeline 결정 사항)
+                           "choices": [{k: p[k] for k in ("product_id", "image_id", "image_version")} for p in choices]})
     return result
 
 
@@ -383,8 +387,11 @@ def _relative_adjust(candidate: dict[str, Any], pool: list[dict[str, Any]], labe
             break
     if not options:
         return None
-    return {"prompt": "이 옷을 기준으로 조금씩 바꿔 볼까요?", "multi": False, "options": options[:8],
-            "allow": ["skip"], "strengths": [], "base": {k: base[k] for k in ("product_id", "image_id", "image_version")}}
+    result = {"prompt": "이 옷을 기준으로 조금씩 바꿔 볼까요?", "multi": False, "options": options[:8],
+              "allow": ["skip"], "strengths": [], "base": {k: base[k] for k in ("product_id", "image_id", "image_version")}}
+    if len(candidate.get("choices") or []) >= 2:
+        result["base_choices"] = [dict(c) for c in candidate["choices"]]
+    return result
 
 
 def _propose_compare(candidate: dict[str, Any], pool: list[dict[str, Any]], labels: dict[str, str]) -> dict[str, Any] | None:
@@ -737,7 +744,7 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
                 changed.append(k)
             if more and question.get("products"):  # = 비슷하게 더 둘러보기 (3-mapping 9절)
                 intent.setdefault("trigger", {})["base"] = {"target_id": tid, "product_id": question["products"][0],
-                                                            "reason": "more"}
+                                                            "reason": "more", "choices": list(question["products"])}
         elif mode == "relative_adjust":
             o = chosen[0]
             changed += apply_relative(intent, tid, scope, base_view, o["axis"], o["direction"], o["step"], scales)
@@ -757,5 +764,6 @@ def public(question: dict[str, Any] | None) -> dict[str, Any] | None:
             "switch_to", "term")
     return {k: question.get(k) for k in keys} | {
         "base": dict(question["base"]) if question.get("base") else None,
+        "base_choices": [dict(c) for c in question.get("base_choices") or []],
         "options": [{k: o[k] for k in ("id", "label", "axis", "product_id", "image_id", "image_version") if k in o}
                     for o in question["options"]]}
