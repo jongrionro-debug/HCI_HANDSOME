@@ -156,7 +156,8 @@ try {
   } else {
     await qpage.locator('.banner.ask [data-action="answer-q"][data-choice="options"]').first().click();
   }
-  await qpage.waitForFunction(id => document.querySelector(".banner.ask")?.dataset.question !== id, ask.question_id);
+  // A locator wait, not waitForFunction: the page CSP (script-src 'self') forbids string evaluation.
+  await qpage.locator(`.banner.ask[data-question=${JSON.stringify(ask.question_id)}]`).waitFor({ state: "detached" });
   view = await rpc("inspect");
   const sentAnswer = qcommands.findLast(c => c.action.op === "answer_question");
   assert.equal(sentAnswer.action.question_id, ask.question_id);
