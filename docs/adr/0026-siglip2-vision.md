@@ -12,7 +12,7 @@
 
 ## 결정
 
-1. **이미지 벡터는 미리 계산한다.** `scripts/build_image_embeddings.py`가 카탈로그 상품의 첫 이미지를 `google/siglip2-so400m-patch16-256`로 임베딩해 `.npz` 한 파일(저장소 밖)에 쓴다. 서버는 `STYLEMATE_IMAGE_EMBEDDINGS`로 읽고, 글 벡터(시각 조건·스타일 단어)는 첫 사용 때 같은 모델의 텍스트 쪽을 띄워 문구별로 캐시한다. 의존성(numpy·torch·transformers)은 선택 extra `vision`이고, 파일이나 의존성이 없으면 지금처럼 PI 사실만으로 순위를 매긴다(`--provider fake`·legacy·grid 경로 불변).
+1. **이미지 벡터는 미리 계산한다.** `scripts/build_image_embeddings.py`가 카탈로그 상품의 첫 이미지를 `google/siglip2-so400m-patch16-256`로 임베딩해 `.npz` 한 파일(저장소 밖)에 쓴다. 팀 공유는 깃 커밋이 아니라 GitHub Release 첨부 파일(`embeddings-siglip2-v1`)로 한다(2026-12-01 사용자 결정, 21MB 바이너리를 기록에 남기지 않음). 서버는 `STYLEMATE_IMAGE_EMBEDDINGS`로 읽고, 글 벡터(시각 조건·스타일 단어)는 첫 사용 때 같은 모델의 텍스트 쪽을 띄워 문구별로 캐시한다. 의존성(numpy·torch·transformers)은 선택 extra `vision`이고, 파일이나 의존성이 없으면 지금처럼 PI 사실만으로 순위를 매긴다(`--provider fake`·legacy·grid 경로 불변).
 2. **세 곳에만 쓴다(채팅).**
    - 유사도: [비슷한 옷 보기] 기준 옷과의 이미지 코사인(가중 10), 후보함 최근 4벌 중심과의 코사인(가중 2)을 수렴 점수에 더한다.
    - 시각 조건("큰 로고 없는"): 에이전트가 준 영어 구(`en`, 없으면 한국어)로 "있음/없음" 문구 쌍을 만들고, 두 문구와의 거리 차이를 그 품목 상품들 안에서 표준화(z)해 z ≥ 1.5는 예, z ≤ 0은 아니오, 나머지는 불확실로 낸다. `꼭`이면 이미지가 반대인 상품을 빼고(다 빠지면 빼지 않음), `원함`이면 감점(3), 불확실은 작게 감점(1). 칩 상태가 `checked`가 되고 결정 로그에 `visual_check`가 남는다.
