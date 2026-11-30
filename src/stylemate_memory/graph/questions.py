@@ -53,6 +53,10 @@ MIN_SHARED = 2  # reason_chips needs at least two shared values (가정)
 MAX_CHIPS = 4
 PROACTIVE_LIMIT = 4  # proactive questions per request (가정)
 ASK_GAP = 2  # turns of rest after a proactive question left unanswered (가정)
+# Chat screen pacing (ADR 0023, 2026-11-30 사용자 요청: "필요한 것만, 하나씩, 유연하게"). The grid screen keeps v1 above.
+CHAT_FIRST_QUIET = 1  # the first recommendation screen after the occasion has no proactive question (가정)
+CHAT_PROACTIVE_GAP = 2  # after a proactive question, at least one recommendation screen before the next one (가정)
+CHAT_MIN_SCORE = 0.3  # a proactive question only when its axis rank score (importance x split x uncertainty) is this high (가정)
 ENOUGH_TURNS = 4  # "충분" after this many grid turns (가정)
 COMPARE_REST = 3  # turns before offering the comparison again after "더 둘러볼게요" (가정)
 LOG_LIMIT = 100
@@ -207,9 +211,20 @@ def enough(intent: dict[str, Any], ranking: list[dict[str, Any]]) -> bool:
     return len(core) <= 1 or intent["turn"] >= ENOUGH_TURNS or bool(intent.get("show_hint"))
 
 
+def _chat() -> bool:
+    from .grid import ui_mode
+    return ui_mode() == "chat"
+
+
 def proactive_open(intent: dict[str, Any]) -> bool:
-    if sum(1 for a in intent.get("asked", []) if a.get("kind", "gap") == "gap") >= PROACTIVE_LIMIT:
+    gaps = [a for a in intent.get("asked", []) if a.get("kind", "gap") == "gap"]
+    if len(gaps) >= PROACTIVE_LIMIT:
         return False
+    if _chat():
+        if intent["turn"] <= CHAT_FIRST_QUIET:
+            return False  # recommendations first; reactive questions from the user's own words still come
+        if gaps and intent["turn"] - max(a["turn"] for a in gaps) < CHAT_PROACTIVE_GAP:
+            return False  # never two proactive questions in a row: a recommendation screen in between
     ignored = intent.get("ignored_turn")
     return ignored is None or intent["turn"] - ignored >= ASK_GAP
 
@@ -244,7 +259,8 @@ def candidates(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], f
         late = [c for c in result if c.get("reason") == "same_top"]
         return lead + ranking[:1] + late + (ranking[1:] if proactive_open(intent) else [])
     if proactive_open(intent):
-        result += ranking
+        # chat: only questions that help (a well-ranked axis, or one the user talked about)
+        result += [c for c in ranking if not _chat() or c["score"] >= CHAT_MIN_SCORE or c.get("mentioned")]
     return result
 
 
@@ -751,6 +767,8 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
         elif mode == "propose_compare" and chosen and chosen[0]["value"] == "compare":
             intent["compare_mode"] = True
             changed.append("compare")
+        elif mode == "propose_compare" and chosen and _chat():  # chat "더 둘러볼게요": new cards from what is known so far
+            changed.append("continue")
     log(intent, {"turn": intent["turn"], "event": "answer", "question_id": question["question_id"], "mode": mode,
                  "choice": choice, "option_ids": list(ids), "strengths": dict(answer.get("strengths") or {}),
                  "changed": changed})

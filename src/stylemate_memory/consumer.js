@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatScreen, chatStart } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart, trayDetail } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -66,6 +66,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
   let chatLength = 0;
+  let chatThinking = false;
+  let trayOpen = null;  // shortlist item shown large
+  let hypAxis = null;  // the attribute open under "맞는지 확인"
+  let panelDrag = null;  // {kind, key, from} while a pill of the understood panel is dragged
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
@@ -564,8 +568,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart,
-      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${state.request?.final_selection && isOpen() ? graphFinalMarkup() : ""}` };
+      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis,
+      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
     if (disposed) return;
@@ -576,6 +580,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const focusData = focused ? { ...focused.dataset } : {};
       const selection = focused?.selectionStart !== undefined ? [focused.selectionStart, focused.selectionEnd] : null;
       if (chatStartShown()) startMode = "shopping";
+      // The thread and the side panel scroll on their own: keep both positions across a redraw.
+      const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop };
       root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
@@ -583,12 +589,22 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         target.focus({ preventScroll: true });
         if (selection && target.setSelectionRange) target.setSelectionRange(...selection);
       }
+      const thread = root.querySelector(".c-thread");
+      if (thread && kept.thread != null) thread.scrollTop = kept.thread;
+      const side = root.querySelector(".c-side");
+      if (side && kept.side != null) side.scrollTop = kept.side;
       const length = state.graph?.chat?.length ?? 0;
+      const smooth = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       if (chatShown() && length !== chatLength) {
         chatLength = length;  // read as animateFrom by the next render: only newer bubbles animate
-        const rows = root.querySelectorAll(".c-thread > .c-row");
-        rows[rows.length - 1]?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+        // Put the user's latest words at the top, so the answer or question below fits on the same screen.
+        const users = root.querySelectorAll(".c-thread > .c-row.user");
+        const last = users[users.length - 1];
+        if (last && thread) thread.scrollTo({ top: last.getBoundingClientRect().top - thread.getBoundingClientRect().top + thread.scrollTop - 12, behavior: smooth });
       }
+      const thinkingNow = Boolean(root.querySelector(".c-thinking"));
+      if (thread && thinkingNow && !chatThinking) thread.scrollTo({ top: thread.scrollHeight, behavior: smooth });  // show the skeleton
+      chatThinking = thinkingNow;
       return;
     }
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
@@ -637,6 +653,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   function focusMain() { root.querySelector("#workspace")?.focus(); }
   function updateState(next) {
     if (state && next.state_version < state.state_version) return;
+    lastPollSignature = signature(next);
     const previousSet = uniqueRef("candidate_set");
     const previousRequest = requestId();
     if (JSON.stringify(state?.reviews ?? []) !== JSON.stringify(next.reviews)) agreed.clear();
@@ -680,14 +697,18 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (draft().reaction === "question_skipped") draft().reaction = "text_only";
     }
   }
+  let lastPollSignature = "";
+  const signature = value => JSON.stringify({ ...value, state_version: 0 });
   async function refresh(id = requestId(), quiet = false) {
     const marker = generation;
     const sequence = ++readSequence;
     try {
       const next = await adapter.state(id);
       if (disposed || sequence !== readSequence || marker !== generation || (id && next.request?.id !== id)) return;
+      const same = quiet && lastPollSignature === signature(next) && !localError;
       updateState(next); localError = null;
-      render(); schedulePoll();
+      if (!same) render();  // a poll with nothing new must not redraw (images and bubbles would flicker)
+      schedulePoll();
     } catch {
       if (disposed || sequence !== readSequence || marker !== generation) return;
       localError = { local: true, message: "화면을 불러오지 못했어요. 작성한 내용은 그대로예요. 최신 화면 확인을 다시 눌러주세요." };
@@ -909,6 +930,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
       case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
+      case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
+        if (!canFeedback()) return;
+        d.allBad = true; d.selections = []; d.dislikes = []; d.similar = null; d.liked = {}; d.reaction = "text_only";
+        d.version += 1; render();
+        root.querySelector("#feedback-form")?.requestSubmit(); break;
+      }
       case "quick": {
         if (!canFeedback()) return;
         d.text = b.dataset.text; d.version += 1; render();
@@ -921,6 +949,21 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         delete askPick.strengths[id];
         if (!same) { askPick.picks.push(id); askPick.strengths[id] = b.dataset.strength; }
         render(); break;
+      }
+      case "tray-open": trayOpen = b.dataset.product; render(); root.querySelector('.c-detail [data-action="tray-close"].c-btn')?.focus(); break;
+      case "tray-close": trayOpen = null; render(); break;
+      case "tray-decide": {
+        trayOpen = null;
+        const product = b.dataset.product;
+        let card = state.cards.find(c => c.product_id === product);
+        if (!card) {
+          const result = await send({ op: "adjust_intent", action: "shortlist_compare", key: null, feature: null });
+          if (!result || result.outcome === "rejected") break;
+          for (let i = 0; i < 40 && state.operation === "running"; i++) { await new Promise(r => setTimeout(r, 300)); await refresh(requestId(), true); }
+          card = state.cards.find(c => c.product_id === product);
+        }
+        if (card) { finalPreview = card.candidate_id; render(); root.querySelector('[data-action="confirm-final"]')?.focus(); }
+        break;
       }
       case "set-base": await send({ op: "adjust_intent", action: "set_base", key: b.dataset.product, feature: null }); break;
       case "situation":
@@ -1085,12 +1128,46 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
+    if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
   }
-  const listeners = { keydown: onKeydown, click: onClick, input: onInput, change: onChange, submit: onSubmit, pointerdown: onPointer, pointermove: onPointer, pointerup: onPointer, pointercancel: onPointer, lostpointercapture: onPointer };
+  // Understood panel: drag a pill between 꼭 and 좋아하는 것 (or from "맞는지 확인"); a tap on the pill does the same move.
+  const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },
+    hyp: { must: ["confirm", "pin"], liked: ["confirm"] } };
+  function onDragStart(event) {
+    const el = event.target.closest?.("[data-drag]");
+    if (!el) return;
+    panelDrag = { kind: el.dataset.drag, key: el.dataset.key, from: el.dataset.from };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", el.dataset.key);
+    el.classList.add("is-dragging");
+    root.querySelector(".c-panel-u")?.classList.add("is-dragging");
+  }
+  function onDragOver(event) {
+    const zone = event.target.closest?.("[data-drop]");
+    if (!zone || !panelDrag || zone.dataset.drop === panelDrag.from) return;
+    event.preventDefault();
+    root.querySelectorAll("[data-drop].is-over").forEach(z => { if (z !== zone) z.classList.remove("is-over"); });
+    zone.classList.add("is-over");
+  }
+  function onDragEnd() {
+    panelDrag = null;
+    root.querySelectorAll(".is-over, .is-dragging").forEach(el => el.classList.remove("is-over", "is-dragging"));
+  }
+  async function onDrop(event) {
+    const zone = event.target.closest?.("[data-drop]");
+    const moving = panelDrag;
+    onDragEnd();
+    if (!zone || !moving || zone.dataset.drop === moving.from || !canFeedback()) return;
+    event.preventDefault();
+    for (const action of PANEL_MOVES[moving.kind]?.[zone.dataset.drop] ?? []) {
+      await send({ op: "adjust_intent", action, key: moving.key, feature: null });
+    }
+  }
+  const listeners = { dragstart: onDragStart, dragover: onDragOver, dragend: onDragEnd, drop: onDrop, keydown: onKeydown, click: onClick, input: onInput, change: onChange, submit: onSubmit, pointerdown: onPointer, pointermove: onPointer, pointerup: onPointer, pointercancel: onPointer, lostpointercapture: onPointer };
   Object.entries(listeners).forEach(([name, handler]) => root.addEventListener(name, handler));
   window.addEventListener("blur", cancelDrag);
   render();

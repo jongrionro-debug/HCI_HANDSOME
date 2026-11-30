@@ -25,6 +25,7 @@ ASSETS = {
     # Phase 3 chat screen (STYLEMATE_UI=chat) and its locally bundled Pretendard (SIL OFL 1.1, no web-font request)
     "/consumer-chat.js": ("consumer-chat.js", "text/javascript; charset=utf-8"),
     "/consumer-chat.css": ("consumer-chat.css", "text/css; charset=utf-8"),
+    "/brand/lumi-logo.png": ("brand/lumi-logo.png", "image/png"),  # team logo (LUMI 로고.png, resized)
     **{f"/fonts/Pretendard-{w}.subset.woff2": (f"fonts/Pretendard-{w}.subset.woff2", "font/woff2")
        for w in ("Regular", "Medium", "SemiBold", "Bold")},
 }

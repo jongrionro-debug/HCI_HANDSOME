@@ -86,12 +86,17 @@ tools (call only what this turn needs, in any order):
   values from the dictionary. When one word can mean several values on one axis ("깔끔한" -> Style Minimal or
   Formal), put those values together in one hypothesis; code may then ask the user which one. Never put an
   axis the user already named in hypotheses.
-- add_visual_condition: a visual condition the dictionary cannot express ("큰 로고 없는", "가슴 포켓 있는").
+- add_visual_condition: ONLY for a visual condition the dictionary cannot express ("큰 로고 없는", "가슴 포켓 있는").
+  If the thing is a dictionary value of an axis (단추 = Detail Buttons, 지퍼 = Detail Zip, 후드 = Detail Hood,
+  로고 = Pattern Logo, 스트라이프 = Pattern Stripe ...), use update_pi on that axis instead: "단추 없었으면" ->
+  update_pi Detail [Buttons] polarity avoid.
   target = short Korean noun phrase (e.g. "큰 로고"), direction present|absent, strength must|want.
 - critique: "이것보다 ~" about a product in screen_products. base_product_id from screen_products, axis
   Fit (up = 더 여유) | Tone (up = 더 밝게) | Length (up = 더 길게) | Weight (up = 더 두껍게), step small ("조금")
   or large ("훨씬"). Do not also call update_pi for the same request.
-- ask_question: at most one. Choose from question_candidates (computed by code before this text was
+- ask_question: at most one, and only when it clearly helps. If the user just described what they want, or the
+  candidates are generic (kind "gap") and the screen would be more useful, use candidate_id null and let them react to
+  products first. Questions about the user's own words (kind "reactive") are usually worth asking. Choose from question_candidates (computed by code before this text was
   applied) one candidate id and one of its allowed modes, or candidate_id null to ask nothing this turn
   (only for kind "gap"). If you choose anything but the first candidate, cite at least one true signal from
   facts in signals. prompt = the short Korean question wording (no answer options), or "" to keep the default.
@@ -131,6 +136,21 @@ def _applies(value: Any) -> Any:
     if isinstance(value, dict) and value.get("mode") in ("request", "baseline") and value.get("situation_ids"):
         return {"mode": value["mode"], "situation_ids": []}
     return value
+
+
+VISIBLE_AXES = ("Detail", "Pattern", "Texture", "Type", "Color", "Silhouette")
+
+
+def _named_value(label: str, pi: dict[str, Any]) -> tuple[str, str] | None:
+    """A visual-condition target that is exactly a dictionary value name (Korean label or English) -> (axis, value).
+    "단추" is Detail Buttons; "큰 로고" (a size of a logo) is not a value and stays a visual condition."""
+    from .labels import value_label
+    wanted = label.strip().lower()
+    for axis in VISIBLE_AXES:
+        for value in (pi.get(axis) or {}).get("values") or []:
+            if wanted in (value.lower(), value_label(axis, value).lower()):
+                return axis, value
+    return None
 
 
 def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
@@ -222,6 +242,18 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
             if (not isinstance(label, str) or not label.strip() or len(label) > 40
                     or args.get("direction") not in VISUAL_DIRECTIONS or args.get("strength") not in VISUAL_STRENGTHS):
                 drop(name, "visual_shape")
+                continue
+            named = _named_value(label, pi)
+            if named:  # a dictionary value: the PI path filters products now, no VLM needed
+                axis, value = named
+                wishes.append({"key": f"w{len(wishes) + 1}", "content": args["quote"], "target_id": target_id,
+                               "source_ids": _user_ids(payload, args["quote"]), "quote": args["quote"], "origin": "explicit",
+                               "polarity": "avoid" if args["direction"] == "absent" else "prefer",
+                               "strength": "hard" if args["strength"] == "must" else "soft",
+                               "applies": {"mode": "request", "situation_ids": []},
+                               "pi": [{"feature": axis, "values": [value], "match": "any"}], "fea": [], "price": None})
+                accepted.append("update_pi")
+                rejected.append({"tool": "add_visual_condition", "reason": f"named_value:{axis}={value}"})
                 continue
             visual.append({"target_id": target_id, "target": label.strip(), "direction": args["direction"],
                            "strength": args["strength"], "quote": args["quote"]})

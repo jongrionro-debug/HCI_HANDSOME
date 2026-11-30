@@ -259,9 +259,11 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         # Values the user named (update_pi / parse PI): shown as fixed chips, x releases them
         "said": [{"key": w["key"], "feature": b["feature"], "label_ko": labels.get(b["feature"], b["feature"]),
                   "values_ko": [value_label(b["feature"], v) for v in b["values"]], "polarity": w["polarity"],
-                  "strength": w["strength"]} for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
+                  "strength": w["strength"], "hard": it.wish_hard(w)}
+                 for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
                 + [{"key": w["key"], "feature": "Price", "label_ko": labels.get("Price", "가격"), "values_ko": [_price_label(w["price"])],
-                    "polarity": "prefer", "strength": "hard"} for w in intent["wishes"] if w.get("price")],
+                    "polarity": "prefer", "strength": "hard", "hard": True, "fixed": True} for w in intent["wishes"] if w.get("price")],
+        "panel_dirty": bool(intent.get("panel_dirty")),
         "situations": [{"key": s["key"], "value": s["value"], "raw": s["raw"]} for s in intent["situations"]],
         "converged": intent["converged"], "shortage": intent.get("shortage", False),
         "hidden_count": len(intent["hidden"]), "unresolved_hard_fea": intent["unresolved_hard_fea"],
@@ -293,7 +295,39 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         # Phase 3 chat screen (STYLEMATE_UI=chat|grid): the request's conversation, newest last
         "ui": grid_plan.ui_mode(),
         "chat": _chat_view(service, intent),
+        "final": _final_view(service, intent),
     }
+
+
+def _final_view(service: Any, intent: dict[str, Any]) -> dict[str, Any] | None:
+    """The decided product for the closing bubble: title, brand, price, link, image and confirmed facts."""
+    try:
+        snapshot = service._snapshot(intent["request_id"])
+    except Exception:
+        return None
+    final = snapshot["request"].get("final_selection")
+    if not final:
+        return None
+    product_id = final.get("product_id")
+    if not product_id:
+        card = next((c for c in (intent.get("last_grid") or {}).get("cards", []) if c["candidate_id"] == final.get("candidate_id")), None)
+        product_id = card["product_id"] if card else None
+    if not product_id:
+        return None
+    try:
+        record = service._catalog.get_record(product_id)
+    except Exception:
+        return None
+    meta = record["raw_metadata"]
+    image = next((i for i in record["images"] if i["kind"] == "local"), None)
+    # graph_view already runs on the DB thread: products_now() reads inline (products() would wait on itself)
+    view = next((v for v in service._graph_bridge.products_now() if v["product_id"] == product_id), None)
+    facts = {a: [value_label(a, v) for v in vals] for a, vals in ((view or {}).get("facts") or {}).items()
+             if a in ("Type", "Fit", "Color", "Tone", "Length", "Fabric", "Style")}
+    return {"product_id": product_id, "title": record["title"], "brand": meta.get("brand") or meta.get("brand_text"),
+            "price_krw": (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
+            "url": record["source"].get("url"), "facts": facts,
+            "image_url": f"/api/images/{quote(image['image_id'], safe='')}?version={(view or {}).get('image_version') or 1}" if image else None}
 
 
 def _price_label(price: dict[str, Any]) -> str:
@@ -382,9 +416,14 @@ def _shortlist_view(service: Any, intent: dict[str, Any], last: dict[str, Any]) 
         image_url = None
         if item["image_id"] and any(i["image_id"] == item["image_id"] and i["kind"] == "local" for i in record["images"]):
             image_url = f"/api/images/{quote(item['image_id'], safe='')}?version={item['image_version']}"
+        meta = record["raw_metadata"]
         result.append({"product_id": item["product_id"], "target_id": item["target_id"], "title": record["title"],
                        "turn": item["turn"], "image_url": image_url,
-                       "candidate_id": on_screen.get((item["product_id"], item["target_id"]))})
+                       "candidate_id": on_screen.get((item["product_id"], item["target_id"])),
+                       # Phase 3 detail sheet: brand, price, link
+                       "brand": meta.get("brand") or meta.get("brand_text"),
+                       "price_krw": (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
+                       "url": record["source"].get("url")})
     return result
 
 
@@ -706,7 +745,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
                   "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
-                  "said_remove")
+                  "said_remove", "said_hard", "said_soft")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:
@@ -805,7 +844,8 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
             raise StyleMateError("context_blocked", "필수 기능 요구의 상품 근거를 먼저 확인하거나 조건을 조정해 주세요.")
         # F8: the final product comes from the shortlist (a displayed candidate of the current set).
         card = next((c for c in (intent or {}).get("last_grid", {}).get("cards", []) if c["candidate_id"] == action["candidate_id"]), None) if intent and intent.get("last_grid") else None
-        if card is None or not any(s["product_id"] == card["product_id"] for s in intent.get("shortlist", [])):
+        in_shortlist = card is not None and any(s["product_id"] == card["product_id"] for s in intent.get("shortlist", []))
+        if card is None or not (in_shortlist or grid_plan.ui_mode() == "chat"):  # chat: "이걸로 결정할게요" on a shown card
             raise StyleMateError("invalid_input")
         service._apply(request_id, service._step(command_id, "apply"), [action], command["expected"])
         service._jobs.pop(request_id, None)

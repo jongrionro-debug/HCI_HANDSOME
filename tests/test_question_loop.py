@@ -4,9 +4,26 @@ Pure logic over plain dicts: no LangGraph, no SQLite, no model. Numbers are pilo
 the order of strength levels and which keys change or stay, not tuned values.
 """
 
+import os
 import unittest
 
 from stylemate_memory.graph import grid, intent as it, questions as q, scoring
+
+_UI = None
+
+
+def setUpModule():
+    """Question design v1 (3-mapping) pacing; the chat screen's pacing has its own tests (test_agent.ChatPacingTests)."""
+    global _UI
+    _UI = os.environ.get("STYLEMATE_UI")
+    os.environ["STYLEMATE_UI"] = "grid"
+
+
+def tearDownModule():
+    if _UI is None:
+        os.environ.pop("STYLEMATE_UI", None)
+    else:
+        os.environ["STYLEMATE_UI"] = _UI
 from stylemate_memory.graph.intent import new_intent as _new_intent
 
 LABELS = {"Type": "종류", "Fit": "핏", "Color": "색상", "Style": "스타일", "Fabric": "소재", "Tone": "톤", "Pattern": "무늬"}

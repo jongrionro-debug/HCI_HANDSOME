@@ -245,6 +245,22 @@ def kept_products(products: list[dict[str, Any]], intent: dict[str, Any]) -> lis
     return [p for p in found if p][:max_kept()]
 
 
+def _unseen_first(pool: list[dict[str, Any]], intent: dict[str, Any], need: int) -> list[dict[str, Any]]:
+    """Products not shown yet in this request (and not in the shortlist). When too few remain, the ones seen
+    longest ago come back first, so a small pool still fills the screen."""
+    seen = intent.get("seen_products", [])
+    if not seen or ui_mode() != "chat":  # the grid screen keeps its own kept/explore rotation
+        return pool
+    order = {pid: i for i, pid in enumerate(seen)}
+    shortlisted = {s["product_id"] for s in intent.get("shortlist", [])}
+    fresh = [p for p in pool if p["product_id"] not in order and p["product_id"] not in shortlisted]
+    if len(fresh) >= need:
+        return fresh
+    old = sorted((p for p in pool if p["product_id"] in order and p["product_id"] not in shortlisted),
+                 key=lambda p: order[p["product_id"]])
+    return fresh + old[:need - len(fresh)]
+
+
 def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], intent: dict[str, Any], scope: str,
               turn: int, seed: str, anchor: dict[str, Any] | None = None,
               kept: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -267,6 +283,7 @@ def plan_grid(products: list[dict[str, Any]], targets: list[dict[str, Any]], int
         tid = target["target_id"]
         pool, hidden = eligible(products, tid, intent, scope)
         pool = [p for p in pool if p["product_id"] not in kept_ids]
+        pool = _unseen_first(pool, intent, quotas[tid])
         pool_sizes[tid] = len(pool)
         if not pool:
             if not hidden:

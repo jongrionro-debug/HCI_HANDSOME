@@ -394,8 +394,14 @@ class GraphEngine:
     def _labels(self) -> dict[str, str]:
         return {k: v["label_ko"] for k, v in self.bridge.registry.describe()["product_information"].items()}
 
+    # Chat panel edits wait for "이 조건으로 다시 찾기" (an explore) instead of redrawing the cards on every tap.
+    PANEL_ACTIONS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "memory_off", "memory_on",
+                     "confirm", "hyp_drop")
+
     def _adjust(self, intent: dict[str, Any], event: dict[str, Any], scope: str) -> None:
         action, key = event["action"], event.get("key")
+        if action in self.PANEL_ACTIONS and grid_plan.ui_mode() == "chat":
+            intent["panel_dirty"] = True
         if action == "pin" and key:
             if not any(p["key"] == key for p in intent["pinned"]):
                 intent["pinned"].append({"key": key})
@@ -449,6 +455,12 @@ class GraphEngine:
             for h in intent["hypotheses"]:
                 h["values"] = [v for v in h["values"] if scoring.score_key(h["target_id"], scope, h["axis"], v) != key]
             intent["hypotheses"] = [h for h in intent["hypotheses"] if h["values"]]
+        elif action in ("said_hard", "said_soft") and key:  # chat panel: move a named value between 꼭 and 좋아하는 것
+            for wish in intent["wishes"]:
+                if wish["key"] == key:
+                    wish["forced"], wish["relaxed"] = action == "said_hard", action == "said_soft"
+            it.derive(intent)
+            intent["fea_signature"] = it.fea_signature(intent)
         elif action == "said_remove" and key:  # x on a value the user named: release it (the memory candidate stays)
             intent["wishes"] = [w for w in intent["wishes"] if w["key"] != key]
             it.derive(intent)
@@ -789,6 +801,9 @@ class GraphEngine:
                 "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove", "set_base",
                 "confirm", "hyp_drop"):
             return "hold"  # a liked-axis answer, a "no" or a shortlist removal keeps the grid
+        if (intent["event"]["type"] == "adjust" and intent["event"].get("action") in GraphEngine.PANEL_ACTIONS
+                and grid_plan.ui_mode() == "chat"):
+            return "hold"  # the panel's search button sends the edited conditions
         return it.route(intent)
 
     def _ask_clarify(self, state: GraphState) -> dict[str, Any]:
@@ -891,7 +906,8 @@ class GraphEngine:
                               "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
                               "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
-                      "hidden_by_ask": bool(ask and ask["mode"] in questions.IMAGE_MODES and not grid.get("compare"))}
+                      # one thing to answer per screen: an open question (any mode) takes the place of the cards
+                      "hidden_by_ask": bool(ask and not grid.get("compare"))}
         if intent.get("route_question"):
             entry["text"] = intent["route_question"]
         if intent.get("outcome") in ("no_results", "hidden_empty"):
@@ -945,6 +961,10 @@ class GraphEngine:
                 return {"intent": intent}
             intent["turn"] += 1
             intent["last_grid"] = published
+            intent["panel_dirty"] = False
+            if not plan.get("compare"):  # products already shown are not recommended again (chat: picks live in the tray)
+                seen = [p for p in intent.get("seen_products", []) if p not in {c["product_id"] for c in published["cards"]}]
+                intent["seen_products"] = (seen + [c["product_id"] for c in published["cards"]])[-600:]
             if plan.get("compare"):
                 published["compare"] = True
                 return {"intent": intent}
