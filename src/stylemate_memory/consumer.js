@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatScreen, chatStart, trayDetail } from "./consumer-chat.js";
+import { chatPending, chatPrefs, chatScreen, chatStart, trayDetail } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -68,6 +68,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatLength = 0;
   let chatThinking = false;
   let trayOpen = null;  // shortlist item shown large
+  let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
+  let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
+  let askTyping = null;  // {key, text}: the "직접 입력" field open in a question card
   let hypAxis = null;  // the attribute open under "맞는지 확인"
   let panelDrag = null;  // {kind, key, from} while a pill of the understood panel is dragged
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
@@ -104,6 +107,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const chatPendingShown = () => chatMode() && Boolean(chatPendingStart) && panel !== "preferences";
   const chatStartShown = () => chatMode() && !chatPendingShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
   const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
+  const chatPrefsShown = () => chatMode() && panel === "preferences";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
   const gridSignal = d => d.selections.some(s => !isKept(s.candidate_id)) || keptIds().some(id => !d.selections.some(s => s.candidate_id === id))
@@ -568,13 +572,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis,
+      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft,
       overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
     if (disposed) return;
     cancelDrag();
-    if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
+    if (state && (chatPendingShown() || chatStartShown() || chatShown() || chatPrefsShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.id;
       const focusData = focused ? { ...focused.dataset } : {};
@@ -582,7 +586,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
       const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop };
-      root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      root.innerHTML = chatPrefsShown() ? chatPrefs(chatCtx()) : chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -593,6 +597,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (thread && kept.thread != null) thread.scrollTop = kept.thread;
       const side = root.querySelector(".c-side");
       if (side && kept.side != null) side.scrollTop = kept.side;
+      if (pendingEdit && chatShown() && canFeedback() && state.graph?.set_id && state.graph.set_id !== pendingEdit.after) {
+        const d = draft(); d.text = pendingEdit.text; d.version += 1;
+        pendingEdit = null;
+        queueMicrotask(() => root.querySelector("#feedback-form")?.requestSubmit());
+      }
       const length = state.graph?.chat?.length ?? 0;
       const smooth = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       if (chatShown() && length !== chatLength) {
@@ -824,10 +833,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "skip-onboarding": startMode = "shopping"; render(); root.querySelector("#initial-text")?.focus(); break;
       case "cancel-start": panel = null; render(); focusMain(); break;
       case "cancel-pending": chatPendingStart = null; panel = "start"; startMode = "shopping"; render(); focusMain(); break;
-      case "start-quick": {  // fills the occasion; the user can add a feeling before sending
+      case "start-quick": {  // the occasion chip starts the request with its words
         if (!chatPendingStart) return;
-        chatPendingStart.text = chatPendingStart.text.trim() ? `${chatPendingStart.text.trim()} ${b.dataset.text}` : b.dataset.text;
-        render(); root.querySelector("#start-text")?.focus(); break;
+        chatPendingStart.text = b.dataset.text;  // a chip is a whole answer: send it right away
+        render(); root.querySelector('[data-form="chat-start"]')?.requestSubmit(); break;
       }
       case "resume": {
         generation += 1; readSequence += 1; busy = true; clearTimeout(pollTimer); render();
@@ -930,6 +939,23 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
       case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "rewind-back": rewindDraft = { id: b.dataset.entry, mode: "back", text: "" }; render(); root.querySelector('[data-action="rewind-go"]')?.focus(); break;
+      case "rewind-edit": {
+        const entry = (state.graph?.chat ?? []).find(e => e.id === b.dataset.entry);
+        rewindDraft = { id: b.dataset.entry, mode: "edit", text: entry?.text ?? "" };
+        render(); const area = root.querySelector("#rewind-text"); area?.focus(); area?.setSelectionRange(area.value.length, area.value.length); break;
+      }
+      case "rewind-cancel": rewindDraft = null; render(); break;
+      case "rewind-go": {
+        const id = rewindDraft?.id;
+        rewindDraft = null;
+        if (id) await send({ op: "adjust_intent", action: "rewind", key: id, feature: null });
+        break;
+      }
+      case "ask-type": {
+        askTyping = askTyping?.key === b.dataset.key ? null : { key: b.dataset.key, text: "" };
+        render(); root.querySelector("#ask-text")?.focus(); break;
+      }
       case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
       case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
         if (!canFeedback()) return;
@@ -1014,6 +1040,16 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       root.querySelectorAll('[data-action="explore"]').forEach(b => { b.disabled = !canFeedback() || Boolean(d.text || gridSignal(d)); });
       if (graphMode() && Boolean(root.querySelector('[data-submit="grid"]')) !== canSubmit(d)) render();
     }
+    if (t.id === "rewind-text" && rewindDraft) {
+      rewindDraft.text = t.value;
+      const sendButton = root.querySelector('[data-form="rewind-edit"] button[type="submit"]');
+      if (sendButton) sendButton.disabled = !canFeedback() || !t.value.trim();
+    }
+    if (t.id === "ask-text" && askTyping) {
+      askTyping.text = t.value;
+      const sendButton = root.querySelector('[data-form="ask-text"] button[type="submit"]');
+      if (sendButton) sendButton.disabled = !canFeedback() || !t.value.trim();
+    }
     if (t.id === "initial-text") initialText[startMode] = t.value;
     if (t.id === "start-text" && chatPendingStart) {
       chatPendingStart.text = t.value;
@@ -1046,6 +1082,23 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       // Phase 3: gender and garment only; the request starts with the user's first words (the occasion).
       chatPendingStart = { gender: startGender, garment: form.querySelector("#target").value, text: "" };
       panel = null; render(); root.querySelector("#start-text")?.focus();
+      return;
+    }
+    if (form.dataset.form === "rewind-edit" && rewindDraft?.text.trim() && canFeedback()) {
+      // Go back to just before this bubble, then send the corrected words from there.
+      const { id, text } = rewindDraft;
+      rewindDraft = null;
+      const before = state.graph?.set_id;
+      const result = await send({ op: "adjust_intent", action: "rewind", key: id, feature: null });
+      if (result && result.outcome !== "rejected") pendingEdit = { text: text.trim(), after: before };  // sent once the old screen is back
+      render();
+      return;
+    }
+    if (form.dataset.form === "ask-text" && askTyping?.text.trim() && canFeedback()) {
+      // The typed answer goes the composer's way: with a question open, the engine reads it as the answer.
+      const d = draft(); d.text = askTyping.text.trim(); d.version += 1;
+      askTyping = null; render();
+      root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
     if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
@@ -1128,6 +1181,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
+    if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
     if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;

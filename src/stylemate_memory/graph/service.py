@@ -357,9 +357,15 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         return f"/api/images/{quote(item['image_id'], safe='')}?version={item['image_version']}"
 
     shortlist = {s["product_id"]: s for s in intent.get("shortlist", [])}
+    try:
+        rewindable = service._graph.snapshot_ids(intent["request_id"])
+    except Exception:
+        rewindable = set()
     result = []
     for entry in intent.get("chat", []):
         view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks")}
+        if entry.get("role") == "user":
+            view["rewind"] = entry["id"] in rewindable  # "여기로 돌아가기" / "고치기" on this bubble
         if entry.get("cards"):
             view["cards"] = [{k: c.get(k) for k in ("candidate_id", "product_id", "target_id", "slot", "facts")}
                              | {"title": title(c["product_id"]), "image_url": url(c)} for c in entry["cards"]]
@@ -745,7 +751,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
                   "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
-                  "said_remove", "said_hard", "said_soft")
+                  "said_remove", "said_hard", "said_soft", "rewind")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:
@@ -811,6 +817,11 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         if action["action"] in ("memory_off", "memory_on"):
             intent = service._graph.intent(request_id)
             if not intent or not any(c["memory_id"] == action["key"] for c in intent["memory_chips"]):
+                raise StyleMateError("invalid_input")
+        if action["action"] == "rewind":
+            if snapshot["request"].get("final_selection") or grid_plan.ui_mode() != "chat":
+                raise StyleMateError("invalid_input")
+            if action["key"] not in service._graph.snapshot_ids(request_id):
                 raise StyleMateError("invalid_input")
         if action["action"] in ("shortlist_remove", "shortlist_compare"):
             intent = service._graph.intent(request_id)

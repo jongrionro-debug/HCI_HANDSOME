@@ -249,7 +249,8 @@ def candidates(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], f
                         "axis": requeue["axis"], "kind": "gap", "values": [v for v, _ in counts.most_common()],
                         "mentioned": False, "score": 0.0}]
         ranking = [dict(c, prefer=requeue["prefer"]) for c in hit] + [c for c in ranking if c not in hit]
-    if not result and enough(intent, ranking):
+    # Chat (2026-11-30 사용자 요청): no comparison offer; the user opens the shortlist when they want to.
+    if not result and not _chat() and enough(intent, ranking):
         result.append({"id": "compare", "target_id": intent["targets"][0]["target_id"], "axis": None, "kind": "flow",
                        "trigger": "enough", "values": []})
     if requeue and ranking and ranking[0].get("prefer"):
