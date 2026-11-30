@@ -413,7 +413,7 @@ class ChatViewTests(AgentHarness):
         self.assertEqual(graph["ui"], "chat")
         self.assertEqual(len(self.svc.state()["cards"]), 4)  # the server publishes what the chat shows
         self.assertEqual(graph["chat"][0], {"id": graph["chat"][0]["id"], "role": "user", "text": "니트 찾아요", "answer": None,
-                                            "all_bad": False})
+                                            "all_bad": False, "rewind": False})
         cards = next(e for e in graph["chat"] if e.get("cards"))
         self.assertEqual(len(cards["cards"]), 4)
         self.assertTrue(all(c["image_url"] and c["title"] for c in cards["cards"]))
@@ -471,6 +471,52 @@ class ChatViewTests(AgentHarness):
         graph3 = self.svc.state()["graph"]
         self.assertNotEqual(graph3["set_id"], graph["set_id"])
         self.assertFalse(graph3["panel_dirty"])
+
+    def test_rewind_drops_what_came_after_and_shows_that_screen_again(self):
+        self.service(AgentGateway([self.named(), {"situations": [], "tools": []}, {"situations": [], "tools": []}]))
+        self.start("니트 찾아요")
+        before = self.svc.state()["graph"]
+        products = sorted(c["product_id"] for c in before["chat"][-1]["cards"]) if before["chat"][-1].get("cards") else None
+        self.say("조금 더 밝게")
+        bubble = next(e for e in reversed(self.svc.state()["graph"]["chat"]) if e["role"] == "user")
+        self.assertTrue(bubble["rewind"])
+        self.assertFalse(self.svc.state()["graph"]["chat"][0]["rewind"])  # the occasion that started the request
+        self.say("그냥 보여 줘")
+        turn = self.intent()["turn"]
+        self.send({"op": "adjust_intent", "action": "rewind", "key": bubble["id"], "feature": None})
+        after = self.svc.state()["graph"]
+        self.assertEqual([e["id"] for e in after["chat"]], [e["id"] for e in before["chat"]])  # later bubbles are gone
+        self.assertNotEqual(after["set_id"], before["set_id"])  # the same screen, published again as the current set
+        live = next(e for e in after["chat"] if e.get("set_id") == after["set_id"])
+        if products:
+            self.assertEqual(sorted(c["product_id"] for c in live["cards"]), products)
+        self.assertEqual(self.intent()["turn"], turn + 1)  # round numbers keep growing
+        self.assertTrue(any(e.get("event") == "rewind" for e in self.intent()["question_log"]))
+        self.say("조금 더 어둡게")  # and the conversation goes on from there
+        self.assertEqual(self.svc.state()["graph"]["chat"][len(before["chat"])]["text"], "조금 더 어둡게")
+
+    def test_each_chat_stands_alone_without_long_term_memory(self):
+        self.service(AgentGateway([self.named(), {"situations": [], "tools": []}]))
+        remembered = [{"memory_id": "m1", "content": "네이비를 좋아한다.", "conditions": {}, "garment_type": "Top",
+                       "polarity": "prefer", "bindings": [{"feature": "Color", "values": ["Navy"], "polarity": "prefer"}],
+                       "created_at": "2026-11-01T00:00:00Z"}]
+        self.svc._graph_bridge.long_term_memories = lambda request_id: remembered  # a saved taste exists
+        self.start("니트 찾아요")
+        intent = self.intent()
+        self.assertEqual((intent["lt_memories"], intent["priors"], intent["memory_chips"]), ([], [], []))
+        self.assertFalse(any(c["slot"] == "novel" for c in intent["last_grid"]["cards"]))
+        self.say("평소랑 다르게 볼래요")
+        self.assertNotEqual(self.intent().get("novelty_prompt"), "ask")
+        self.send({"op": "end_request"})  # [마치기]: closes, saves nothing
+        state = self.svc.state()
+        self.assertNotEqual(state["request"]["status"], "open")
+        self.assertFalse([m for m in state["memories"] if m["scope"] == "long_term"])
+
+    def test_no_comparison_offer_in_chat(self):
+        from stylemate_memory.graph import questions as q
+        self.assertTrue(q._chat())
+        intent = {"shortlist": [{"product_id": "a"}, {"product_id": "b"}], "turn": 9}
+        self.assertTrue(q.enough(intent, []))  # the rule would offer it; the chat screen leaves the shortlist to the user
 
     def test_more_browsing_after_the_compare_offer_brings_new_cards(self):
         from stylemate_memory.graph import questions as q

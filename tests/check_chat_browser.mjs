@@ -1,5 +1,5 @@
 /** Phase 3 chat screen over real HTTP + SQLite with a scripted agent (tests/chat_browser_fixture.py), no network.
- * Start (gender · garment) -> questions in all six modes -> picks -> compare offer -> compare -> decide -> end summary.
+ * Start (gender · garment) -> questions -> picks -> compare (shortlist) -> decide -> recap and close (nothing saved).
  * LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs [capture-dir]
  */
 import assert from "node:assert/strict";
@@ -63,8 +63,7 @@ try {
   assert.equal(await page.locator('[data-form="chat-start"] .c-send').isDisabled(), true);
   assert.match(await page.locator(".c-pill").innerText(), /여성 · 상의/);
   await snap(page, "occasion");
-  await page.click('[data-action="start-quick"]');  // 출근할 때 입을 옷이에요
-  await page.press("#start-text", "Enter");
+  await page.click('[data-action="start-quick"]');  // 출근할 때 입을 옷이에요: a chip sends itself
   await page.waitForSelector(".c-thread .c-row.user");
   await settle(page);
   assert.match(await page.locator(".c-row.user").first().innerText(), /출근할 때 입을 옷이에요/);
@@ -79,6 +78,8 @@ try {
       const shown = await ask.getAttribute("data-mode");
       repeat = modes.has(shown);
       if (!repeat) { modes.add(shown); await snap(page, `ask-${shown}`); }
+      assert.equal(await ask.locator(".c-type").count(), 1, `직접 입력 chip on ${shown}`);
+      assert.equal(await ask.locator('[data-choice="switch"][data-mode="text_options"]').count(), 0, "말로 할게요 became 직접 입력");
     }
     const propose = page.locator(".c-propose:not(.is-done) [data-action='answer-q']");
     const compareDecide = page.locator(".c-compare [data-action='preview-final']");
@@ -102,7 +103,7 @@ try {
       await settle(page);
       continue;
     }
-    const all = ["explain_images", "relative_adjust", "propose_compare"];
+    const all = ["explain_images", "relative_adjust", "reason_chips"];
     if (all.every(m => modes.has(m)) && await page.locator('.c-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
       await page.click('.c-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
       await settle(page);
@@ -164,9 +165,10 @@ try {
     await snap(page, "stuck");
     break;
   }
-  for (const mode of ["explain_images", "relative_adjust", "propose_compare"]) {
+  for (const mode of ["explain_images", "relative_adjust"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }
+  assert.ok(!modes.has("propose_compare"), "no comparison offer in chat: the user opens the shortlist");
   assert.ok(compared && decided, "compare and decision");
   // answered questions stay in the thread, locked
   assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 1);  // fewer questions by design (chat pacing)
@@ -187,14 +189,16 @@ try {
   await snap(page, "mobile-drawer", false);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1440, height: 1000 });
-  // end summary (기존 화면을 채팅 스타일로 재사용) -> save -> done
+  // [마치기]: a recap sheet (decided product, shortlist, what was understood), nothing saved, then the closed page
   await page.click('.c-top [data-action="end"]');
-  await page.waitForSelector(".sheet.graph-summary");
-  await snap(page, "summary-sheet", false);
-  const scope = page.locator('.sheet [data-action="summary-choice"][data-choice="baseline"]');
-  if (await scope.count()) await scope.first().click();
-  await page.click('.sheet [data-action="summary-save"]');
-  await page.waitForSelector(".c-done, .done");
+  await page.waitForSelector(".sheet.c-wrap");
+  assert.equal(await page.locator(".sheet.c-wrap .c-wrap-final").count(), 1, "the decided product");
+  await snap(page, "wrap-sheet", false);
+  await page.click('.sheet [data-action="wrap-cancel"]');
+  assert.equal(await page.locator(".sheet.c-wrap").count(), 0);
+  await page.click('.c-top [data-action="end"]');
+  await page.click('.sheet [data-action="wrap-end"]');
+  await page.waitForSelector(".c-wrap-page");
   await settle(page);
   await snap(page, "done");
   // second request: only "다른 옷 보기" (no picks, so no reactive questions). Proactive questions then come one at a time,
@@ -236,9 +240,9 @@ try {
     await page.click('.c-next [data-action="explore"]');
     await settle(page);
   }
-  // the row under the cards: three choices on one line
+  // the row under the cards: two choices on one line
   const next = page.locator(".c-next .c-btn");
-  assert.equal(await next.count(), 3);
+  assert.equal(await next.count(), 2);
   await next.first().scrollIntoViewIfNeeded();
   await snap(page, "next-row", false);
   const tops = await next.evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
@@ -270,6 +274,39 @@ try {
   assert.equal(await tab.getAttribute("aria-expanded"), "true");
   assert.ok(await page.locator(".c-axis-open .c-p.hyp").count() >= 1);
   await snap(page, "panel-guess", false);
+  // "직접 입력": the open question takes the user's own words in the card
+  const typing = page.locator(".c-ask.is-live .c-type");
+  assert.equal(await typing.count(), 1);
+  await typing.click();
+  await page.fill("#ask-text", "단정하지만 너무 차갑지 않게");
+  await snap(page, "ask-typing", false);
+  await page.press("#ask-text", "Enter");
+  await settle(page);
+  assert.ok(await page.locator(".c-user").filter({ hasText: "단정하지만 너무 차갑지 않게" }).count() === 1);
+  // going back: "고치기" on an earlier bubble drops everything after it and sends the corrected words from there
+  const said = page.locator(".c-row.user").filter({ hasText: "깔끔한 느낌이면 좋겠어요" });
+  await said.hover();
+  await said.locator('[data-action="rewind-edit"]').click();
+  await page.fill("#rewind-text", "편한 느낌이면 좋겠어요");
+  await snap(page, "rewind-edit", false);
+  await page.click('[data-form="rewind-edit"] button[type="submit"]');
+  for (let i = 0; i < 40 && await page.locator(".c-user").filter({ hasText: "편한 느낌이면 좋겠어요" }).count() === 0; i++) await page.waitForTimeout(250);
+  await settle(page);
+  assert.equal(await page.locator(".c-user").filter({ hasText: "깔끔한 느낌이면 좋겠어요" }).count(), 0);
+  assert.equal(await page.locator(".c-user").filter({ hasText: "단정하지만 너무 차갑지 않게" }).count(), 0);
+  assert.equal(await page.locator(".c-user").filter({ hasText: "편한 느낌이면 좋겠어요" }).count(), 1);
+  // "여기로 돌아가기" with a confirm: the bubbles after it are gone, that screen is live again
+  const rows = await page.locator(".c-row.user").count();
+  const back = page.locator(".c-row.user").filter({ has: page.locator('[data-action="rewind-back"]') }).nth(-2);
+  await back.hover();
+  await back.locator('[data-action="rewind-back"]').click();
+  await snap(page, "rewind-confirm", false);
+  await page.click('[data-action="rewind-go"]');
+  await settle(page);
+  assert.ok(await page.locator(".c-row.user").count() < rows);
+  assert.ok(await page.locator(".c-cards:not(.past) button.c-card-img, .c-ask.is-live").count() >= 1, "that screen is live again");
+  // no long-term memory in chat: no 평소 취향 menu, no memory chips, no "새로운 스타일" card
+  assert.equal(await page.locator('[data-action="preferences"], .c-mems, .c-new').count(), 0);
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }

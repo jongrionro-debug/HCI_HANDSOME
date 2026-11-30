@@ -69,6 +69,9 @@ class GraphEngine:
         self._summary_lock = threading.Lock()
         with self._summary_lock:
             self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_summaries (request_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL)")
+            # Chat rewind (ADR 0023 결정 10): the intent as it was just before each user input, erased with the request.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_snapshots (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
+                               "payload_json TEXT NOT NULL, PRIMARY KEY (request_id, entry_id))")
             self._conn.commit()
         g = StateGraph(GraphState)
         for name in ("parse_turn", "update_intent", "propose_hypotheses", "ask_clarify", "retrieve",
@@ -123,6 +126,29 @@ class GraphEngine:
         self._forgotten.add(request_id)
         self.saver.delete_thread(request_id)
         self.put_summary(request_id, None)
+        with self._summary_lock, self.saver.lock:
+            self._conn.execute("DELETE FROM lumi_snapshots WHERE request_id=?", (request_id,))
+            self._conn.commit()
+
+    def _put_snapshot(self, request_id: str, entry_id: str, intent: dict[str, Any]) -> None:
+        with self._summary_lock, self.saver.lock:
+            self._conn.execute("INSERT OR REPLACE INTO lumi_snapshots VALUES (?,?,?)",
+                               (request_id, entry_id, json.dumps(intent, ensure_ascii=False)))
+            self._conn.commit()
+
+    def _get_snapshot(self, request_id: str, entry_id: str) -> dict[str, Any] | None:
+        with self._summary_lock, self.saver.lock:
+            row = self._conn.execute("SELECT payload_json FROM lumi_snapshots WHERE request_id=? AND entry_id=?",
+                                     (request_id, entry_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def snapshot_ids(self, request_id: str) -> set[str]:
+        """User bubbles the chat can go back to."""
+        if request_id in self._forgotten:
+            return set()
+        with self._summary_lock, self.saver.lock:
+            rows = self._conn.execute("SELECT entry_id FROM lumi_snapshots WHERE request_id=?", (request_id,)).fetchall()
+        return {r[0] for r in rows}
 
     def summary(self, request_id: str) -> dict[str, Any] | None:
         if request_id in self._forgotten:
@@ -191,8 +217,15 @@ class GraphEngine:
         intent.pop("critique_note", None)
         intent.pop("impression_note", None)
         intent["chat_fresh"] = False
+        intent.pop("rewind", None)
         if event.get("command_id") and event["command_id"] in intent["processed"]:
             return {"intent": intent}
+        if event["type"] == "adjust" and event.get("action") == "rewind":
+            return {"intent": self._rewind(intent, event)}
+        if (event.get("command_id") and event["type"] in ("feedback", "answer") and not event.get("start")
+                and grid_plan.ui_mode() == "chat"):
+            # The state before this input: going back to this bubble restores it (its own bubble id below).
+            self._put_snapshot(intent["request_id"], f"u-{event['command_id']}", state["intent"])
         # Chat transcript (Phase 3): this turn's user side, kept in the checkpoint and erased with the request.
         intent["chat_fresh"] = True
         intent["chat_in"] = {"text": event["chat_text"][:4000]} if isinstance(event.get("chat_text"), str) and event["chat_text"].strip() else {}
@@ -251,7 +284,7 @@ class GraphEngine:
             self._adjust(intent, event, scope)
         elif event["type"] == "answer":
             self._answer(intent, event, scope)
-        if event.get("novel_hint"):
+        if event.get("novel_hint") and grid_plan.ui_mode() != "chat":  # "평소와 다르게" needs a remembered taste
             mem.ask_novelty(intent)
         open_question = intent.get("ask")
         if event.get("feedback_ref") and intent.get("ask") and (event.get("hints") or {}).get("text_len"):
@@ -268,6 +301,24 @@ class GraphEngine:
         if event.get("command_id"):
             intent["processed"] = (intent["processed"] + [event["command_id"]])[-200:]
         return {"intent": intent}
+
+    # Kept across a rewind: counters that must keep growing (round numbers, command dedupe) and research logs.
+    REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products")
+
+    def _rewind(self, intent: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+        """Go back to just before a user bubble: everything the user did from there on is dropped, and the
+        screen of that moment (its cards, its open question) comes back to be answered again."""
+        saved = self._get_snapshot(intent["request_id"], event.get("key") or "")
+        if saved is None or not saved.get("last_grid"):
+            intent["rewind_failed"] = True
+            return intent
+        restored = deepcopy(saved) | {k: deepcopy(intent[k]) for k in self.REWIND_KEEP if k in intent}
+        restored["event"] = intent["event"]
+        restored.update({"pending_error": None, "route_question": None, "notices": [], "agent_turn": False,
+                         "chat_fresh": False, "compare_mode": False, "rewind": True, "panel_dirty": False})
+        restored["processed"] = (restored["processed"] + [event["command_id"]])[-200:] if event.get("command_id") else restored["processed"]
+        questions.log(restored, {"turn": restored["turn"], "event": "rewind", "to": event.get("key")})
+        return restored
 
     def _note_picks(self, intent: dict[str, Any], cards: list[dict[str, Any]], selected: set[str]) -> None:
         """F8 shortlist (every fresh pick of the request) and F11 pick history. No score change."""
@@ -473,6 +524,11 @@ class GraphEngine:
         situation = start.get("situation")
         if situation:
             intent["situations"] = [situation]
+        if grid_plan.ui_mode() == "chat":
+            # ADR 0024: every chat conversation stands alone. No long-term memory is read (no priors, memory chips,
+            # novelty slots or situation links); nothing is saved at the end.
+            intent["lt_memories"] = []
+            return
         try:
             intent["lt_memories"] = self.bridge.long_term_memories(intent["request_id"])
         except StyleMateError as failure:
@@ -793,6 +849,10 @@ class GraphEngine:
         intent = state["intent"]
         if intent["pending_error"]:
             return "hold"
+        if intent.pop("rewind_failed", False):
+            return "hold"
+        if intent.get("rewind"):
+            return "retrieve"  # the restored screen is published again as the current set
         if intent.get("compare_mode"):
             return it.route(intent)
         if intent["event"]["type"] == "answer" and not intent.get("answer_changed"):
@@ -823,6 +883,15 @@ class GraphEngine:
         scope = it.scope_of(intent)
         turn = intent["turn"] + 1
         products = self.bridge.products()
+        if intent.get("rewind"):
+            views = {(v["product_id"], v["target_id"]): v for v in products if v["image_id"]}
+            last = intent["last_grid"]
+            cards = [{**views[(c["product_id"], c["target_id"])], "slot": c["slot"]} for c in last["cards"]
+                     if (c["product_id"], c["target_id"]) in views]
+            intent["planned"] = {"status": "results" if cards else "no_results", "cards": cards, "exposures": {},
+                                 "pool_sizes": {}, "shortage": False, "compare": bool(last.get("compare")), "replay": True}
+            intent["outcome"] = "grid" if cards else "no_results"
+            return {"intent": intent}
         if intent.get("compare_mode"):
             intent["planned"] = grid_plan.shortlist_grid(products, intent)
             intent["outcome"] = "grid" if intent["planned"]["status"] == "results" else "no_results"
@@ -960,8 +1029,21 @@ class GraphEngine:
                 intent["outcome"] = "stale" if error.code in ("stale_context", "request_closed", "not_found") else "error"
                 return {"intent": intent}
             intent["turn"] += 1
+            old_set = (intent.get("last_grid") or {}).get("set_id")
             intent["last_grid"] = published
             intent["panel_dirty"] = False
+            if plan.get("replay"):
+                # Rewind: the same cards under a new set; the restored bubble points at it, the open question stays.
+                ids = {(c["product_id"], c["target_id"]): c["candidate_id"] for c in published["cards"]}
+                for entry in intent.get("chat", []):
+                    if entry.get("set_id") == old_set:
+                        entry["set_id"] = published["set_id"]
+                        for card in entry.get("cards", []):
+                            card["candidate_id"] = ids.get((card["product_id"], card["target_id"]), card["candidate_id"])
+                if plan.get("compare"):
+                    published["compare"] = True
+                intent.pop("rewind", None)
+                return {"intent": intent}
             if not plan.get("compare"):  # products already shown are not recommended again (chat: picks live in the tray)
                 seen = [p for p in intent.get("seen_products", []) if p not in {c["product_id"] for c in published["cards"]}]
                 intent["seen_products"] = (seen + [c["product_id"] for c in published["cards"]])[-600:]
