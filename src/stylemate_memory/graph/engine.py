@@ -17,11 +17,13 @@ from copy import deepcopy
 import json
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any, TypedDict
 
 from ..errors import StyleMateError
 from ..model_io import FakeModelGateway
+from . import agent as ag
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
@@ -30,6 +32,7 @@ from . import scoring
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
 from .hypotheses import (HYPOTHESIS_INSTRUCTIONS, NON_HYPOTHESIS_AXES, build_hypothesis_payload, hypothesis_schema,
                          refresh_selection, validate_hypotheses)
+from .labels import value_label
 from .parse import PARSE_INSTRUCTIONS, build_payload, parse_schema_v2, to_v1_extraction, validate_parse_v2
 
 
@@ -137,6 +140,44 @@ class GraphEngine:
                                    (request_id, json.dumps(payload, ensure_ascii=False, sort_keys=True)))
             self._conn.commit()
 
+    # ---- model calls (ADR 0022: every call is counted and timed in the decision log) -----------------------
+    def _agent_on(self) -> bool:
+        """The single-call agent runs for real providers. Fake/scripted gateways keep parse_turn and the rule
+        choice unless they opt in with ``agent = True`` (tests)."""
+        gateway = getattr(self.bridge.s, "gateway", None)
+        flag = getattr(gateway, "agent", None)
+        if flag is not None:
+            return bool(flag)
+        return gateway is not None and not isinstance(gateway, FakeModelGateway)
+
+    def _call(self, intent: dict[str, Any], kind: str, instructions: str, payload: dict[str, Any],
+              schema: dict[str, Any]) -> Any:
+        started = time.monotonic()
+        entry = {"turn": intent["turn"], "event": "llm_call", "kind": kind, "ok": False}
+        try:
+            result = self.bridge.complete(instructions, payload, schema)
+            entry["ok"] = True
+            return result
+        except StyleMateError as error:
+            entry["error"] = error.code
+            raise
+        except Exception:
+            entry["error"] = "provider_error"
+            raise
+        finally:
+            entry["ms"] = int((time.monotonic() - started) * 1000)
+            questions.log(intent, entry)
+
+    def _question_inputs(self, intent: dict[str, Any]) -> tuple[dict[str, Any], dict[str, list[str]], list[dict[str, Any]], str]:
+        scope = it.scope_of(intent)
+        products = self.bridge.products()
+        pools = {t["target_id"]: grid_plan.eligible(products, t["target_id"], intent, scope)[0] for t in intent["targets"]}
+        fixed = it.fixed_axes(intent)
+        for pin in intent["pinned"]:
+            target_id, _, axis, _ = scoring.split_key(pin["key"])
+            fixed.setdefault(target_id, []).append(axis)
+        return pools, fixed, products, scope
+
     # ---- nodes ------------------------------------------------------------
     def _parse_turn(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
@@ -144,6 +185,11 @@ class GraphEngine:
         intent["event"] = {k: event.get(k) for k in ("type", "command_id", "action")}
         intent["pending_error"] = None
         intent["route_question"] = None
+        intent["notices"] = []  # this turn's result sentences (code templates, ADR 0022)
+        intent["agent_turn"] = False
+        intent.pop("agent_ask", None)
+        intent.pop("critique_note", None)
+        intent.pop("impression_note", None)
         if event.get("command_id") and event["command_id"] in intent["processed"]:
             return {"intent": intent}
         intent["trigger"] = {}  # reactive question triggers live for one turn (3-mapping 9절)
@@ -194,17 +240,23 @@ class GraphEngine:
                 axes = self._differing_axes(cards, selected)
                 if axes:
                     intent["reason_prompt"] = {"set_id": last["set_id"], "selected": sorted(selected), "axes": axes}
-                    intent["clarify"] = self._clarify(cards, selected, axes)
+                    intent["clarify"] = self._clarify(intent, cards, selected, axes)
         elif event["type"] == "adjust":
             self._adjust(intent, event, scope)
         elif event["type"] == "answer":
             self._answer(intent, event, scope)
         if event.get("novel_hint"):
             mem.ask_novelty(intent)
+        open_question = intent.get("ask")
         if event.get("feedback_ref") and intent.get("ask") and (event.get("hints") or {}).get("text_len"):
             self._text_answer(intent, event)
+        else:
+            open_question = None
         if event.get("feedback_ref"):
-            self._interpret(intent, event)
+            if self._agent_on():
+                self._interpret_agent(intent, event, open_question)
+            else:
+                self._interpret(intent, event)
             if intent["questions"] and event.get("answers_question"):
                 intent["questions"].pop(0)
         if event.get("command_id"):
@@ -232,12 +284,13 @@ class GraphEngine:
         intent["shortlist"] = shortlist[-grid_plan.MAX_SHORTLIST:]
         intent["pick_history"] = history[-grid_plan.MAX_PICK_HISTORY:]
 
-    def _clarify(self, cards: list[dict[str, Any]], selected: set[str], axes: list[str]) -> dict[str, Any] | None:
+    def _clarify(self, intent: dict[str, Any], cards: list[dict[str, Any]], selected: set[str],
+                 axes: list[str]) -> dict[str, Any] | None:
         """F4: one model-written question with 2-3 options over the differing axes. None -> chip fallback."""
         labels = {k: v["label_ko"] for k, v in self.bridge.registry.describe()["product_information"].items()}
         payload = clarify_payload(cards, selected, axes, labels)
         try:
-            raw = self.bridge.complete(CLARIFY_INSTRUCTIONS, payload, clarify_schema(tuple(axes)))
+            raw = self._call(intent, "clarify", CLARIFY_INSTRUCTIONS, payload, clarify_schema(tuple(axes)))
             return validate_clarify(raw, axes, labels)
         except Exception:
             return None
@@ -377,6 +430,8 @@ class GraphEngine:
         elif action in ("link_off", "link_on"):
             for link in intent["links"]:
                 link["enabled"] = action == "link_on"
+        elif action == "visual_remove" and key:  # ADR 0022: the user's x on a visual-condition chip
+            intent["visual_conditions"] = [v for v in intent.get("visual_conditions", []) if v["id"] != key]
 
     def _start(self, intent: dict[str, Any], start: dict[str, Any]) -> None:
         """ADR 0015: gender, situation chip, consented memories and free-situation linking."""
@@ -396,8 +451,8 @@ class GraphEngine:
                 intent["links"] = [{"raw": situation["raw"], "past": situation["raw"], "enabled": True}]
                 return
             try:
-                raw = self.bridge.complete(mem.LINK_INSTRUCTIONS, {"current_situation": situation["raw"],
-                                                                   "past_situations": past}, mem.link_schema())
+                raw = self._call(intent, "situation_link", mem.LINK_INSTRUCTIONS,
+                                 {"current_situation": situation["raw"], "past_situations": past}, mem.link_schema())
                 match = mem.validate_link(raw, past)
             except Exception:
                 intent["warnings"] = (intent["warnings"] + ["situation_link_unavailable"])[-50:]
@@ -428,7 +483,7 @@ class GraphEngine:
                 record({"candidates": [], "questions": []}, None)
                 return
             payload, registry = build_payload(sources, intent["targets"], bridge.registry, intent["situations"])
-            raw = bridge.complete(PARSE_INSTRUCTIONS, payload, parse_schema_v2())
+            raw = self._call(intent, "parse", PARSE_INSTRUCTIONS, payload, parse_schema_v2())
             parsed = validate_parse_v2(raw, payload, registry, intent["situations"])
             result, warnings = to_v1_extraction(parsed, payload, registry, intent["situations"])
         except StyleMateError as error:
@@ -448,6 +503,208 @@ class GraphEngine:
         parsed["aliases"] = aliases
         it.merge_parse(intent, parsed, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
+
+    AGENT_ATTEMPTS = 2  # one retry when the whole answer fails JSON/schema checks (ADR 0022)
+
+    def _screen(self, intent: dict[str, Any], open_question: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Products the user can point at with "이것보다": the last grid, the open question's photos and base."""
+        seen, screen = set(), []
+        items = [(c["product_id"], c["target_id"], c.get("facts") or {}) for c in (intent["last_grid"] or {}).get("cards", [])]
+        if open_question:
+            tid = open_question["target_id"]
+            items += [(o["product_id"], tid, {}) for o in open_question.get("options", []) if o.get("product_id")]
+            if open_question.get("base"):
+                items.append((open_question["base"]["product_id"], tid, open_question["base"].get("facts") or {}))
+        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()} if items else {}
+        for product_id, target_id, facts in items:
+            if (product_id, target_id) in seen:
+                continue
+            seen.add((product_id, target_id))
+            facts = facts or (views.get((product_id, target_id)) or {}).get("facts") or {}
+            screen.append({"product_id": product_id, "target_id": target_id,
+                           "facts": {a: list(facts[a]) for a in ("Type", "Fit", "Tone", "Length", "Weight", "Color") if a in facts}})
+        return screen
+
+    def _interpret_agent(self, intent: dict[str, Any], event: dict[str, Any], open_question: dict[str, Any] | None) -> None:
+        """⑤ agent · ⑥ check (ADR 0022): one call for a turn with text, tools checked one by one."""
+        bridge = self.bridge
+        request_id = intent["request_id"]
+        intent["agent_turn"] = True
+
+        def record(result: Any, error: StyleMateError | None) -> bool:
+            try:
+                bridge.record_extraction(request_id, event["command_id"], event["feedback_ref"], result, error)
+                return True
+            except StyleMateError as failure:
+                intent["pending_error"] = intent["pending_error"] or failure.code
+                intent["outcome"] = "stale"
+                return False
+
+        try:
+            sources, aliases = bridge.sources(request_id, event["feedback_ref"])
+        except StyleMateError as failure:
+            intent["pending_error"], intent["outcome"] = failure.code, "stale"
+            return
+        if not sources:
+            record({"candidates": [], "questions": []}, None)
+            return
+        # Question candidates as they stand BEFORE this text is applied (5-3: recomputed after).
+        pools, fixed, products, scope = self._question_inputs(intent)
+        options = questions.options_for(intent, pools, fixed, self._labels(), products, scope, self._scales())
+        open_view = None
+        if open_question:
+            open_view = {"target_id": open_question["target_id"], "axis": open_question.get("axis"), "mode": open_question["mode"],
+                         "prompt": open_question.get("prompt"),
+                         "options": [o.get("label") for o in open_question.get("options", [])]}
+        error: StyleMateError | None = None
+        out = parsed = result = None
+        warnings: list[str] = []
+        for attempt in range(self.AGENT_ATTEMPTS):
+            try:
+                payload, registry = ag.build_agent_payload(
+                    sources, intent["targets"], bridge.registry, intent["situations"], open_view,
+                    questions.option_view(options), questions.facts(intent, [o["candidate"] for o in options]),
+                    self._screen(intent, open_question))
+                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.AGENT_INSTRUCTIONS, payload,
+                                 ag.agent_schema())
+                out = ag.convert(raw, payload, registry)
+                parsed = validate_parse_v2(out["parse"], payload, registry, intent["situations"])
+                result, warnings = to_v1_extraction(parsed, payload, registry, intent["situations"])
+                error = None
+                break
+            except StyleMateError as failure:
+                error = failure
+                if failure.code.startswith("provider_") or failure.code in ("invalid_input", "stale_context"):
+                    break  # transport or input faults are not retried; only a malformed answer is
+            except Exception:
+                error = StyleMateError("provider_error")
+                break
+        if error is not None or out is None:
+            intent["pending_error"] = (error or StyleMateError("provider_error")).code
+            record(None, error or StyleMateError("provider_error"))
+            questions.log(intent, {"turn": intent["turn"], "event": "agent", "ok": False, "error": intent["pending_error"]})
+            return  # the rule decides this turn's question (no ask_question preset)
+        for candidate in result["candidates"]:
+            candidate["source_ids"] = [aliases[s] for s in candidate["source_ids"]]
+        result["questions"] = []
+        if not record(result, None):
+            return
+        rejected = list(out["rejected"])
+        turn_tag = f"t{len(intent['processed']) + 1}"
+        known_quotes = {n.get("quote") for n in intent["fea_needs"]}
+        impression_keys = {imp["wish_key"] for imp in out["impressions"]}
+        kept_wishes = []
+        for wish in parsed["wishes"]:
+            if wish["key"] in impression_keys and wish["quote"] in known_quotes:
+                rejected.append({"tool": "add_impression", "reason": "duplicate_impression"})
+                continue
+            kept_wishes.append(wish)
+        parsed["wishes"] = kept_wishes
+        self._replace_named(intent, parsed["wishes"], impression_keys)
+        parsed["aliases"] = aliases
+        it.merge_parse(intent, parsed, turn_tag)
+        intent["warnings"] = (intent["warnings"] + warnings)[-50:]
+        kept = {w["key"] for w in kept_wishes}
+        self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
+        self._agent_visual(intent, out["visual"])
+        for critique in out["critiques"][:1]:  # one "이것보다" per turn; a second one would fight the first
+            reason = self._agent_critique(intent, critique, scope)
+            if reason:
+                rejected.append({"tool": "critique", "reason": reason})
+        for extra in out["critiques"][1:]:
+            rejected.append({"tool": "critique", "reason": "second_critique"})
+        if out["ask"] is not None:
+            intent["agent_ask"] = out["ask"]
+        quotes = [imp["quote"] for imp in out["impressions"] if imp["wish_key"] in kept]
+        if quotes:
+            intent["impression_note"] = quotes
+        questions.log(intent, {"turn": intent["turn"], "event": "agent", "ok": True, "accepted": out["accepted"],
+                               "rejected": rejected, "ask": out["ask"]})
+
+    @staticmethod
+    def _replace_named(intent: dict[str, Any], wishes: list[dict[str, Any]], impression_keys: set[str]) -> None:
+        """update_pi on an axis the user already named replaces the earlier preferred value (agent-pipeline 결정)."""
+        for wish in wishes:
+            if wish["key"] in impression_keys or wish["polarity"] != "prefer":
+                continue
+            for binding in wish["pi"]:
+                for old in intent["wishes"]:
+                    other_target = wish["target_id"] is not None and old["target_id"] not in (wish["target_id"], None)
+                    if old["polarity"] != "prefer" or other_target:
+                        continue
+                    if any(b["feature"] == binding["feature"] for b in old["pi"]):
+                        old["pi"] = [b for b in old["pi"] if b["feature"] != binding["feature"]]
+                        questions.log(intent, {"turn": intent["turn"], "event": "replaced", "axis": binding["feature"],
+                                               "wish": old["key"]})
+        intent["wishes"] = [w for w in intent["wishes"] if w["pi"] or w["fea"] or w["price"] is not None]
+
+    def _agent_hypotheses(self, intent: dict[str, Any], impressions: list[dict[str, Any]], turn_tag: str,
+                          rejected: list[dict[str, str]]) -> None:
+        """add_impression hypotheses go through validate_hypotheses; no second hypothesis call this turn."""
+        it.derive(intent)
+        if impressions:
+            raw = {"hypotheses": []}
+            for imp in impressions:
+                targets = [imp["target_id"]] if imp["target_id"] else [t["target_id"] for t in intent["targets"]]
+                for h in imp["hypotheses"]:
+                    for target_id in targets:
+                        raw["hypotheses"].append({"id": f"a{len(raw['hypotheses']) + 1}", "target_id": target_id,
+                                                  "fea_keys": [f"{turn_tag}-{imp['wish_key']}"], "axis": h.get("axis"),
+                                                  "values": h.get("values"), "reason": f"'{imp['quote']}'에서 읽은 해석"})
+            scope = it.scope_of(intent)
+            excluded: dict[tuple[str, str], list[str]] = {}
+            for key in intent["excluded"]:
+                target_id, key_scope, axis, value = scoring.split_key(key)
+                if key_scope == scope:
+                    excluded.setdefault((target_id, axis), []).append(value)
+            payload = build_hypothesis_payload(intent["fea_needs"], intent["situations"], intent["targets"], self.bridge.registry,
+                                               it.fixed_axes(intent),
+                                               [{"target_id": t, "axis": a, "values": v} for (t, a), v in excluded.items()])
+            try:
+                new, warnings = validate_hypotheses(raw, payload, self.bridge.registry)
+            except StyleMateError:
+                new, warnings = [], ["hypothesis_dropped"]
+            rejected += [{"tool": "add_impression", "reason": w} for w in warnings]
+            needs = {n["key"] for n in intent["fea_needs"]}
+            keep = [h for h in intent["hypotheses"] if all(k in needs for k in h["fea_keys"])]
+            merged = keep + new
+            intent["hypotheses"] = [dict(h, id=f"h{i + 1}") for i, h in enumerate(merged)]
+            intent["hyp_turn"] = intent["turn"]
+        # The agent already read the impressions: _propose_hypotheses must not call the model again.
+        intent["fea_signature"] = it.fea_signature(intent)
+
+    @staticmethod
+    def _agent_visual(intent: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
+        """Stored and shown as a chip; not a product filter before the VLM check (Phase 4): status unchecked."""
+        stored = intent.setdefault("visual_conditions", [])
+        for condition in conditions:
+            same = next((c for c in stored if c["target"] == condition["target"] and c["target_id"] == condition["target_id"]), None)
+            entry = dict(condition, status="unchecked", turn=intent["turn"])
+            if same:
+                stored[stored.index(same)] = dict(entry, id=same["id"])
+            else:
+                stored.append(dict(entry, id=f"v{len(stored) + 1}"))
+            intent.setdefault("notices", []).append({"kind": "visual", "text": ag.visual_sentence(condition)})
+            questions.log(intent, {"turn": intent["turn"], "event": "visual_condition", "target": condition["target"],
+                                   "direction": condition["direction"], "strength": condition["strength"], "status": "unchecked"})
+
+    def _agent_critique(self, intent: dict[str, Any], critique: dict[str, Any], scope: str) -> str | None:
+        """"이것보다 ~": the same move as relative_adjust. Returns a rejection reason, or None when applied."""
+        view = next((v for v in self.bridge.products() if v["product_id"] == critique["base_product_id"]), None)
+        if view is None:
+            return "base_not_found"
+        base = questions.v3_score(view, critique["axis"])
+        if base is None:
+            return "no_base_score"
+        changed = questions.apply_relative(intent, view["target_id"], scope, view, critique["axis"], critique["direction"],
+                                           critique["step"], self._scales())
+        if not changed:
+            return "no_move"
+        kind = (view["facts"].get("Type") or [None])[0]
+        intent["critique_note"] = {"target_id": view["target_id"], "axis": critique["axis"], "direction": critique["direction"],
+                                   "base": base, "base_product_id": view["product_id"],
+                                   "kind": value_label("Type", kind) if kind else None}
+        return None
 
     def _update_intent(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
@@ -482,7 +739,8 @@ class GraphEngine:
                                            selection)
         intent["hyp_turn"] = intent["turn"]
         try:
-            raw = self.bridge.complete(HYPOTHESIS_INSTRUCTIONS, payload, hypothesis_schema(tuple(payload["registry_values"])))
+            raw = self._call(intent, "hypotheses", HYPOTHESIS_INSTRUCTIONS, payload,
+                             hypothesis_schema(tuple(payload["registry_values"])))
             hypotheses, warnings = validate_hypotheses(raw, payload, self.bridge.registry)
         except Exception:
             intent["warnings"] = (intent["warnings"] + ["hypotheses_unavailable"])[-50:]
@@ -505,7 +763,7 @@ class GraphEngine:
         if intent["event"]["type"] == "answer" and not intent.get("answer_changed"):
             return "hold"  # unsure / skip / switch / an invalid answer keeps the grid
         if intent["event"]["type"] == "adjust" and intent["event"].get("action") in (
-                "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove"):
+                "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove"):
             return "hold"  # a liked-axis answer, a "no" or a shortlist removal keeps the grid
         return it.route(intent)
 
@@ -540,6 +798,34 @@ class GraphEngine:
         return {"intent": intent}
 
     def _compose_turn(self, state: GraphState) -> dict[str, Any]:
+        result = self._compose_core(state)
+        self._result_sentences(result["intent"])
+        return result
+
+    def _result_sentences(self, intent: dict[str, Any]) -> None:
+        """Sentences that depend on what code found are code templates (agent-pipeline 결정 사항)."""
+        notices = intent.setdefault("notices", [])
+        grid = intent["last_grid"] if intent.get("outcome") == "grid" else None
+        fresh = grid and intent["event"].get("command_id") and not grid.get("compare")
+        note = intent.pop("critique_note", None)
+        if note:
+            found = False
+            if fresh:
+                views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+                for card in grid["cards"]:
+                    if card["slot"] == "kept" or card["product_id"] == note["base_product_id"] or card["target_id"] != note["target_id"]:
+                        continue
+                    score = questions.v3_score(views.get((card["product_id"], card["target_id"])), note["axis"])
+                    if score is not None and (score - note["base"]) * note["direction"] > 0:
+                        found = True
+                        break
+            notices.append({"kind": "critique", "text": ag.critique_sentence(note["axis"], note["direction"], found, note["kind"]),
+                            "found": found})
+        quotes = intent.pop("impression_note", None)
+        if quotes and fresh:
+            notices.insert(0, {"kind": "impression", "text": ag.impression_sentence(quotes), "quotes": list(quotes)})
+
+    def _compose_core(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
         plan = intent.pop("planned", None)
         if intent["pending_error"]:
@@ -587,17 +873,15 @@ class GraphEngine:
             if intent["ask"].get("kind", "gap") == "gap":
                 intent["ignored_turn"] = intent["turn"]
             intent["ask"] = None
-        scope = it.scope_of(intent)
-        products = self.bridge.products()
-        pools = {t["target_id"]: grid_plan.eligible(products, t["target_id"], intent, scope)[0] for t in intent["targets"]}
-        fixed = it.fixed_axes(intent)
-        for pin in intent["pinned"]:
-            target_id, _, axis, _ = scoring.split_key(pin["key"])
-            fixed.setdefault(target_id, []).append(axis)
-        gateway = getattr(self.bridge.s, "gateway", None)
-        # 3-mapping 1절: a real model may choose inside the allowed list; the fake/scripted gateways keep the rule.
-        chooser = None if gateway is None or isinstance(gateway, FakeModelGateway) else self.bridge.complete
-        intent["ask"] = questions.plan(intent, pools, fixed, self._labels(), products, scope, chooser, self._scales())
+        pools, fixed, products, scope = self._question_inputs(intent)
+        preset = intent.pop("agent_ask", None)
+        chooser = None
+        if not intent.get("agent_turn") and self._agent_on():
+            # A turn without text: the mode-choice model runs only when 2+ candidates or modes are allowed
+            # (questions.choose returns early otherwise). A text turn already used its one agent call.
+            def chooser(instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> Any:
+                return self._call(intent, "choose", instructions, payload, schema)
+        intent["ask"] = questions.plan(intent, pools, fixed, self._labels(), products, scope, chooser, self._scales(), preset)
         if intent["ask"] and intent["ask"]["mode"] == "reason_chips":
             intent["reason_prompt"] = None  # one question per screen: the shared-value chips replace the F4 banner
             intent["clarify"] = None

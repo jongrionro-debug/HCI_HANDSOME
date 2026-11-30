@@ -274,6 +274,10 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         # Question loop seam (graph/questions.py)
         "ask": _ask_view(intent.get("ask")),
         "question_loop": questions.loop_enabled(),
+        # ADR 0022: this turn's result sentences (code templates) and PI-outside visual conditions (unchecked until VLM)
+        "notices": [{"kind": n["kind"], "text": n["text"]} for n in intent.get("notices", [])],
+        "visual_conditions": [{k: v.get(k) for k in ("id", "target_id", "target", "direction", "strength", "quote", "status")}
+                              for v in intent.get("visual_conditions", [])],
     }
 
 
@@ -644,7 +648,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
-                  "reason_skip", "shortlist_remove", "shortlist_compare")
+                  "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:

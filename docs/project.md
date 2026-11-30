@@ -22,7 +22,7 @@
 | [Team4_mid-term_report.pdf](sources/Team4_mid-term_report.pdf) | 시스템·연구 설계 원문. 3.2~3.6: 메모리·조회·목표 Map·상품 검색·피드백, 3.7: UI, 2장·4~5장: RQ·평가 |
 | [Team4_mid-term_presentation.pdf](sources/Team4_mid-term_presentation.pdf) | 발표용 보조 자료. 보고서와 승인된 결정을 덮어쓰지 않음 |
 | [Feature Map JSON](../output/feature-map/park-2025-feature-map.json) | 논문에서 차용한 값·FEA 분류·출처·라이선스와 현재 실행 사전의 기계 판독 정본. 수집 후 확정할 PI value 사전과 구분. [CSV](../output/feature-map/park-2025-feature-map.csv)는 보기용 |
-| [ADR 목록](adr/README.md) | 결정 이유·승인·대체 관계. 현재 시스템의 직접 근거는 0006(FEA→PI 가설)·0007(종료 후 동의)·0010(수집 기반 value)·0013(graph 엔진)·0014·0016(PI v2·v3)·0015(기억 warm start)·0017(질문 설계 작업 공간)·0020(질문 루프 v1)·0021(통합 PI map v5.1 실행) |
+| [ADR 목록](adr/README.md) | 결정 이유·승인·대체 관계. 현재 시스템의 직접 근거는 0006(FEA→PI 가설)·0007(종료 후 동의)·0010(수집 기반 value)·0013(graph 엔진)·0014·0016(PI v2·v3)·0015(기억 warm start)·0017(질문 설계 작업 공간)·0020(질문 루프 v1)·0021(통합 PI map v5.1 실행)·0022(에이전트 1회 호출) |
 
 두 PDF는 인계된 원본을 보존한다. 중간보고서는 20쪽·737,007 bytes·SHA-256 `97cdd6791d4aed737d3faae93d46e26ef112d06346ecef34b3a3c3af4b8a69f5`, 발표자료는 14쪽·41,281,335 bytes·SHA-256 `5b708cbef817a999fec1b1ee5ba0c2119ed7d07e9d08164b53146521bf1d2248`다.
 
@@ -44,7 +44,7 @@
 
 | 경계 | 현재 코드·동작 | 남은 범위 |
 |---|---|---|
-| 글 해석 | [graph/parse.py](../src/stylemate_memory/graph/parse.py)(parse_turn v2), [model_io.py](../src/stylemate_memory/model_io.py)·[llm.py](../src/stylemate_memory/llm.py): 인용·출처 alias 검사, 실패 시 pending 재처리 | 실제 한국어·선택 이유 해석 품질 |
+| 글 해석 | 실제 provider: [graph/agent.py](../src/stylemate_memory/graph/agent.py) 에이전트 1회 호출([ADR 0022](adr/0022-agent-single-call.md)) — `update_pi`·`add_impression`·`add_visual_condition`·`ask_question`·`critique`를 tool별로 확인, 답 전체 실패 시 1회 재시도. fake: [graph/parse.py](../src/stylemate_memory/graph/parse.py)(parse_turn v2). 둘 다 [model_io.py](../src/stylemate_memory/model_io.py)·[llm.py](../src/stylemate_memory/llm.py)의 인용·출처 alias 검사, 실패 시 pending 재처리 | 실제 DeepSeek의 tool 출력 품질·거절률·응답 시간, 시각 조건 VLM 판정 |
 | 의도·가설·그리드 | [graph/](../src/stylemate_memory/graph/): [engine.py](../src/stylemate_memory/graph/engine.py) 턴 루프(parse_turn → 의도 갱신 → 가설 → route → 그리드 → interrupt), [scoring.py](../src/stylemate_memory/graph/scoring.py) 값별 Beta 점수·대비 귀속, [grid.py](../src/stylemate_memory/graph/grid.py) hard 필터·8장 구성, [hypotheses.py](../src/stylemate_memory/graph/hypotheses.py), 상황 사전 [situation-dictionary-v1.json](../src/stylemate_memory/resources/situation-dictionary-v1.json) | 실제 카탈로그의 대조 칸 구성률·수렴 판정. PI v3 점수(상대 조정 목표)·CIEDE2000 색 유사도·`price_krw` 예산은 반영됨 |
 | 질문 루프 | [graph/questions.py](../src/stylemate_memory/graph/questions.py) v1([ADR 0020](adr/0020-question-loop-v1.md)): 반응형·선제형 후보 → 허용 방식 → 규칙(+실제 모델이면 LLM) 방식 선택 → 질문 → 강도 단계 반영, 결정 로그. 방식 6개와 비교 제안, 기본 on | 품목별 축 중요도 생성, 실제 DeepSeek 방식 선택 품질, 글 답 보강([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
 | 기억 warm start·종료 요약 | [graph/memory.py](../src/stylemate_memory/graph/memory.py)([ADR 0015](adr/0015-top-memory-warm-start.md)): 기억을 Beta 사전값으로, 새로움 칸, 취향 변화 질문, 제안 문장 → 기존 확인·동의 계약, LLM 프로필 다시 쓰기 | ADR 0015 결정 8의 수치·새로움 칸 비율·프로필 말투(써 보고 정함) |
@@ -76,7 +76,8 @@
 - **방식**: 이미지 여러 장(`select_images`, 한 Type 안에서 그 축만 다른 2~4장, 2장이면 대조), 사진 붙은 선택지(`photo_chips`, Type이 정해지기 전·용어 모름 뒤), 단어 정렬(`explain_images`, 사용자가 쓴 말의 가설 값이 한 축에 2개 이상), 공통점 칩(`reason_chips`, 2장 이상 골라 공통 값 2개 이상), 기준 이미지 조정(`relative_adjust`, v3 점수 ±0.5/±1.0), 자연어 질문(`text_options`)과 비교 제안(`propose_compare`).
 - **언제**: 행동 직후의 반응형 질문이 먼저이고 간격 규칙이 없다. 선제형은 축 순위(중요도 × 분할력 × 불확실성) 1위를 묻고, 답 없이 넘긴 질문 뒤 2턴 쉬며 요청당 4개까지다. 후보함 2개 이상에서 남은 축이 1개 이하이거나 4턴이 지나거나 "보여 줘"면 비교를 제안한다. 한 화면에 질문은 하나이고, 이미지 질문은 8장 그리드를 대신한다.
 - **반영**: 2-feedback의 강도 단계를 따른다. 글 선택지·단일 사진 선택은 고정(L4), 다중 사진 선택·단어 정렬은 확인(L3, 실선 이해 칩), 공통점 칩은 꼭(L4)/있으면 좋아요(L2), 이미지 여러 장은 물은 축만 L1/L−1이다. 모르겠음·건너뛰기·방식 바꾸기·다 별로는 값을 바꾸지 않고 다음 질문에만 영향을 준다. 질문이 열려 있을 때 글을 보내면 질문이 닫히고 글은 parse_turn이 해석한다.
-- **선택 주체**: fake provider는 규칙만 쓴다. 실제 모델이면 LLM이 허용 목록 안에서 고르고, 목록 밖이거나 근거 신호가 사실과 다르면 규칙 결정을 쓴다. 규칙 결정은 항상 그림자로 결정 로그(`question_log`)에 남는다. 답은 기억을 만들지 않는다.
+- **선택 주체**: fake provider는 규칙만 쓴다. 실제 모델이면 글이 있는 턴은 에이전트의 `ask_question`이, 글이 없는 턴은 방식 선택 LLM(후보·방식이 2개 이상일 때만)이 허용 목록 안에서 고른다. 목록 밖이거나 근거 신호가 사실과 다르면 규칙 결정을 쓰고, 에이전트가 고른 후보가 글 반영 뒤 목록에 없으면 `stale_candidate`로 규칙 결정을 쓴다([ADR 0022](adr/0022-agent-single-call.md)). 규칙 결정은 항상 그림자로 결정 로그(`question_log`)에 남는다. 모델 호출마다 종류·응답 시간·성공 여부(`llm_call`)도 같은 로그에 남는다. 답은 기억을 만들지 않는다.
+- **결과 문장**: critique 결과("톤만 더 밝은 카디건을 찾았어요" / "그 방향으로는 더 없어요"), 인상 반영("'깔끔한' 느낌으로 골라 봤어요."), 확인 못 한 시각 조건("큰 로고 여부는 아직 사진으로 확인하지 못했어요.")은 코드 템플릿이고 `graph_view.notices`로 나간다. 시각 조건은 `graph_view.visual_conditions`의 칩이며 VLM 판정 전에는 상품을 거르지 않는다.
 
 ## 메모리 실행 계약
 
@@ -398,7 +399,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_graph_browser.
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
 | 사용자 연구 | 보고서 기준 파일럿·동의/과제 안내·설문·Baseline 환경·분석 준비. 참여자 자료는 저장소 밖 관리 |
-| Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
+| Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022가 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
 ### 지금 할 일 (2026-11-28 기준)
 

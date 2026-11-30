@@ -468,28 +468,41 @@ def choose_schema(options: list[dict[str, Any]]) -> dict[str, Any]:
                            "reason": {"type": "string"}}}
 
 
+def option_view(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What a model sees of the candidates: id, kind, axis, trigger, allowed modes (no scores, 3-mapping 6절)."""
+    return [{"id": o["candidate"]["id"], "kind": o["candidate"]["kind"], "axis": o["candidate"].get("axis"),
+             "trigger": o["candidate"].get("trigger"), "term": o["candidate"].get("term"), "allowed": o["modes"]}
+            for o in options]
+
+
 def choose(options: list[dict[str, Any]], intent: dict[str, Any],
-           chooser: Callable[[str, dict[str, Any], dict[str, Any]], Any] | None = None
-           ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+           chooser: Callable[[str, dict[str, Any], dict[str, Any]], Any] | None = None,
+           preset: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Pick (option, decision). options = [{"candidate", "modes", "built"}] in rule order.
 
     The rule decision is always computed (shadow). A model choice is kept only when it names an allowed mode of a
     listed candidate and every cited signal is true; a non-first candidate needs at least one signal (3-mapping 1·6절).
+    ``preset`` is the agent's ``ask_question`` from this turn's single call (ADR 0022): it was made on the
+    candidates before the text was applied, so a candidate that is no longer listed is ``stale_candidate``.
     """
     first = options[0]
     mode, reason = rule_mode(first["candidate"], first["modes"], intent)
     rule = {"candidate_id": first["candidate"]["id"], "mode": mode, "decided_by": "rule", "reason": reason,
             "allowed": list(first["modes"]), "signals": []}
-    if chooser is None or (len(options) == 1 and len(first["modes"]) == 1):
+    if (chooser is None and preset is None) or (len(options) == 1 and len(first["modes"]) == 1):
         return first, rule
     truth = facts(intent, [o["candidate"] for o in options])
-    payload = {"candidates": [{"id": o["candidate"]["id"], "kind": o["candidate"]["kind"], "axis": o["candidate"].get("axis"),
-                               "trigger": o["candidate"].get("trigger"), "allowed": o["modes"]} for o in options],
-               "facts": truth, "turn": intent["turn"]}
-    try:
-        raw = chooser(CHOOSE_INSTRUCTIONS, payload, choose_schema(options))
-    except Exception:
-        return first, rule | {"reason": f"{reason};llm_unavailable"}
+    if preset is not None:
+        raw = preset
+        listed = {o["candidate"]["id"] for o in options}
+        if raw.get("candidate_id") is not None and raw.get("candidate_id") not in listed:
+            return first, rule | {"reason": f"{reason};stale_candidate", "shadow": dict(rule), "agree": False}
+    else:
+        payload = {"candidates": option_view(options), "facts": truth, "turn": intent["turn"]}
+        try:
+            raw = chooser(CHOOSE_INSTRUCTIONS, payload, choose_schema(options))
+        except Exception:
+            return first, rule | {"reason": f"{reason};llm_unavailable"}
     rejected = rule | {"reason": f"{reason};rejected_llm", "shadow": dict(rule), "agree": False}
     signals = raw.get("signals") if isinstance(raw, dict) else None
     if not isinstance(raw, dict) or not isinstance(signals, list) or not all(s in SIGNALS and truth.get(s) for s in signals):
@@ -510,12 +523,12 @@ def choose(options: list[dict[str, Any]], intent: dict[str, Any],
 
 # ---- loop -------------------------------------------------------------------------------------------------
 
-def plan(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fixed: dict[str, list[str]],
-         labels: dict[str, str], products: list[dict[str, Any]] | None = None, scope: str = "request",
-         chooser: Callable[..., Any] | None = None, scales: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Pick at most one question for this turn and log the decision (3-mapping 11절)."""
+def options_for(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fixed: dict[str, list[str]],
+                labels: dict[str, str], products: list[dict[str, Any]] | None = None, scope: str = "request",
+                scales: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Candidates with their allowed, buildable modes, in rule order (3-mapping 1절 ①②). [] = no question."""
     if not should_ask(intent):
-        return None
+        return []
     options = []
     for candidate in candidates(intent, pools, fixed, products, scope):
         if candidate.get("trigger") == "near_match":
@@ -524,10 +537,22 @@ def plan(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fixed: 
         if modes:
             options.append({"candidate": candidate, "modes": modes, "built": built})
     if intent.get("reason_prompt") and not any(o["candidate"].get("trigger") == "shared_values" for o in options):
-        return None  # the F4 reason banner is this turn's "공통점 0개 -> 글로 확인" question
+        return []  # the F4 reason banner is this turn's "공통점 0개 -> 글로 확인" question
+    return options[:8]
+
+
+PROMPT_LIMIT = 120
+
+
+def plan(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fixed: dict[str, list[str]],
+         labels: dict[str, str], products: list[dict[str, Any]] | None = None, scope: str = "request",
+         chooser: Callable[..., Any] | None = None, scales: dict[str, Any] | None = None,
+         preset: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Pick at most one question for this turn and log the decision (3-mapping 11절)."""
+    options = options_for(intent, pools, fixed, labels, products, scope, scales)
     if not options:
         return None
-    picked, decision = choose(options[:8], intent, chooser)
+    picked, decision = choose(options, intent, chooser, preset)
     top = [{"id": o["candidate"]["id"], "kind": o["candidate"]["kind"], "score": o["candidate"].get("score")} for o in options[:5]]
     if picked is None:
         log(intent, {"turn": intent["turn"], "event": "no_question", "decision": decision, "ranking": top})
@@ -535,6 +560,10 @@ def plan(intent: dict[str, Any], pools: dict[str, list[dict[str, Any]]], fixed: 
     candidate = picked["candidate"]
     mode = decision["mode"]
     built = dict(picked["built"][mode])
+    wording = (preset or {}).get("prompt")
+    if (decision["decided_by"] == "llm" and isinstance(wording, str) and wording.strip()
+            and len(wording) <= PROMPT_LIMIT):
+        built["prompt"] = wording.strip()  # the agent writes only the question wording (ADR 0022)
     question_id = f"q{intent['turn']}-{candidate['id']}"
     if mode == "select_images":  # 2-feedback 4절: shuffle the shown order and log positions (position bias)
         shuffled = list(built["options"])
@@ -620,6 +649,27 @@ def relative_values(axis: str, base: float, direction: int, step: str,
     return target, sorted(v for v, s in beyond.items() if abs(s - target) == best)
 
 
+def apply_relative(intent: dict[str, Any], tid: str, scope: str, base_view: dict[str, Any] | None, axis: str,
+                   direction: int, step: str, scales: dict[str, Any] | None = None) -> list[str]:
+    """L2 toward the base product's v3 score moved one step (2-feedback 4절). Shared by relative_adjust and
+    the agent's critique (ADR 0022). A missing base score changes nothing (P7). Returns the changed keys."""
+    score = v3_score(base_view, axis)
+    if score is None:
+        return []
+    changed = []
+    table = value_scores(axis, v3_group(base_view, axis), scales)
+    target, values = relative_values(axis, score, direction, step, table)
+    for value in values:
+        key = scoring.score_key(tid, scope, axis, value)
+        _gain(intent, key, a=scoring.REASON_GAIN)
+        changed.append(key)
+    targets = [t for t in intent.get("v3_targets", []) if not (t["target_id"] == tid and t["axis"] == axis)]
+    intent["v3_targets"] = targets + [{"target_id": tid, "axis": axis, "score": target}]
+    intent["anchor"] = {k: base_view[k] for k in ("product_id", "target_id", "facts")} | {"v3": base_view.get("v3")}
+    changed.append(f"v3:{tid}:{axis}")
+    return changed
+
+
 def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str, Any], scope: str,
               base_view: dict[str, Any] | None = None, scales: dict[str, Any] | None = None) -> list[str]:
     """Apply one answer (2-feedback.md 3·4절). Returns the changed keys; [] = the value state is unchanged.
@@ -690,17 +740,7 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
                                                             "reason": "more"}
         elif mode == "relative_adjust":
             o = chosen[0]
-            score = v3_score(base_view, o["axis"])
-            if score is not None:  # a missing base score changes nothing (P7)
-                table = value_scores(o["axis"], v3_group(base_view, o["axis"]), scales)
-                target, values = relative_values(o["axis"], score, o["direction"], o["step"], table)
-                for value in values:
-                    _gain(intent, key(o["axis"], value), a=scoring.REASON_GAIN)
-                    changed.append(key(o["axis"], value))
-                targets = [t for t in intent.get("v3_targets", []) if not (t["target_id"] == tid and t["axis"] == o["axis"])]
-                intent["v3_targets"] = targets + [{"target_id": tid, "axis": o["axis"], "score": target}]
-                intent["anchor"] = {k: base_view[k] for k in ("product_id", "target_id", "facts")} | {"v3": base_view.get("v3")}
-                changed.append(f"v3:{tid}:{o['axis']}")
+            changed += apply_relative(intent, tid, scope, base_view, o["axis"], o["direction"], o["step"], scales)
         elif mode == "propose_compare" and chosen and chosen[0]["value"] == "compare":
             intent["compare_mode"] = True
             changed.append("compare")
