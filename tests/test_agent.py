@@ -269,6 +269,10 @@ class AgentEngineTests(AgentHarness):
         self.assertEqual([t["axis"] for t in intent.get("v3_targets", [])], ["Tone"])
         notice = next(n for n in self.svc.state()["graph"]["notices"] if n["kind"] == "critique")
         self.assertTrue(notice["text"].startswith("톤만 더 밝은"), notice)
+        # the card line names the words that moved it, never "자주 고르신" (no product was picked)
+        whys = [c.get("why") for c in next(e for e in reversed(self.svc.state()["graph"]["chat"]) if e.get("cards"))["cards"]]
+        self.assertIn("‘훨씬 밝게’ 반영", whys)
+        self.assertFalse(any(w and "고르신" in w for w in whys), whys)
 
     def test_critique_on_a_product_not_on_screen_is_rejected(self):
         gateway = AgentGateway([{"situations": [], "tools": []},
@@ -498,11 +502,13 @@ class ChatViewTests(AgentHarness):
         self.service(AgentGateway([{"situations": [], "tools": []}]))
         self.start("출근할 때 입을 옷이에요")
         card = self.svc.state()["cards"][1]
-        self.send(self.grid(similar=card["candidate_id"]))
+        self.send(self.grid(similar=[card["candidate_id"]]))  # "담지 않고 비슷한 옷 보기" with one card checked
         graph = self.svc.state()["graph"]
         user = graph["chat"][-2]
-        self.assertEqual(user["similar"]["product_id"], card["product_id"])
-        self.assertTrue(user["similar"]["image_url"])
+        self.assertEqual([s["product_id"] for s in user["similar"]], [card["product_id"]])
+        self.assertTrue(user["similar"][0]["image_url"])
+        self.assertEqual(graph["shortlist"], [])  # not put in the tray, not learned as a pick
+        self.assertEqual(user["picks"] if "picks" in user else [], [])
         self.assertIn("비슷한 옷", graph["chat"][-1]["notices"][0]["text"])
         self.assertIsNone(graph["ask"])
         anchor = top(int(card["product_id"][1:]))["raw_metadata"]
@@ -511,6 +517,48 @@ class ChatViewTests(AgentHarness):
         axes = ("type", "fit", "tone", "color", "style")
         self.assertTrue(all(sum(m[a] == anchor[a] for a in axes) >= 2 for m in shown), (anchor, shown))
 
+    def test_every_chat_question_takes_several_answers(self):
+        from stylemate_memory.graph import questions as q
+        from stylemate_memory.graph import intent as it
+        pool = [{"product_id": f"p{i}", "target_id": "top", "image_id": f"i{i}", "image_version": 1,
+                 "facts": {"Fit": [v], "Style": [s]}} for i, (v, s) in enumerate([("Slim", "Minimal"), ("Regular", "Formal"),
+                                                                                 ("Oversized", "Casual")])]
+        photo = q.MODES["photo_chips"]["build"]({"kind": "gap", "axis": "Fit", "target_id": "top",
+                                                 "values": ["Slim", "Regular", "Oversized"]}, pool, {"Fit": "핏"})
+        term = q.MODES["explain_images"]["build"]({"trigger": "ambiguous_term", "axis": "Style", "term": "깔끔한",
+                                                   "values": ["Minimal", "Formal"]}, pool, {"Style": "스타일"})
+        self.assertTrue(photo["multi"] and term["multi"])
+        # 기준 상품 조정: several axes at once, never two steps on one axis
+        question = {"question_id": "q1", "mode": "relative_adjust", "multi": True, "allow": ["skip"], "strengths": [],
+                    "switch_to": [], "options": [{"id": "o0", "axis": "Fit", "label": "조금 더 여유롭게"},
+                                                 {"id": "o1", "axis": "Fit", "label": "훨씬 여유롭게"},
+                                                 {"id": "o2", "axis": "Tone", "label": "조금 더 밝게"}]}
+        answer = {"question_id": "q1", "choice": "options", "switch_to": None}
+        self.assertTrue(q.valid_answer(question, answer | {"option_ids": ["o0", "o2"]}))
+        self.assertFalse(q.valid_answer(question, answer | {"option_ids": ["o0", "o1"]}))
+        # photo chips are a looser answer: one or two picks are each liked (L3), never a filter
+        built = photo | {"question_id": "q2", "mode": "photo_chips", "kind": "gap", "target_id": "top", "axis": "Fit",
+                         "switch_to": []}
+        one = it.new_intent("r", [{"target_id": "top", "garment_type": "Top"}])
+        q.interpret(one, built, {"question_id": "q2", "choice": "options", "option_ids": ["o0"], "switch_to": None}, "request")
+        self.assertEqual((one["pinned"], len(one["confirmed"])), ([], 1))
+        two = it.new_intent("r", [{"target_id": "top", "garment_type": "Top"}])
+        q.interpret(two, built, {"question_id": "q2", "choice": "options", "option_ids": ["o0", "o1"], "switch_to": None}, "request")
+        self.assertEqual((two["pinned"], len(two["confirmed"])), ([], 2))
+
+    def test_several_checked_cards_as_the_similar_anchor(self):
+        self.service(AgentGateway([{"situations": [], "tools": []}]))
+        self.start("출근할 때 입을 옷이에요")
+        cards = self.svc.state()["cards"][:2]
+        scores = dict(self.intent()["scores"])
+        self.send(self.grid(similar=[c["candidate_id"] for c in cards]))
+        graph = self.svc.state()["graph"]
+        self.assertEqual([s["product_id"] for s in graph["chat"][-2]["similar"]], [c["product_id"] for c in cards])
+        self.assertEqual(self.intent()["scores"], scores)  # anchors teach nothing about the values
+        self.assertTrue(all(c["why"] for c in graph["chat"][-1]["cards"]))
+        self.send(self.grid(similar=[cards[0]["candidate_id"]] * 2), ok=False)  # duplicates are refused
+        self.send(self.grid(similar=["nope"]), ok=False)
+
     def test_colour_chips_take_several_answers(self):
         from stylemate_memory.graph import questions as q
         built = q.MODES["text_options"]["build"]({"kind": "gap", "axis": "Color", "target_id": "top", "values": ["Navy", "Beige", "Black"]},
@@ -518,7 +566,7 @@ class ChatViewTests(AgentHarness):
         self.assertTrue(built["multi"])
         fit = q.MODES["text_options"]["build"]({"kind": "gap", "axis": "Fit", "target_id": "top", "values": ["Slim", "Regular"]},
                                                [], {"Fit": "핏"})
-        self.assertFalse(fit["multi"])  # ordinal axes stay single
+        self.assertTrue(fit["multi"])  # chat (2026-12-01): every chip question is multi, ordinal axes too
         question = built | {"question_id": "q1", "mode": "text_options", "kind": "gap", "target_id": "top", "axis": "Color",
                             "switch_to": []}
         from stylemate_memory.graph import intent as it

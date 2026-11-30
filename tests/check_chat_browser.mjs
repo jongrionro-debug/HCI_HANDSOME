@@ -93,6 +93,7 @@ try {
       if (!repeat) { modes.add(shown); await snap(page, `ask-${shown}`); }
       assert.equal(await ask.locator(".c-type").count(), 1, `직접 입력 chip on ${shown}`);
       assert.equal(await ask.locator('[data-choice="switch"][data-mode="text_options"]').count(), 0, "말로 할게요 became 직접 입력");
+      assert.equal(await ask.locator('[data-action="answer-q"][data-choice="options"]').count(), 0, `multi-select on ${shown}`);
     }
     const propose = page.locator(".c-propose:not(.is-done) [data-action='answer-q']");
     const compareDecide = page.locator(".c-compare [data-action='preview-final']");
@@ -146,7 +147,17 @@ try {
           assert.ok(notice.some(t => /톤만 더 밝은|그 방향으로는 더 없어요/.test(t)), "critique sentence");
           continue;
         }
-        await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
+        // one step per row: a second chip in the same row replaces the first; rows add up (2026-12-01)
+        const rows = ask.locator(".c-adjust-row");
+        const first = rows.nth(0).locator('[data-action="ask-pick"]');
+        await first.nth(0).click();
+        if (await first.count() > 1) {
+          await first.nth(1).click();
+          assert.equal(await rows.nth(0).locator('[aria-pressed="true"]').count(), 1, "one step per axis");
+        }
+        if (await rows.count() > 1) await rows.nth(1).locator('[data-action="ask-pick"]').first().click();
+        modes.add("relative_multi");
+        await ask.locator('[data-action="ask-submit"]').click();
       } else if (await ask.locator('[data-action="ask-pick"]').count()) {
         await ask.locator('[data-action="ask-pick"]').first().click();  // one pick: select_images then offers relative_adjust
         await ask.locator('[data-action="ask-submit"]').click();
@@ -235,7 +246,9 @@ try {
   await settle(page);
   assert.equal(await page.locator(".c-ask.is-live").count(), 0, "the first screen after the occasion recommends");
   let lastWasQuestion = false, knit = false;
-  const proactive = ["photo_chips", "text_options", "select_images"];
+  // select_images needs a pool of one garment Type; a named Type is a preference now (not a filter), so it is
+  // rare in this script and no longer required (it still counts when it shows up)
+  const proactive = ["photo_chips", "text_options"];
   for (let step = 0; step < 45 && !proactive.every(m => modes.has(m)); step++) {
     const ask = page.locator(".c-ask.is-live");
     if (await ask.count()) {
@@ -264,13 +277,20 @@ try {
     await settle(page);
   }
   assert.ok(modes.has("text_multi"), `colour chips with two picks (seen ${[...modes].join(", ")})`);
-  // "비슷한 옷 보기" on a card: one tap, the picked card in the user bubble, look-alikes below without a question
-  const similar = page.locator('.c-cards:not(.past) [data-action="similar-go"]:not([disabled])');
-  if (!await similar.count()) { await page.click('.c-next [data-action="explore"]'); await settle(page); }
-  await page.locator('.c-cards:not(.past) [data-action="similar-go"]:not([disabled])').first().click();
+  // "담지 않고 비슷한 옷 보기": check two cards, the row's second button sends them as the anchor (not picks)
+  assert.equal(await page.locator('.c-cards:not(.past) [data-action="similar-go"]').count(), 0, "no per-card similar button");
+  if (!await page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])").count()) { await page.click('.c-next [data-action="explore"]'); await settle(page); }
+  const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
+  assert.match(await page.locator(".c-next").innerText(), /다른 방향으로 보기/);
+  await live.nth(0).click();
+  await live.nth(1).click();
+  assert.match(await page.locator(".c-next").innerText(), /2벌 담고 더 보기[\s\S]*담지 않고 비슷한 옷 보기/);
+  const trayBefore = await page.locator(".c-tray li").count();
+  await page.click('.c-next [data-action="similar-go"]');
   await settle(page);
-  assert.match(await page.locator(".c-row.user").last().innerText(), /비슷한 걸 보여 주세요/);
-  assert.ok(await page.locator(".c-row.user").last().locator("img").count() === 1);
+  assert.match(await page.locator(".c-row.user").last().innerText(), /이 2벌과 비슷한 걸 보여 주세요/);
+  assert.equal(await page.locator(".c-row.user").last().locator("img").count(), 2);
+  assert.equal(await page.locator(".c-tray li").count(), trayBefore, "checked cards did not go into the tray");
   assert.equal(await page.locator(".c-ask.is-live").count(), 0);
   assert.equal(await page.locator(".c-row.user").last().locator("~ .c-row.lumi .c-cards:not(.past)").count(), 1);
   await snap(page, "similar");
@@ -279,6 +299,8 @@ try {
   assert.equal(await next.count(), 2);
   await next.first().scrollIntoViewIfNeeded();
   await snap(page, "next-row", false);
+  await page.mouse.move(0, 0);  // a hovered button lifts 1-2px (transform); measure the row at rest
+  await page.waitForTimeout(250);
   const tops = await next.evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
   assert.equal(new Set(tops).size, 1, `one row: ${tops}`);
   const before = await page.locator(".c-row.lumi").count();
@@ -314,6 +336,10 @@ try {
   await snap(page, "panel-guess", false);
   // "직접 입력": the open question takes the user's own words in the card
   const typing = page.locator(".c-ask.is-live .c-type");
+  for (let i = 0; i < 8 && !await typing.count(); i++) {  // a question opens only every other screen (2026-12-01)
+    await page.click('.c-next [data-action="explore"]');
+    await settle(page);
+  }
   assert.equal(await typing.count(), 1);
   await typing.click();
   await page.fill("#ask-text", "단정하지만 너무 차갑지 않게");

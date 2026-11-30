@@ -188,7 +188,8 @@ function bubble(x, g, entry) {
     if (entry.answer) parts.push(`<p>${esc(entry.answer)}</p>`);
     if (entry.picks?.length) parts.push(`<div class="c-picked"><span>${entry.picks.length}벌 담았어요</span><span class="c-picked-thumbs">${entry.picks.slice(0, 4).map(p =>
       p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
-    if (entry.similar) parts.push(`<div class="c-picked">${entry.similar.image_url ? `<span class="c-picked-thumbs"><img src="${esc(entry.similar.image_url)}" alt="${esc(entry.similar.title)}"></span>` : ""}<span>이 옷과 비슷한 걸 보여 주세요</span></div>`);
+    if (entry.similar?.length) parts.push(`<div class="c-picked"><span class="c-picked-thumbs">${entry.similar.slice(0, 4).map(s =>
+      s.image_url ? `<img src="${esc(s.image_url)}" alt="${esc(s.title)}">` : "").join("")}</span><span>${entry.similar.length > 1 ? `이 ${entry.similar.length}벌과` : "이 옷과"} 비슷한 걸 보여 주세요</span></div>`);
     if (entry.all_bad) parts.push("<p>다른 방향으로 볼래요</p>");
     if (entry.text) parts.push(`<p>${esc(entry.text)}</p>`);
     if (!parts.length) return "";
@@ -255,8 +256,7 @@ function recCards(x, g, entry) {
     const pic = live
       ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "빼기" : "담기"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
       : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
-    const decide = live ? `<div class="c-card-tools">${button("similar-go", "비슷한 옷 보기", `data-card="${esc(card.candidate_id)}" class="c-similar" title="이 옷과 비슷한 옷으로 다시 골라 드려요"`, !x.canFeedback() || Boolean(d.text))}
-      ${button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback())}</div>` : "";
+    const decide = live ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
     const brand = card.brand ? `<span class="c-card-brand">${esc(card.brand)}</span>` : "";
     return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${card.why ? `<span class="c-card-match">${esc(card.why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${decide}</article>`;
   }).join("");
@@ -268,9 +268,12 @@ function recCards(x, g, entry) {
     : g.panel_dirty  // the panel's edits are applied from here (no separate search button)
       ? button("explore", `${ICON_MORE}바뀐 조건으로 보기`, 'class="c-btn primary" title="패널에서 바꾼 조건으로 새 옷을 보여 드려요"', !x.canFeedback() || Boolean(d.text))
       : button("explore", `${ICON_MORE}같은 방향으로 더 보기`, 'class="c-btn ghost" title="지금까지 이해한 것은 그대로 두고 새 옷을 보여 드려요"', !x.canFeedback() || Boolean(d.text));
+  // Second choice: nothing checked -> a different direction; cards checked -> look-alikes without putting them in the tray.
+  const other = count
+    ? button("similar-go", `${ICON_MORE}담지 않고 비슷한 옷 보기`, 'class="c-btn ghost" title="체크한 옷은 후보함에 넣지 않고, 비슷한 옷으로 다시 골라 드려요"', !x.canFeedback() || Boolean(d.text))
+    : button("all-bad-go", `${ICON_TURN}다른 방향으로 보기`, 'class="c-btn ghost" title="이번 옷들은 별로예요. 다른 스타일로 넓혀 볼게요"', !x.canFeedback());
   return `<div class="c-cards">${cards}</div>
-    <div class="c-next" role="group" aria-label="이번 추천">${next}
-      ${button("all-bad-go", `${ICON_TURN}다른 방향으로 보기`, 'class="c-btn ghost" title="이번 옷들은 별로예요. 다른 스타일로 넓혀 볼게요"', !x.canFeedback() || Boolean(count))}</div>`;
+    <div class="c-next" role="group" aria-label="이번 추천">${next}${other}</div>`;
 }
 
 function factLine(x, facts) {
@@ -301,7 +304,8 @@ function askBubble(x, g, entry) {
   const pick = x.askPick();
   const chosen = id => live ? pick.picks.includes(id) : (ans.option_ids ?? []).includes(id);
   const done = entry.answer ? `<span class="c-done-tag">${ans.choice === "closed" ? "지나간 질문" : "답했어요"}</span>` : "";
-  const prompt = q.mode === "explain_images" && q.term ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?` : esc(q.prompt);
+  const prompt = q.mode === "explain_images" && q.term
+    ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?${q.multi ? " 여러 개 골라도 돼요." : ""}` : esc(q.prompt);
   if (q.mode === "propose_compare") {
     return lumi(`<div class="c-propose ${entry.answer ? "is-done" : ""}"><div><strong>${prompt}</strong><span>고르신 기준으로 나란히 보여 드려요.</span></div>
       <div class="c-propose-actions">${q.options.map((o, i) => button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" class="c-btn ${i ? "outline" : "light"}" aria-pressed="${chosen(o.id)}"`, off)).join("")}</div>${done}</div>`, "LUMI 비교 제안");
@@ -325,8 +329,11 @@ function askBubble(x, g, entry) {
       button("set-base", c.image_url ? `<img src="${esc(c.image_url)}" alt="">` : "기준", `data-product="${esc(c.product_id)}" aria-pressed="${c.product_id === q.base?.product_id}" class="c-base-pick" aria-label="이 옷을 기준으로"`, off)).join("")}</div></div>` : "";
     body = `<div class="c-adjust">${q.base?.image_url ? `<figure class="c-base"><img src="${esc(q.base.image_url)}" alt="기준 상품"><figcaption>기준</figcaption></figure>` : ""}
       <div class="c-adjust-body">${bases}${Object.entries(groups).map(([axis, opts]) => `<div class="c-adjust-row"><span>${axisName[axis] ?? axis}</span>${opts.map(o =>
-        button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-chip"`, off)).join("")}</div>`).join("")}
-      ${live ? '<p class="c-hint">아래 입력창에 “이것보다 조금 더 짧게”처럼 적어도 돼요.</p>' : ""}</div></div>`;
+        q.multi  // one step per row, several rows at once, sent with 확인
+          ? button("ask-pick", esc(o.label), `data-option="${esc(o.id)}" data-group="${esc(axis)}" aria-pressed="${chosen(o.id)}" class="c-chip"`, off)
+          : button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" aria-pressed="${chosen(o.id)}" class="c-chip"`, off)).join("")}</div>`).join("")}
+      ${live ? '<p class="c-hint">줄마다 하나씩, 여러 줄을 함께 골라도 돼요. 입력창에 “이것보다 조금 더 짧게”처럼 적어도 돼요.</p>' : ""}</div></div>`;
+    if (q.multi) actions.push(button("ask-submit", "확인", 'class="c-btn primary"', off || !pick.picks.length));
   } else if (q.options.some(o => o.image_url)) {
     const pair = q.layout === "pair";
     const multi = q.multi && !pair;

@@ -276,11 +276,17 @@ class GraphEngine:
             mem.note_contra(intent, before, scope, intent["turn"])
             mem.note_novel_pick(intent, cards, selected, intent["turn"])
             scoring.apply_dislikes(intent, [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id], intent["turn"])
-            similar = by_id.get(signal["similar"]) if signal.get("similar") else None
-            intent["anchor"] = {k: similar[k] for k in ("product_id", "target_id", "facts")} if similar else None
-            if similar and grid_plan.ui_mode() == "chat":
-                intent["anchor"]["strong"] = True  # "비슷한 옷 보기": the whole screen follows this card
-                intent["chat_in"]["similar"] = similar["product_id"]
+            raw = signal.get("similar")
+            ids = [raw] if isinstance(raw, str) else list(raw or [])
+            group = [by_id[c] for c in ids if c in by_id]
+            group = [c for c in group if c["target_id"] == group[0]["target_id"]] if group else []
+            anchor_keys = ("product_id", "target_id", "facts", "v3")
+            intent["anchor"] = {k: group[0].get(k) for k in anchor_keys} if group else None
+            if group and len(group) > 1:
+                intent["anchor"]["group"] = [{k: c.get(k) for k in anchor_keys} for c in group]
+            if group and grid_plan.ui_mode() == "chat":
+                intent["anchor"]["strong"] = True  # "비슷한 옷 보기": the whole screen follows these cards
+                intent["chat_in"]["similar"] = [c["product_id"] for c in group]
             intent["kept"] = [{"product_id": c["product_id"], "target_id": c["target_id"]}
                               for c in cards if c["candidate_id"] in selected][:grid_plan.max_kept()]
             intent["reason_prompt"] = None
@@ -808,7 +814,7 @@ class GraphEngine:
         if base is None:
             return "no_base_score"
         changed = questions.apply_relative(intent, view["target_id"], scope, view, critique["axis"], critique["direction"],
-                                           critique["step"], self._scales())
+                                           critique["step"], self._scales(), said=critique.get("quote"))
         if not changed:
             return "no_move"
         kind = (view["facts"].get("Type") or [None])[0]
@@ -939,7 +945,9 @@ class GraphEngine:
         v = self.vision
         by_key = {(p["product_id"], p["target_id"]): p for p in products}
         anchor = intent.get("anchor")
-        anchor_vec = v.vector(by_key.get((anchor["product_id"], anchor["target_id"])) or {}) if anchor else None
+        members = (anchor.get("group") or [anchor]) if anchor else []
+        anchor_vec = v.centroid([by_key[(a["product_id"], a["target_id"])] for a in members
+                                 if (a["product_id"], a["target_id"]) in by_key]) if anchor else None
         anchor_w = self.ANCHOR_IMAGE if anchor and anchor.get("strong") else self.ANCHOR_IMAGE_SOFT
         picks = [by_key[(s["product_id"], s["target_id"])] for s in intent.get("shortlist", [])[-4:]
                  if (s["product_id"], s["target_id"]) in by_key]
@@ -1030,7 +1038,7 @@ class GraphEngine:
             return  # the same question comes back in the other mode; _record_chat refreshes its bubble
         labels = [o["label"] for o in question["options"] if o["id"] in (answer.get("option_ids") or [])]
         strengths = answer.get("strengths") or {}
-        if question["mode"] == "reason_chips" and labels:
+        if question["mode"] == "reason_chips" and labels and question.get("strengths"):  # chat chips have no strength
             words = {"only": "꼭", "more": "있으면 좋아요"}
             labels = [f"{o['label']} ({words.get(strengths.get(o['id'], 'more'))})" for o in question["options"]
                       if o["id"] in answer["option_ids"]]
@@ -1069,14 +1077,14 @@ class GraphEngine:
             user = {"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
                     "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))}
             if said.get("similar"):
-                view = by_product.get(said["similar"]) or {}
-                user["similar"] = {"product_id": said["similar"], "image_id": view.get("image_id"), "image_version": view.get("image_version")}
+                user["similar"] = [{"product_id": pid, "image_id": (by_product.get(pid) or {}).get("image_id"),
+                                    "image_version": (by_product.get(pid) or {}).get("image_version")} for pid in said["similar"]]
             chat.append(user)
         ask = intent.get("ask")
         grid = intent["last_grid"] if intent.get("outcome") == "grid" else None
         notices = [dict(n) for n in intent.get("notices", [])]
         if said.get("similar") and grid and grid["set_id"] not in {e.get("set_id") for e in chat}:
-            notices.insert(0, {"kind": "say", "text": "고르신 옷과 비슷한 옷을 모아 봤어요."})
+            notices.insert(0, {"kind": "say", "text": "체크하신 옷과 비슷한 옷을 모아 봤어요."})
         entry: dict[str, Any] = {"id": f"l-{tag}", "role": "lumi", "notices": notices}
         moved = False
         if grid and grid["set_id"] in {e.get("set_id") for e in chat}:
@@ -1095,7 +1103,8 @@ class GraphEngine:
                 view = views.get((card["product_id"], card["target_id"])) or {}
                 cards.append({"candidate_id": card["candidate_id"], "product_id": card["product_id"], "target_id": card["target_id"],
                               "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
-                              "why": self._card_why(intent, card, bool(said.get("similar"))),
+                              # published cards carry no v3 scores; the product view does ("이것보다 ~" check)
+                              "why": self._card_why(intent, card | {"v3": view.get("v3")}, bool(said.get("similar"))),
                               "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
                       # one thing to answer per screen: an open question (any mode) takes the place of the cards
@@ -1115,13 +1124,15 @@ class GraphEngine:
                 open_entry["ask"] = questions.public(ask)  # switched mode or a new base
         intent["chat"] = chat[-self.CHAT_LIMIT:]
 
-    LEARNED_MEAN = 0.7  # "자주 고르신": a value the picks made clearly likely (가정)
+    WHY_AXES = ("Type", "Fit", "Tone", "Color", "Length", "Texture", "Pattern", "Style", "Fabric")
 
     @staticmethod
     def _card_why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | None:
         """One short line tying a card to what the user said or did (no new computation: the same state that ranked it).
 
-        Order: a named value > a word's reading > an answered value > a value the picks taught > the similar anchor.
+        Each line names where its reason came from, never a score whose source is unknown (2026-12-01: a typed
+        "좀 더 어두운 색감" moved Tone scores and was shown as "자주 고르신 어두운 톤"). Order: a named value >
+        a word's reading > a "이것보다 ~" move > an answered value > a value most picks share > the similar anchor.
         """
         if card.get("slot") == "kept":
             return None
@@ -1145,21 +1156,25 @@ class GraphEngine:
             hit = next((v for v in h["values"] if has(h["axis"], v)), None) if h["target_id"] == tid else None
             if term and hit and scoring.score_key(tid, scope, h["axis"], hit) not in intent.get("excluded", []):
                 return f"‘{term}’ → {value_label(h['axis'], hit)}"
+        for t in intent.get("v3_targets", []):
+            if t["target_id"] != tid or not t.get("said") or t.get("base") is None:
+                continue
+            score = questions.v3_score(card, t["axis"])
+            if score is not None and (score - t["base"]) * t["direction"] > 0:
+                return f"‘{t['said']}’ 반영"
         chosen = [p["key"] for p in intent.get("pinned", [])] + list(intent.get("confirmed", []))
         for key in chosen:
             t, _, axis, value = scoring.split_key(key)
             if t == tid and has(axis, value):
-                return f"고르신 {value_label(axis, value)}"
-        learned = []
-        for axis, values in facts.items():
-            for value in values:
-                entry = scoring.get(intent["scores"], scoring.score_key(tid, scope, axis, value))
-                if entry.get("n", 0) and scoring.mean(entry) >= GraphEngine.LEARNED_MEAN:
-                    learned.append((scoring.mean(entry), axis, value))
-        if learned:
-            _, axis, value = max(learned)
-            return f"자주 고르신 {value_label(axis, value)}"
-        return "고르신 옷과 비슷해요" if similar else None
+                return f"확인하신 {value_label(axis, value)}"
+        picks = [h["facts"] for h in intent.get("pick_history", []) if h["target_id"] == tid]
+        if len(picks) >= 2:  # a value at least two picked products share (counted from the picks themselves)
+            shared = [(sum(v in (p.get(axis) or []) for p in picks), axis, v) for axis, values in facts.items()
+                      if axis in GraphEngine.WHY_AXES for v in values]
+            best = max(shared, default=(0, "", ""))
+            if best[0] >= 2:
+                return f"고르신 옷에 많던 {value_label(best[1], best[2])}"
+        return "체크한 옷과 비슷해요" if similar else None
 
     def _result_sentences(self, intent: dict[str, Any]) -> None:
         """Sentences that depend on what code found are code templates (agent-pipeline 결정 사항)."""

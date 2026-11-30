@@ -742,7 +742,7 @@ class GridFeedbackUI(TypedDict):
     candidate_set_id: str
     selections: list[Selection]
     dislikes: list[str]       # candidate IDs marked "별로" (product-level only)
-    similar: str | None       # candidate ID for "이거랑 비슷한 거"
+    similar: str | list[str] | None  # candidate ID(s) for "비슷한 옷 보기" (chat: the checked cards, not picked)
     all_bad: bool             # "다 별로"
     text: str | None
     question_id: str | None
