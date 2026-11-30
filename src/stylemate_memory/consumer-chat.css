@@ -319,6 +319,9 @@
 .chat-ui .c-sk-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 6px; max-width: 680px; }
 .chat-ui .c-sk-cards span { aspect-ratio: 3 / 4; border-radius: 18px; }
 /* final decision */
+.chat-ui .c-card-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.chat-ui .c-similar { min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--c-surface); border: 1px dashed var(--c-line-2); }
+.chat-ui .c-similar:hover:not(:disabled) { border-style: solid; border-color: var(--c-ink); transform: translateY(-1px); }
 .chat-ui .c-decide { align-self: flex-start; margin-top: 2px; min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--c-surface); border: 1px solid var(--c-line-2); }
 .chat-ui .c-decide:hover:not(:disabled) { background: var(--c-ink); color: #fff; border-color: var(--c-ink); transform: translateY(-1px); }
 .chat-ui .c-tray-decide { flex: 0 0 auto; min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--c-line-2); background: #fff; }
@@ -453,3 +456,7 @@
 .chat-ui .c-wrap-tray li a, .chat-ui .c-wrap-tray li span { display: block; width: 64px; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: #f2f4f8; border: 1px solid var(--c-line); }
 .chat-ui .c-wrap-tray img { width: 100%; height: 100%; object-fit: cover; }
 .chat-ui .c-wrap-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.chat-ui .c-tray-more { align-self: flex-start; margin: 2px 0 8px; padding: 4px 2px; font-size: 12.5px; font-weight: 600; color: var(--c-muted); text-decoration: underline; text-underline-offset: 3px; }
+.chat-ui .c-tray-more:hover:not(:disabled) { color: var(--c-ink); }
+.chat-ui .c-card-brand { font-size: 12px; font-weight: 700; letter-spacing: .01em; color: var(--c-ink); margin-top: 2px; }
+.chat-ui .c-card-match { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--c-accent-ink); background: var(--c-accent-soft); border-radius: 999px; padding: 2px 8px; }

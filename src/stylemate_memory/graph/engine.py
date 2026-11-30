@@ -13,6 +13,7 @@ interpretation and still reach the interrupt.
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 import json
 import sqlite3
@@ -58,6 +59,9 @@ class GraphEngine:
         from langgraph.graph import END, START, StateGraph
 
         self.bridge = bridge
+        # Phase 4 (ADR 0026): SigLIP2 image vectors (STYLEMATE_IMAGE_EMBEDDINGS); None = PI facts only.
+        from . import vision as vision_mod
+        self.vision = vision_mod.load()
         # Only turns serialize on this lock. Reads and deletes go through the
         # saver's own lock: they run on the DB thread, which a running turn
         # may be waiting on (bridge calls), so they must never wait for a turn.
@@ -232,6 +236,7 @@ class GraphEngine:
         intent["trigger"] = {}  # reactive question triggers live for one turn (3-mapping 9절)
         self._note_hints(intent, event)
         # The shortlist grid is (re)drawn on "후보함에서 고르기" and on a removal made while comparing.
+        intent["compare_focus"] = event.get("key") if event["type"] == "adjust" and event.get("action") == "shortlist_compare" else None
         intent["compare_mode"] = event["type"] == "adjust" and (event.get("action") == "shortlist_compare" or (
             event.get("action") == "shortlist_remove" and bool((intent["last_grid"] or {}).get("compare"))))
         if event.get("start") and not intent.get("started"):
@@ -251,6 +256,8 @@ class GraphEngine:
             changed = [] if signal["all_bad"] or compare else scoring.attribute_grid(intent, cards, selected, scope, extra)
             if not compare:
                 self._note_picks(intent, cards, selected)
+                if grid_plan.ui_mode() == "chat" and not signal["all_bad"]:
+                    self._describe_selection(intent, [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"])
                 intent["chat_in"]["picks"] = [c["product_id"] for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
                 intent["chat_in"]["all_bad"] = bool(signal["all_bad"])
                 fresh = [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
@@ -271,14 +278,22 @@ class GraphEngine:
             scoring.apply_dislikes(intent, [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id], intent["turn"])
             similar = by_id.get(signal["similar"]) if signal.get("similar") else None
             intent["anchor"] = {k: similar[k] for k in ("product_id", "target_id", "facts")} if similar else None
+            if similar and grid_plan.ui_mode() == "chat":
+                intent["anchor"]["strong"] = True  # "비슷한 옷 보기": the whole screen follows this card
+                intent["chat_in"]["similar"] = similar["product_id"]
             intent["kept"] = [{"product_id": c["product_id"], "target_id": c["target_id"]}
                               for c in cards if c["candidate_id"] in selected][:grid_plan.max_kept()]
             intent["reason_prompt"] = None
             intent["clarify"] = None
-            if selected and not changed and not liked and not signal["all_bad"] and not compare:
+            # Chat (2026-12-01): no "어떤 점이 좋았어요?" (one model call per pick); the contrast and the
+            # shared-value chips carry the reason. The grid screen keeps F4.
+            if (selected and not changed and not liked and not signal["all_bad"] and not compare
+                    and grid_plan.ui_mode() != "chat"):
                 axes = self._differing_axes(cards, selected)
                 if axes:
-                    intent["reason_prompt"] = {"set_id": last["set_id"], "selected": sorted(selected), "axes": axes}
+                    intent["reason_prompt"] = {"set_id": last["set_id"], "selected": sorted(selected), "axes": axes,
+                                               # the picked cards themselves: the next set replaces last_grid before the answer
+                                               "cards": [deepcopy(c) for c in cards if c["candidate_id"] in selected]}
                     intent["clarify"] = self._clarify(intent, cards, selected, axes)
         elif event["type"] == "adjust":
             self._adjust(intent, event, scope)
@@ -443,7 +458,10 @@ class GraphEngine:
                 if isinstance(entry.get("value_shape"), dict) and isinstance(entry["value_shape"].get("scale"), dict)}
 
     def _labels(self) -> dict[str, str]:
-        return {k: v["label_ko"] for k, v in self.bridge.registry.describe()["product_information"].items()}
+        labels = {k: v["label_ko"] for k, v in self.bridge.registry.describe()["product_information"].items()}
+        if grid_plan.ui_mode() == "chat":  # question prompts say "핏은", not "핏(여유)는"
+            labels = {k: re.sub(r"\s*\(.*?\)", "", v) for k, v in labels.items()}
+        return labels
 
     # Chat panel edits wait for "이 조건으로 다시 찾기" (an explore) instead of redrawing the cards on every tap.
     PANEL_ACTIONS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "memory_off", "memory_on",
@@ -466,10 +484,12 @@ class GraphEngine:
         elif action == "unhide":
             intent["hidden"] = []
             intent["dislikes"] = {}
-        elif action == "reason" and intent["reason_prompt"] and intent["last_grid"]:
+        elif action == "reason" and intent["reason_prompt"]:
             prompt = intent["reason_prompt"]
-            if event.get("feature") in prompt["axes"] and prompt["set_id"] == intent["last_grid"]["set_id"]:
-                scoring.apply_reason_axis(intent, intent["last_grid"]["cards"], set(prompt["selected"]), event["feature"], scope)
+            feature = event.get("feature")
+            if feature in prompt["axes"]:
+                cards = prompt.get("cards") or (intent["last_grid"] or {}).get("cards", [])
+                scoring.apply_reason_axis(intent, cards, set(prompt["selected"]), feature, scope)
             intent["reason_prompt"] = None
             intent["clarify"] = None
         elif action == "reason_skip":
@@ -766,7 +786,7 @@ class GraphEngine:
 
     @staticmethod
     def _agent_visual(intent: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
-        """Stored and shown as a chip; not a product filter before the VLM check (Phase 4): status unchecked."""
+        """Stored and shown as a chip (status unchecked); with SigLIP2 vectors the next ranking checks it (Phase 4)."""
         stored = intent.setdefault("visual_conditions", [])
         for condition in conditions:
             same = next((c for c in stored if c["target"] == condition["target"] and c["target_id"] == condition["target_id"]), None)
@@ -896,14 +916,97 @@ class GraphEngine:
             intent["planned"] = grid_plan.shortlist_grid(products, intent)
             intent["outcome"] = "grid" if intent["planned"]["status"] == "results" else "no_results"
             return {"intent": intent}
+        image_score = None
+        if self.vision is not None and grid_plan.ui_mode() == "chat":
+            products, image_score = self._vision_terms(intent, products)
         plan = grid_plan.plan_grid(products, intent["targets"], intent, scope, turn,
                                    seed=f"{intent['request_id']}:{turn}", anchor=intent["anchor"],
-                                   kept=grid_plan.kept_products(products, intent))
+                                   kept=grid_plan.kept_products(products, intent), image_score=image_score)
         intent["planned"] = plan
         intent["anchor"] = None
         intent["all_bad"] = False
         intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
         return {"intent": intent}
+
+    # Weights of the image terms in the converge score (가정, ADR 0026): a "비슷한 옷 보기" anchor dominates, the
+    # picks' look nudges, a visual condition the image contradicts pushes down (unsure: a little).
+    ANCHOR_IMAGE, ANCHOR_IMAGE_SOFT, PICKS_IMAGE = 10.0, 2.0, 2.0
+    VISUAL_MISS, VISUAL_UNSURE = 3.0, 1.0
+
+    def _vision_terms(self, intent: dict[str, Any], products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Any]:
+        """Image similarity and visual-condition verdicts for this turn's ranking (chat, SigLIP2 vectors)."""
+        from . import vision as vision_mod
+        v = self.vision
+        by_key = {(p["product_id"], p["target_id"]): p for p in products}
+        anchor = intent.get("anchor")
+        anchor_vec = v.vector(by_key.get((anchor["product_id"], anchor["target_id"])) or {}) if anchor else None
+        anchor_w = self.ANCHOR_IMAGE if anchor and anchor.get("strong") else self.ANCHOR_IMAGE_SOFT
+        picks = [by_key[(s["product_id"], s["target_id"])] for s in intent.get("shortlist", [])[-4:]
+                 if (s["product_id"], s["target_id"]) in by_key]
+        picks_vec = v.centroid(picks)
+        penalty: dict[str, float] = {}
+        drop: set[str] = set()
+        for condition in intent.get("visual_conditions", []):
+            pool = [p for p in products if condition["target_id"] in (None, p["target_id"])]
+            present, absent = vision_mod.visual_prompts(condition)
+            verdicts = v.verdicts(pool, present, absent)
+            if verdicts is None:  # no text encoder: the condition stays a chip, the ranking ignores it
+                condition["status"] = "unchecked"
+                continue
+            wrong = vision_mod.NO if condition["direction"] == "present" else vision_mod.YES
+            misses = {pid for pid, verdict in verdicts.items() if verdict == wrong}
+            if condition["strength"] == "must" and len(misses) < len({p["product_id"] for p in pool}):
+                drop |= misses  # 꼭: what the image contradicts leaves the pool
+            else:
+                for pid in misses:
+                    penalty[pid] = penalty.get(pid, 0.0) + self.VISUAL_MISS
+            for pid, verdict in verdicts.items():
+                if verdict == vision_mod.UNSURE:
+                    penalty[pid] = penalty.get(pid, 0.0) + self.VISUAL_UNSURE
+            condition["status"] = "checked"
+            questions.log(intent, {"turn": intent["turn"], "event": "visual_check", "target": condition["target"],
+                                   "model": v.model, "dropped": len(misses) if condition["strength"] == "must" else 0,
+                                   "verdicts": {k: sum(1 for x in verdicts.values() if x == k)
+                                                for k in (vision_mod.YES, vision_mod.NO, vision_mod.UNSURE)}})
+        if drop:
+            products = [p for p in products if p["product_id"] not in drop]
+
+        def score(product: dict[str, Any]) -> float:
+            total = -penalty.get(product["product_id"], 0.0)
+            if anchor_vec is not None:
+                total += anchor_w * (v.cosine(product, anchor_vec) or 0.0)
+            if picks_vec is not None:
+                total += self.PICKS_IMAGE * (v.cosine(product, picks_vec) or 0.0)
+            return total
+        return products, score
+
+    def _describe_selection(self, intent: dict[str, Any], picked: list[dict[str, Any]]) -> None:
+        """Phase 4 describe_selection without a question (2026-12-01): two or more picks that share no PI value get
+        the closest Style word to their images' centroid as a guess in the panel (confirm or drop there)."""
+        from . import vision as vision_mod
+        if self.vision is None or len(picked) < 2:
+            return
+        target = picked[0]["target_id"]
+        same = [c for c in picked if c["target_id"] == target]
+        shared = set.intersection(*[{(a, v) for a, vals in (c.get("facts") or {}).items() for v in vals} for c in same])
+        if shared:
+            return
+        views = {(p["product_id"], p["target_id"]): p for p in self.bridge.products()}
+        centroid = self.vision.centroid([views[(c["product_id"], c["target_id"])] for c in same
+                                         if (c["product_id"], c["target_id"]) in views])
+        scope = it.scope_of(intent)
+        known = {v for h in intent["hypotheses"] if h["target_id"] == target and h["axis"] == "Style" for v in h["values"]}
+        styles = sorted({v for p in views.values() if p["target_id"] == target for v in p["facts"].get("Style") or []})
+        words = {s: vision_mod.style_prompt(s) for s in styles
+                 if s not in known and scoring.score_key(target, scope, "Style", s) not in intent["excluded"]}
+        value = self.vision.closest_word(centroid, words)
+        if value is None:
+            return
+        intent["hypotheses"].append({"id": f"h{len(intent['hypotheses']) + 1}", "target_id": target, "fea_keys": [],
+                                     "axis": "Style", "values": [value], "reason": "고르신 옷들의 사진에서 본 분위기",
+                                     "source": "image"})
+        questions.log(intent, {"turn": intent["turn"], "event": "describe_selection", "model": self.vision.model,
+                               "value": value, "products": [c["product_id"] for c in same]})
 
     def _compose_turn(self, state: GraphState) -> dict[str, Any]:
         result = self._compose_core(state)
@@ -960,19 +1063,39 @@ class GraphEngine:
         chat = intent.setdefault("chat", [])
         said = intent.pop("chat_in", None) or {}
         tag = intent["event"].get("command_id") or f"auto-{intent['turn']}"
-        if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad"):
-            chat.append({"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
-                         "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))})
+        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+        by_product = {pid: v for (pid, _), v in views.items()}
+        if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad") or said.get("similar"):
+            user = {"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
+                    "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))}
+            if said.get("similar"):
+                view = by_product.get(said["similar"]) or {}
+                user["similar"] = {"product_id": said["similar"], "image_id": view.get("image_id"), "image_version": view.get("image_version")}
+            chat.append(user)
         ask = intent.get("ask")
         grid = intent["last_grid"] if intent.get("outcome") == "grid" else None
-        entry: dict[str, Any] = {"id": f"l-{tag}", "role": "lumi", "notices": [dict(n) for n in intent.get("notices", [])]}
-        if grid and grid["set_id"] not in {e.get("set_id") for e in chat}:
-            views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+        notices = [dict(n) for n in intent.get("notices", [])]
+        if said.get("similar") and grid and grid["set_id"] not in {e.get("set_id") for e in chat}:
+            notices.insert(0, {"kind": "say", "text": "고르신 옷과 비슷한 옷을 모아 봤어요."})
+        entry: dict[str, Any] = {"id": f"l-{tag}", "role": "lumi", "notices": notices}
+        moved = False
+        if grid and grid["set_id"] in {e.get("set_id") for e in chat}:
+            # No new set (skip, "모르겠어요", 건너뛰기): the cards that waited under the question move below this answer.
+            waiting = next(e for e in chat if e.get("set_id") == grid["set_id"])
+            if waiting.get("hidden_by_ask") and not ask and said:
+                # Its sentences stay where they were said (above the question); only the cards move.
+                entry |= {k: waiting.pop(k) for k in ("kind", "set_id", "cards") if k in waiting} | {"hidden_by_ask": False}
+                waiting.pop("hidden_by_ask", None)
+                if not (waiting.get("notices") or waiting.get("text") or waiting.get("empty")):
+                    chat.remove(waiting)
+                moved = True
+        if grid and not moved and grid["set_id"] not in {e.get("set_id") for e in chat}:
             cards = []
             for card in grid["cards"]:
                 view = views.get((card["product_id"], card["target_id"])) or {}
                 cards.append({"candidate_id": card["candidate_id"], "product_id": card["product_id"], "target_id": card["target_id"],
                               "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
+                              "why": self._card_why(intent, card, bool(said.get("similar"))),
                               "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
                       # one thing to answer per screen: an open question (any mode) takes the place of the cards
@@ -991,6 +1114,52 @@ class GraphEngine:
             elif open_entry.get("answer") is None:
                 open_entry["ask"] = questions.public(ask)  # switched mode or a new base
         intent["chat"] = chat[-self.CHAT_LIMIT:]
+
+    LEARNED_MEAN = 0.7  # "자주 고르신": a value the picks made clearly likely (가정)
+
+    @staticmethod
+    def _card_why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | None:
+        """One short line tying a card to what the user said or did (no new computation: the same state that ranked it).
+
+        Order: a named value > a word's reading > an answered value > a value the picks taught > the similar anchor.
+        """
+        if card.get("slot") == "kept":
+            return None
+        facts = card.get("facts") or {}
+        tid = card["target_id"]
+        scope = it.scope_of(intent)
+
+        def has(axis: str, value: str) -> bool:
+            return value in (facts.get(axis) or [])
+
+        for wish in intent.get("wishes", []):
+            if wish.get("origin") != "explicit" or wish.get("polarity") != "prefer" or wish["target_id"] not in (None, tid):
+                continue
+            for b in wish["pi"]:
+                hit = next((v for v in b["values"] if has(b["feature"], v)), None)
+                if hit:
+                    return f"말씀하신 {value_label(b['feature'], hit)}"
+        quotes = {n["key"]: n.get("quote") for n in intent.get("fea_needs", [])}
+        for h in intent.get("hypotheses", []):
+            term = next((quotes[k] for k in h.get("fea_keys", []) if quotes.get(k)), None)
+            hit = next((v for v in h["values"] if has(h["axis"], v)), None) if h["target_id"] == tid else None
+            if term and hit and scoring.score_key(tid, scope, h["axis"], hit) not in intent.get("excluded", []):
+                return f"‘{term}’ → {value_label(h['axis'], hit)}"
+        chosen = [p["key"] for p in intent.get("pinned", [])] + list(intent.get("confirmed", []))
+        for key in chosen:
+            t, _, axis, value = scoring.split_key(key)
+            if t == tid and has(axis, value):
+                return f"고르신 {value_label(axis, value)}"
+        learned = []
+        for axis, values in facts.items():
+            for value in values:
+                entry = scoring.get(intent["scores"], scoring.score_key(tid, scope, axis, value))
+                if entry.get("n", 0) and scoring.mean(entry) >= GraphEngine.LEARNED_MEAN:
+                    learned.append((scoring.mean(entry), axis, value))
+        if learned:
+            _, axis, value = max(learned)
+            return f"자주 고르신 {value_label(axis, value)}"
+        return "고르신 옷과 비슷해요" if similar else None
 
     def _result_sentences(self, intent: dict[str, Any]) -> None:
         """Sentences that depend on what code found are code templates (agent-pipeline 결정 사항)."""
@@ -1056,7 +1225,9 @@ class GraphEngine:
             intent["shortage"] = plan["shortage"]
             if questions.loop_enabled():
                 self._note_top(intent, published["cards"])
-                self._plan_question(intent)
+                # The look-alikes the user asked for are shown, not hidden under a new question.
+                if not (intent.get("chat_in") or {}).get("similar"):
+                    self._plan_question(intent)
         elif (questions.loop_enabled() and intent["event"].get("type") == "answer" and not intent.get("ask")
               and intent.get("requeue") and intent["last_grid"]):
             self._plan_question(intent)  # "모르겠어요" re-asks the axis in an image mode right away

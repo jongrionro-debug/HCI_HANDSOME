@@ -30,6 +30,19 @@ async function settle(page) {
   await page.locator(".c-thinking").waitFor({ state: "detached", timeout: 15000 });  // the page CSP forbids eval
   await page.waitForTimeout(150);
 }
+// colour chips: several at once, nothing is sent until 확인 (2026-12-01)
+async function textMulti(page, ask) {
+  if (await ask.locator('[data-action="ask-pick"]').count() < 2) return false;
+  await ask.locator('[data-action="ask-pick"]').nth(0).click();
+  await ask.locator('[data-action="ask-pick"]').nth(1).click();
+  assert.equal(await ask.locator('[data-action="ask-pick"][aria-pressed="true"]').count(), 2);
+  modes.add("text_multi");
+  await ask.locator('[data-action="ask-submit"]').click();
+  await settle(page);
+  assert.match(await page.locator(".c-row.user").last().innerText(), /, /, "both colours in the answer bubble");
+  return true;
+}
+
 async function say(page, text) {
   await page.fill("#free-text", text);
   await page.press("#free-text", "Enter");
@@ -70,7 +83,7 @@ try {
   await snap(page, "first-turn");
 
   let texts = ["깔끔한 니트로 볼래요"];
-  let decided = false, compared = false, critiqued = false;
+  let decided = false, compared = false, critiqued = false, answeredThenAsked = 0;
   for (let step = 0; step < 40 && !decided; step++) {
     const ask = page.locator(".c-ask.is-live");
     let repeat = false;
@@ -95,7 +108,7 @@ try {
       break;
     }
     if (await propose.count()) {
-      const want = ["explain_images", "relative_adjust"];  // proactive modes are checked in the second request
+      const want = ["explain_images"];  // proactive modes are checked in the second request
       const accept = want.every(m => modes.has(m)) || step > 30;
       if (!modes.has("propose_compare")) await snap(page, "propose");
       modes.add("propose_compare");
@@ -103,7 +116,7 @@ try {
       await settle(page);
       continue;
     }
-    const all = ["explain_images", "relative_adjust", "reason_chips"];
+    const all = ["explain_images", "reason_chips"];
     if (all.every(m => modes.has(m)) && await page.locator('.c-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
       await page.click('.c-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
       await settle(page);
@@ -115,15 +128,15 @@ try {
     }
     if (await ask.count()) {
       const mode = await ask.getAttribute("data-mode");
-      if (repeat && ["photo_chips", "text_options", "explain_images", "reason_prompt"].includes(mode)) {
-        await ask.locator('[data-action="answer-q"][data-choice="skip"], [data-adjust="reason_skip"]').first().click();  // no pin: keeps axes open
+      if (mode === "text_options" && !modes.has("text_multi") && await textMulti(page, ask)) continue;
+      if (repeat && ["photo_chips", "text_options", "explain_images"].includes(mode)) {
+        await ask.locator('[data-action="answer-q"][data-choice="skip"]').first().click();  // no pin: keeps axes open
         await settle(page);
         continue;
       }
-      if (mode === "reason_prompt") {  // F4 "좋았던 점" (not one of the six modes)
-        await ask.locator('[data-action="adjust"]').first().click();
-      } else if (mode === "reason_chips") {
-        await ask.locator('[data-action="ask-chip"][data-strength="more"]').first().click();
+      if (mode === "reason_chips") {  // one tap per chip, no 꼭/있으면 좋아요 pair (2026-12-01)
+        assert.equal(await ask.locator("[data-strength]").count(), 0);
+        await ask.locator('[data-action="ask-pick"]').first().click();
         await ask.locator('[data-action="ask-submit"]').click();
       } else if (mode === "relative_adjust") {
         if (!critiqued) {  // the agent's critique path first, from the same screen
@@ -141,10 +154,12 @@ try {
         await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
       }
       await settle(page);
+      if (await page.locator(".c-ask.is-live").count()) answeredThenAsked += 1;
       continue;
     }
     const cards = page.locator("button.c-card-img:not([disabled])");
     if (await cards.count()) {
+      // one card once: that pick is asked about ("어떤 점이 좋았어요?"); later two, so the picks share values
       const many = await cards.count() > 2;  // picking every card leaves no contrast to learn from
       // Pick two cards with the same facts line when there is one, so the picks share values (shared-value chips).
       const facts = await page.locator(".c-cards:not(.past) .c-card-why").allInnerTexts();
@@ -165,14 +180,21 @@ try {
     await snap(page, "stuck");
     break;
   }
-  for (const mode of ["explain_images", "relative_adjust"]) {
+  // relative_adjust is no longer guaranteed here: a question never follows an answer, so the base chain is rare
+  for (const mode of ["explain_images"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }
   assert.ok(!modes.has("propose_compare"), "no comparison offer in chat: the user opens the shortlist");
-  assert.ok(compared && decided, "compare and decision");
+  assert.ok(compared && decided, `compare and decision (seen ${[...modes].join(", ")})`);
   // answered questions stay in the thread, locked
   assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 1);  // fewer questions by design (chat pacing)
   assert.ok(await page.locator(".c-tray li").count() >= 2);
+  assert.ok(await page.locator(".c-tray li").count() <= 4, "the tray shows the latest four");
+  if (await page.locator(".c-tray-more").count()) {  // older picks fold away
+    await page.click(".c-tray-more");
+    assert.ok(await page.locator(".c-tray li").count() > 4);
+    await page.click(".c-tray-more");
+  }
   await snap(page, "decided");
   // a shortlist item opens large (photo, title, link, decide) and closes again
   await page.click(".c-tray-open");
@@ -223,6 +245,7 @@ try {
         lastWasQuestion = true;
       }
       if (!modes.has(mode)) { modes.add(mode); await snap(page, `ask-${mode}`); }
+      if (mode === "text_options" && await textMulti(page, ask)) continue;
       if (await ask.locator('[data-action="ask-pick"]').count()) {
         await ask.locator('[data-action="ask-pick"]').first().click();
         await ask.locator('[data-action="ask-submit"]').click();
@@ -240,6 +263,17 @@ try {
     await page.click('.c-next [data-action="explore"]');
     await settle(page);
   }
+  assert.ok(modes.has("text_multi"), `colour chips with two picks (seen ${[...modes].join(", ")})`);
+  // "비슷한 옷 보기" on a card: one tap, the picked card in the user bubble, look-alikes below without a question
+  const similar = page.locator('.c-cards:not(.past) [data-action="similar-go"]:not([disabled])');
+  if (!await similar.count()) { await page.click('.c-next [data-action="explore"]'); await settle(page); }
+  await page.locator('.c-cards:not(.past) [data-action="similar-go"]:not([disabled])').first().click();
+  await settle(page);
+  assert.match(await page.locator(".c-row.user").last().innerText(), /비슷한 걸 보여 주세요/);
+  assert.ok(await page.locator(".c-row.user").last().locator("img").count() === 1);
+  assert.equal(await page.locator(".c-ask.is-live").count(), 0);
+  assert.equal(await page.locator(".c-row.user").last().locator("~ .c-row.lumi .c-cards:not(.past)").count(), 1);
+  await snap(page, "similar");
   // the row under the cards: two choices on one line
   const next = page.locator(".c-next .c-btn");
   assert.equal(await next.count(), 2);
@@ -252,18 +286,22 @@ try {
   await settle(page);
   assert.ok(await page.locator(".c-user").filter({ hasText: "다른 방향으로 볼래요" }).count() >= 1);
   assert.ok(await page.locator(".c-row.lumi").count() > before);
-  // panel: drag the named Type from 꼭 to 좋아하는 것, the cards wait, then "이 조건으로 다시 찾기"
-  if (!await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').count()) await say(page, "니트로 볼래요");
+  // panel: a named Type is 좋아하는 것 (not a filter); drag it to 꼭, the cards wait, then [바뀐 조건으로 보기] under the cards
+  if (!await page.locator('.c-zone [data-drag="said"]').count()) await say(page, "니트로 볼래요");
+  assert.equal(await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').count(), 0, "naming a Type is not 꼭");
+  assert.ok(await page.locator(".c-card-match").count() >= 1, "cards say why (말씀하신 …)");
   const sets = await page.locator(".c-row.lumi").count();
-  await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').first().dragTo(page.locator('.c-zone[data-drop="liked"]'));
+  await page.locator('.c-zone[data-drop="liked"] [data-drag="said"]').first().dragTo(page.locator('.c-zone[data-drop="must"]'));
   await page.waitForSelector(".c-dirty");
   await settle(page);
-  assert.equal(await page.locator('.c-zone[data-drop="liked"] [data-drag="said"]').count(), 1);
+  assert.equal(await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').count(), 1);
   assert.equal(await page.locator(".c-row.lumi").count(), sets);
-  await page.locator('.c-zone[data-drop="liked"] [data-drag="said"] .c-p-text').click();  // a tap moves it back
-  await page.waitForSelector('.c-zone[data-drop="must"] [data-drag="said"]');
+  await page.locator('.c-zone[data-drop="must"] [data-drag="said"] .c-p-text').click();  // a tap moves it back
+  await page.waitForSelector('.c-zone[data-drop="liked"] [data-drag="said"]');
   await snap(page, "panel-dirty", false);
-  await page.click('.c-research [data-action="explore"]');
+  assert.equal(await page.locator('.c-panel-u [data-action="explore"]').count(), 0, "no separate search button while cards show");
+  assert.match(await page.locator('.c-next [data-action="explore"]').innerText(), /바뀐 조건으로 보기/);
+  await page.click('.c-next [data-action="explore"]');
   await settle(page);
   assert.equal(await page.locator(".c-dirty").count(), 0);
   assert.ok(await page.locator(".c-row.lumi").count() > sets);  // new cards (or a question in their place)
@@ -307,6 +345,8 @@ try {
   assert.ok(await page.locator(".c-cards:not(.past) button.c-card-img, .c-ask.is-live").count() >= 1, "that screen is live again");
   // no long-term memory in chat: no 평소 취향 menu, no memory chips, no "새로운 스타일" card
   assert.equal(await page.locator('[data-action="preferences"], .c-mems, .c-new').count(), 0);
+  assert.equal(await page.locator('[data-mode="reason_prompt"]').count(), 0, "no 어떤 점이 좋았어요? in chat");
+  assert.ok(answeredThenAsked === 0, "a question never follows an answer directly");
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }

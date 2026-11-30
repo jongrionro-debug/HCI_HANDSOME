@@ -226,7 +226,10 @@ def _ask_view(question: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _labels(service: Any) -> dict[str, str]:
-    return {k: v["label_ko"] for k, v in service.registry.describe()["product_information"].items()}
+    labels = {k: v["label_ko"] for k, v in service.registry.describe()["product_information"].items()}
+    if grid_plan.ui_mode() == "chat":  # "핏(여유)" reads as "핏" on chips and answers (the gloss is for the dictionary)
+        labels = {k: re.sub(r"\s*\(.*?\)", "", v) for k, v in labels.items()}
+    return labels
 
 
 def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
@@ -342,11 +345,15 @@ def _price_label(price: dict[str, Any]) -> str:
 def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
     """Transcript bubbles with image URLs and titles. Cards keep their candidate IDs so the latest set stays clickable."""
     titles: dict[str, str] = {}
+    brands: dict[str, str | None] = {}
 
     def title(product_id: str) -> str:
         if product_id not in titles:
             try:
-                titles[product_id] = service._catalog.get_record(product_id)["title"]
+                record = service._catalog.get_record(product_id)
+                meta = record.get("raw_metadata") or {}
+                titles[product_id] = record["title"]
+                brands[product_id] = meta.get("brand") or meta.get("brand_text")
             except Exception:
                 titles[product_id] = ""
         return titles[product_id]
@@ -363,12 +370,16 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         rewindable = set()
     result = []
     for entry in intent.get("chat", []):
-        view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks")}
+        view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks", "similar")}
+        if entry.get("similar"):  # "비슷한 옷 보기": the card the user pointed at
+            view["similar"] = {"product_id": entry["similar"]["product_id"], "title": title(entry["similar"]["product_id"]),
+                               "image_url": url(entry["similar"])}
         if entry.get("role") == "user":
             view["rewind"] = entry["id"] in rewindable  # "여기로 돌아가기" / "고치기" on this bubble
         if entry.get("cards"):
-            view["cards"] = [{k: c.get(k) for k in ("candidate_id", "product_id", "target_id", "slot", "facts")}
-                             | {"title": title(c["product_id"]), "image_url": url(c)} for c in entry["cards"]]
+            view["cards"] = [{k: c.get(k) for k in ("candidate_id", "product_id", "target_id", "slot", "facts", "why")}
+                             | {"title": title(c["product_id"]), "brand": brands.get(c["product_id"]), "image_url": url(c)}
+                             for c in entry["cards"]]
         if entry.get("ask"):
             view["ask"] = _ask_view(entry["ask"])
         if entry.get("picks"):
@@ -826,7 +837,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         if action["action"] in ("shortlist_remove", "shortlist_compare"):
             intent = service._graph.intent(request_id)
             shortlist = (intent or {}).get("shortlist", [])
-            if not shortlist or (action["action"] == "shortlist_remove"
+            if not shortlist or ((action["action"] == "shortlist_remove" or action["key"] is not None)
                                  and not any(s["product_id"] == action["key"] for s in shortlist)):
                 raise StyleMateError("invalid_input")
         run_turn(service, request_id, command_id, {"type": "adjust", "action": action["action"], "key": action["key"],

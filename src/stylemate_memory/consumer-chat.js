@@ -188,6 +188,7 @@ function bubble(x, g, entry) {
     if (entry.answer) parts.push(`<p>${esc(entry.answer)}</p>`);
     if (entry.picks?.length) parts.push(`<div class="c-picked"><span>${entry.picks.length}벌 담았어요</span><span class="c-picked-thumbs">${entry.picks.slice(0, 4).map(p =>
       p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
+    if (entry.similar) parts.push(`<div class="c-picked">${entry.similar.image_url ? `<span class="c-picked-thumbs"><img src="${esc(entry.similar.image_url)}" alt="${esc(entry.similar.title)}"></span>` : ""}<span>이 옷과 비슷한 걸 보여 주세요</span></div>`);
     if (entry.all_bad) parts.push("<p>다른 방향으로 볼래요</p>");
     if (entry.text) parts.push(`<p>${esc(entry.text)}</p>`);
     if (!parts.length) return "";
@@ -254,15 +255,19 @@ function recCards(x, g, entry) {
     const pic = live
       ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "빼기" : "담기"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
       : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
-    const decide = live ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
-    return `<article class="c-card">${pic}<span class="c-card-title">${esc(card.title)}</span><span class="c-card-why">${esc(factLine(x, card.facts))}</span>${decide}</article>`;
+    const decide = live ? `<div class="c-card-tools">${button("similar-go", "비슷한 옷 보기", `data-card="${esc(card.candidate_id)}" class="c-similar" title="이 옷과 비슷한 옷으로 다시 골라 드려요"`, !x.canFeedback() || Boolean(d.text))}
+      ${button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback())}</div>` : "";
+    const brand = card.brand ? `<span class="c-card-brand">${esc(card.brand)}</span>` : "";
+    return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${card.why ? `<span class="c-card-match">${esc(card.why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${decide}</article>`;
   }).join("");
   if (!live) return `<div class="c-cards past">${cards}</div>`;
   const count = d.selections.length;
   // Two choices in one row: the same direction (with picks or not) or a different direction.
   const next = count
     ? `<button type="submit" form="feedback-form" class="c-btn primary" data-submit="grid" ${x.canSubmit(d) ? "" : "disabled"}>${count}벌 담고 더 보기</button>`
-    : button("explore", `${ICON_MORE}같은 방향으로 더 보기`, 'class="c-btn ghost" title="지금까지 이해한 것은 그대로 두고 새 옷을 보여 드려요"', !x.canFeedback() || Boolean(d.text));
+    : g.panel_dirty  // the panel's edits are applied from here (no separate search button)
+      ? button("explore", `${ICON_MORE}바뀐 조건으로 보기`, 'class="c-btn primary" title="패널에서 바꾼 조건으로 새 옷을 보여 드려요"', !x.canFeedback() || Boolean(d.text))
+      : button("explore", `${ICON_MORE}같은 방향으로 더 보기`, 'class="c-btn ghost" title="지금까지 이해한 것은 그대로 두고 새 옷을 보여 드려요"', !x.canFeedback() || Boolean(d.text));
   return `<div class="c-cards">${cards}</div>
     <div class="c-next" role="group" aria-label="이번 추천">${next}
       ${button("all-bad-go", `${ICON_TURN}다른 방향으로 보기`, 'class="c-btn ghost" title="이번 옷들은 별로예요. 다른 스타일로 넓혀 볼게요"', !x.canFeedback() || Boolean(count))}</div>`;
@@ -303,7 +308,7 @@ function askBubble(x, g, entry) {
   }
   let body = "";
   const actions = [];
-  if (q.mode === "reason_chips") {
+  if (q.mode === "reason_chips" && q.strengths?.length) {
     body = `<ul class="c-reasons">${q.options.map(o => {
       const s = live ? (pick.picks.includes(o.id) ? pick.strengths[o.id] ?? "more" : null)
         : (ans.option_ids ?? []).includes(o.id) ? ans.strengths?.[o.id] ?? "more" : null;
@@ -362,16 +367,8 @@ function typeForm(x, key, off) {
 }
 
 function liveBanners(x, g) {
-  const { esc, button } = x;
-  const off = !x.canFeedback();
+  const { esc } = x;
   const out = [];
-  if (g.reason_prompt && !g.ask) {
-    const options = g.reason_prompt.options ?? g.reason_prompt.axes.map(a => ({ feature: a.feature, label: a.label_ko }));
-    out.push(lumi(`<div class="c-ask is-live" data-mode="reason_prompt"><p class="c-ask-q">${esc(g.reason_prompt.question ?? "고르신 옷의 어떤 점이 좋았어요?")}</p><div class="c-options">
-      ${options.map(o => button("adjust", esc(o.label), `data-adjust="reason" data-feature="${esc(o.feature)}" class="c-chip"`, off)).join("")}
-      ${typeChip(x, "reason_prompt", off)}
-      ${button("adjust", "건너뛰기", 'data-adjust="reason_skip" class="c-btn quiet"', off)}</div>${typeForm(x, "reason_prompt", off)}</div>`));
-  }
   if (g.question && !g.ask) out.push(lumi(`<p class="c-say">${esc(g.question)}</p>`));
   return out.join("");
 }
@@ -420,9 +417,11 @@ function understood(x, g) {
   const { esc, button } = x;
   const off = !x.canFeedback();
   // 꼭 / 좋아하는 것 are drop zones: drag a pill (or tap it) to move it between them; "맞는지 확인" is grouped by
-  // attribute and opens one attribute at a time. Edits wait for the search button (chat engine holds them).
+  // attribute and opens one attribute at a time. Edits wait for [바뀐 조건으로 보기] under the cards (chat engine holds them).
   const pill = ({ cls, axis, value, drag, main, removeAttrs, source }) => {
-    const text = `${axis ? `<span class="c-p-axis">${axis}</span>` : ""}${value}`;
+    const word = (axis ?? "").split(" ").pop();
+    const showAxis = axis && !(word && value.includes(word));  // "여유 핏" already names the axis
+    const text = `${showAxis ? `<span class="c-p-axis">${axis}</span>` : ""}${value}`;
     const dragAttrs = drag && !off ? ` draggable="true" data-drag="${drag.kind}" data-key="${esc(drag.key)}" data-from="${drag.from}"` : "";
     return `<li class="c-p ${cls}" title="${esc(source)}"${dragAttrs}>${main ? main(text) : `<span class="c-p-text">${text}</span>`}${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-p-x"`, off) : ""}</li>`;
   };
@@ -438,7 +437,7 @@ function understood(x, g) {
   }
   for (const v of g.visual_conditions ?? []) {
     must.push(pill({ cls: "fixed", axis: "", value: `${esc(v.target)} ${v.direction === "absent" ? "없음" : "있음"}`,
-      removeAttrs: `data-adjust="visual_remove" data-key="${esc(v.id)}" aria-label="${esc(v.target)} 조건 풀기"`, source: "말씀하신 것 · 사진 확인 전" }));
+      removeAttrs: `data-adjust="visual_remove" data-key="${esc(v.id)}" aria-label="${esc(v.target)} 조건 풀기"`, source: v.status === "checked" ? "말씀하신 것 · 사진으로 확인해 반영해요" : "말씀하신 것 · 사진 확인 전" }));
   }
   const named = new Set((g.said ?? []).filter(s => s.polarity === "prefer").flatMap(s => s.values_ko.map(v => `${s.label_ko}|${v}`)));
   const rising = [];
@@ -476,21 +475,31 @@ function understood(x, g) {
     ${items.length ? `<ul class="c-ps">${items.join("")}</ul>` : `<p class="c-zone-empty">${empty}</p>`}</div>`;
   const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
   const dirty = Boolean(g.panel_dirty);
+  const cardsShown = !g.ask && (g.chat ?? []).some(e => e.kind === "cards" && e.cards?.length && liveSet(x, g, e));
   return `<section class="c-panel c-panel-u" aria-labelledby="c-understood"><h2 id="c-understood">지금까지 이해한 것</h2>
     ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}
     ${zone("must", "꼭", must, "여기로 끌어 오면 꼭 지킬게요")}
     ${zone("liked", "좋아하는 것", liked, "고른 옷에서 알게 된 취향이 쌓여요")}
     ${guess}
-    <div class="c-research">${dirty ? '<p class="c-dirty" role="status">조건이 바뀌었어요</p>' : ""}
-      ${button("explore", "이 조건으로 다시 찾기", `class="c-btn ${dirty ? "primary" : "ghost"} c-wide" data-research="1"`, off)}</div></section>`;
+    ${dirty ? (cardsShown
+      ? '<p class="c-dirty" role="status">조건이 바뀌었어요. 카드 아래 [바뀐 조건으로 보기]를 누르면 반영돼요.</p>'
+      // no cards on screen (nothing matched, or a question is open): the panel keeps its own button
+      : `<div class="c-research"><p class="c-dirty" role="status">조건이 바뀌었어요</p>${button("explore", "바뀐 조건으로 보기", 'class="c-btn primary c-wide"', off)}</div>`) : ""}</section>`;
 }
+
+const TRAY_RECENT = 4;
 
 function tray(x, g) {
   const { esc, button } = x;
   const items = g.shortlist ?? [];
+  // Latest picks first; older ones fold away so the tray stays a short list of real candidates.
+  const recent = items.slice().reverse();
+  const shown = x.trayAll() ? recent : recent.slice(0, TRAY_RECENT);
+  const more = recent.length > TRAY_RECENT
+    ? button("tray-more", x.trayAll() ? "최근 것만 보기" : `이전에 담은 ${recent.length - TRAY_RECENT}벌 더 보기`, `class="c-tray-more" aria-expanded="${x.trayAll()}"`, false) : "";
   return `<section class="c-panel" aria-labelledby="c-tray"><div class="c-panel-head"><h2 id="c-tray">후보함</h2><span>${items.length}벌</span></div>
-    ${items.length ? `<ul class="c-tray">${items.slice().reverse().map(item => `<li>${button("tray-open", `<span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
+    ${items.length ? `<ul class="c-tray">${shown.map(item => `<li>${button("tray-open", `<span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
       <span class="c-tray-title">${esc(item.title)}</span>`, `data-product="${esc(item.product_id)}" class="c-tray-open" aria-label="${esc(item.title)} 자세히 보기"`, false)}${button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback())}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
-      : '<p class="c-hint">대화 속 옷을 눌러 담으면 여기에 모여요.</p>'}
+      : '<p class="c-hint">대화 속 옷을 눌러 담으면 여기에 모여요.</p>'}${more}
     ${button("adjust", "후보 비교하기", 'data-adjust="shortlist_compare" class="c-btn primary c-wide"', !x.canFeedback() || items.length < 2)}</section>`;
 }

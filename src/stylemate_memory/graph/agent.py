@@ -51,7 +51,7 @@ def agent_schema() -> dict[str, Any]:
         "add_visual_condition": _object({"target_id": target, "target": _string(40),
                                          "direction": {"type": "string", "enum": list(VISUAL_DIRECTIONS)},
                                          "strength": {"type": "string", "enum": list(VISUAL_STRENGTHS)},
-                                         "quote": _string(400)}),
+                                         "quote": _string(400), "en": _nullable(_string(60))}),
         "ask_question": _object({"candidate_id": _nullable(_string(128)),
                                  "mode": _nullable({"type": "string", "enum": list(MODE_NAMES)}),
                                  "signals": {"type": "array", "items": {"type": "string", "enum": list(SIGNALS)}},
@@ -76,8 +76,9 @@ tools (call only what this turn needs, in any order):
 - update_pi: a product attribute the user NAMED ("네이비", "셔츠", "슬림핏", "5만원 이하"). A garment kind the user names
   ("니트", "셔츠", "코트", "패딩", "슬랙스") is ALWAYS update_pi on Type, never an impression hypothesis. axis and values are
   copied from registry.product_information for that target's garment (values_by_garment_type). quote = exact
-  fragment of the user's text that names it. content = one Korean sentence. strength=hard only for explicit
-  must/never wording. polarity avoid for "~는 싫어요/빼 주세요". Price: axis "Price", values [], price
+  fragment of the user's text that names it. content = one Korean sentence. strength=hard only when the user's
+  words say must/only/never ("꼭", "~만", "무조건", "반드시", "절대", "빼고", "말고"); naming a value or a garment kind
+  alone ("니트로 볼래요", "네이비 좋아요") is soft. polarity avoid for "~는 싫어요/빼 주세요". Price: axis "Price", values [], price
   {op, min_krw, max_krw}. A replacement ("후드티로 바꿀래") is a new update_pi; code replaces the old value.
 - add_impression: a feeling or need that is not one attribute ("단정한데 딱딱하지 않게", "편하게", "포근한").
   quote = the SHORTEST exact fragment that carries the feeling ("단정하면서", "깔끔한"), not the whole sentence; it is
@@ -90,7 +91,8 @@ tools (call only what this turn needs, in any order):
   If the thing is a dictionary value of an axis (단추 = Detail Buttons, 지퍼 = Detail Zip, 후드 = Detail Hood,
   로고 = Pattern Logo, 스트라이프 = Pattern Stripe ...), use update_pi on that axis instead: "단추 없었으면" ->
   update_pi Detail [Buttons] polarity avoid.
-  target = short Korean noun phrase (e.g. "큰 로고"), direction present|absent, strength must|want.
+  target = short Korean noun phrase (e.g. "큰 로고"), direction present|absent, strength must|want,
+  en = the same thing as a short English noun phrase for the image checker (e.g. "a large logo on the chest").
 - critique: "이것보다 ~" about a product in screen_products. base_product_id from screen_products, axis
   Fit (up = 더 여유) | Tone (up = 더 밝게) | Length (up = 더 길게) | Weight (up = 더 두껍게), step small ("조금")
   or large ("훨씬"). Do not also call update_pi for the same request.
@@ -255,8 +257,10 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
                 accepted.append("update_pi")
                 rejected.append({"tool": "add_visual_condition", "reason": f"named_value:{axis}={value}"})
                 continue
+            en = args.get("en")
             visual.append({"target_id": target_id, "target": label.strip(), "direction": args["direction"],
-                           "strength": args["strength"], "quote": args["quote"]})
+                           "strength": args["strength"], "quote": args["quote"],
+                           "en": en.strip() if isinstance(en, str) and en.strip() else None})
             accepted.append(name)
         elif name == "ask_question":
             if ask is not None:
