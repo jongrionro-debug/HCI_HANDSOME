@@ -80,9 +80,15 @@ REQUEST = {"mode": "request", "situation_ids": []}
 
 
 class AgentHarness(unittest.TestCase):
-    """Service over synthetic tops with an opted-in agent gateway; no test methods of its own."""
+    """Service over synthetic tops with an opted-in agent gateway; no test methods of its own.
+    The agent mechanics run on the v1 question pacing (grid); ChatViewTests switch to the chat pacing."""
+
+    ui = "grid"
 
     def setUp(self):
+        previous = os.environ.get("STYLEMATE_UI")
+        os.environ["STYLEMATE_UI"] = self.ui
+        self.addCleanup(lambda: os.environ.pop("STYLEMATE_UI", None) if previous is None else os.environ.__setitem__("STYLEMATE_UI", previous))
         from stylemate_memory.app import ConsumerService
         self.temp = tempfile.TemporaryDirectory(prefix="lumi-agent-")
         self.addCleanup(self.temp.cleanup)
@@ -394,11 +400,7 @@ class AgentEngineTests(AgentHarness):
 class ChatViewTests(AgentHarness):
     """Phase 3 (ADR 0023): the chat transcript, four published cards and the chip actions."""
 
-    def setUp(self):
-        super().setUp()
-        self._ui = os.environ.get("STYLEMATE_UI")
-        os.environ["STYLEMATE_UI"] = "chat"
-        self.addCleanup(lambda: os.environ.pop("STYLEMATE_UI", None) if self._ui is None else os.environ.__setitem__("STYLEMATE_UI", self._ui))
+    ui = "chat"
 
     def named(self):
         return {"situations": [], "tools": [tool("update_pi", target_id="top", axis="Type", values=["Sweater"], polarity="prefer",
@@ -421,10 +423,16 @@ class ChatViewTests(AgentHarness):
         self.assertEqual(self.intent()["hard"], [])
         self.assertEqual(self.svc.state()["graph"]["said"], [])
 
+    def impression(self):
+        return {"situations": [], "tools": [
+            tool("add_impression", target_id="top", quote="깔끔한", content="깔끔한 옷을 원한다.",
+                 fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
+                 hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft", applies=REQUEST)]}
+
     def test_answered_question_stays_in_the_thread(self):
-        self.service(AgentGateway([{"situations": [], "tools": []}]))
-        self.start("상의")
-        ask = self.svc.state()["graph"]["ask"]
+        self.service(AgentGateway([self.impression()]))
+        self.start("깔끔한 상의")
+        ask = self.svc.state()["graph"]["ask"]  # a question about the user's own word (reactive)
         self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [], "switch_to": None})
         chat = self.svc.state()["graph"]["chat"]
         entry = next(e for e in chat if e.get("question_id") == ask["question_id"])
@@ -444,6 +452,43 @@ class ChatViewTests(AgentHarness):
         self.send({"op": "adjust_intent", "action": "hyp_drop", "key": items[1]["key"], "feature": None})
         self.assertEqual(self.intent()["hypotheses"][0]["values"], ["Minimal"])
         self.assertNotIn(items[1]["key"], self.intent()["excluded"])  # dropped from the reading only (L0), not excluded
+
+
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class ChatPacingTests(AgentHarness):
+    """2026-11-30: questions only when needed, one at a time, never as a run of proactive questions."""
+
+    ui = "chat"
+
+    def test_first_screen_recommends_before_any_proactive_question(self):
+        self.service(AgentGateway([{"situations": [], "tools": []}]))
+        self.start("출근할 때 입을 옷이에요")
+        graph = self.svc.state()["graph"]
+        self.assertIsNone(graph["ask"])
+        self.assertEqual(len(self.svc.state()["cards"]), 4)
+
+    def test_reactive_question_from_the_users_words_still_comes_first(self):
+        self.service(AgentGateway([ChatViewTests.impression(self)]))
+        self.start("깔끔한 상의")
+        self.assertEqual(self.svc.state()["graph"]["ask"]["mode"], "explain_images")
+
+    def test_no_two_proactive_questions_in_a_row(self):
+        from stylemate_memory.graph import questions as q
+        intent = {"turn": 3, "asked": [{"target_id": "t", "axis": "Fit", "turn": 3, "kind": "gap"}]}
+        self.assertFalse(q.proactive_open(intent))   # the very next screen recommends
+        intent["turn"] = 4
+        self.assertFalse(q.proactive_open(intent))   # one recommendation screen in between
+        intent["turn"] = 5
+        self.assertTrue(q.proactive_open(intent))
+        self.assertFalse(q.proactive_open({"turn": 1, "asked": []}))  # first screen after the occasion
+
+    def test_low_scoring_axes_are_not_asked(self):
+        from stylemate_memory.graph import intent as it, questions as q
+        intent = it.new_intent("r", [{"target_id": "t", "garment_type": "Top"}])
+        intent["turn"] = 5
+        pool = [{"product_id": f"p{i}", "target_id": "t", "facts": {"Pattern": ["Solid" if i else "Stripe"]}} for i in range(20)]
+        listed = q.candidates(intent, {"t": pool}, {"t": []}, pool)
+        self.assertEqual([c for c in listed if c["kind"] == "gap"], [])  # an axis almost everyone shares does not split
 
 
 class ConvertTests(unittest.TestCase):

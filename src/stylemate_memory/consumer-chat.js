@@ -358,45 +358,53 @@ function composer(x, g) {
 function understood(x, g) {
   const { esc, button } = x;
   const off = !x.canFeedback();
-  const rows = [];
-  const chip = (cls, label, main, removeAttrs, source) => `<li><span class="c-u ${cls}">${main ?? `<span class="c-u-label">${label}</span>`}
-      ${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-u-x"`, off) : ""}</span><span class="c-u-src">${source}</span></li>`;
-  for (const s of g.situations ?? []) {  // the occasion the user described (parse / agent situations)
-    rows.push(`<li><span class="c-u confirmed"><span class="c-u-label">상황 · ${esc(s.raw || s.value)}</span></span><span class="c-u-src">말씀하신 것</span></li>`);
-  }
+  // Compact: small pills grouped by how sure we are; the source sits in the tooltip, not on its own line.
+  const pill = (cls, axis, value, main, removeAttrs, source) => {
+    const text = `${axis ? `<span class="c-p-axis">${axis}</span>` : ""}${value}`;
+    return `<li class="c-p ${cls}" title="${esc(source)}">${main ? main(text) : `<span class="c-p-text">${text}</span>`}${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-p-x"`, off) : ""}</li>`;
+  };
+  const must = [], liked = [], guess = [], memory = [];
   for (const s of g.said ?? []) {
-    const text = `${esc(s.label_ko)} · ${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`;
-    rows.push(chip("fixed", text, null, `data-adjust="said_remove" data-key="${esc(s.key)}" aria-label="${text} 풀기"`, `말씀하신 것${s.strength === "hard" ? " · 꼭" : ""}`));
+    const value = `${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`;
+    must.push(pill(s.polarity === "avoid" ? "fixed avoid" : "fixed", esc(s.label_ko), value, null,
+      `data-adjust="said_remove" data-key="${esc(s.key)}" aria-label="${esc(s.label_ko)} ${value} 풀기"`, `말씀하신 것${s.strength === "hard" ? " · 꼭" : ""}`));
+  }
+  for (const v of g.visual_conditions ?? []) {
+    must.push(pill("fixed", "", `${esc(v.target)} ${v.direction === "absent" ? "없음" : "있음"}`, null,
+      `data-adjust="visual_remove" data-key="${esc(v.id)}" aria-label="${esc(v.target)} 조건 풀기"`, "말씀하신 것 · 사진 확인 전"));
   }
   const named = new Set((g.said ?? []).filter(s => s.polarity === "prefer").flatMap(s => s.values_ko.map(v => `${s.label_ko}|${v}`)));
+  const rising = [];
   for (const c of g.chips ?? []) {
-    if (named.has(`${c.label_ko}|${c.value_label_ko ?? c.value}`)) continue;  // the value the user named is already shown
-    const label = `${esc(c.label_ko)} · ${esc(c.value_label_ko ?? c.value)}`;
-    const cls = c.pinned ? "fixed" : c.confirmed ? "confirmed" : "rising";
-    const main = button("adjust", `<span class="c-u-label">${label}</span>`, `data-adjust="${c.pinned ? "unpin" : "pin"}" data-key="${esc(c.key)}" aria-pressed="${c.pinned}" class="c-u-main" title="${c.pinned ? "고정 풀기" : "누르면 꼭 지킬게요"}"`, off);
-    const src = c.pinned ? "꼭" : c.confirmed ? "확인함" : c.evidence ? `고른 ${c.evidence.of}벌 중 ${c.evidence.with}벌` : "고른 사진";
-    rows.push(chip(cls, label, main, `data-adjust="remove" data-key="${esc(c.key)}" aria-label="${label} 빼기"`, src));
+    if (named.has(`${c.label_ko}|${c.value_label_ko ?? c.value}`)) continue;
+    const value = esc(c.value_label_ko ?? c.value);
+    const main = text => button("adjust", text, `data-adjust="${c.pinned ? "unpin" : "pin"}" data-key="${esc(c.key)}" aria-pressed="${c.pinned}" class="c-p-text" title="${c.pinned ? "고정 풀기" : "누르면 꼭 지킬게요"}"`, off);
+    const item = pill(c.pinned ? "fixed" : c.confirmed ? "confirmed" : "rising", esc(c.label_ko), value, main,
+      `data-adjust="remove" data-key="${esc(c.key)}" aria-label="${esc(c.label_ko)} ${value} 빼기"`,
+      c.pinned ? "꼭" : c.confirmed ? "확인함" : c.evidence ? `고른 ${c.evidence.of}벌 중 ${c.evidence.with}벌` : "고른 사진");
+    (c.pinned ? must : c.confirmed ? liked : rising).push(item);
   }
+  liked.push(...rising.slice(-4));  // only the latest values that rose from picks
   const chipKeys = new Set((g.chips ?? []).map(c => c.key));
   for (const h of g.hypotheses ?? []) {
     for (const item of h.items ?? []) {
       if (chipKeys.has(item.key)) continue;
-      const label = `${esc(h.label_ko)} · ${esc(item.value_label_ko)}`;
-      const main = button("adjust", `<span class="c-u-label">${label}</span><span class="c-q" aria-hidden="true">?</span>`, `data-adjust="confirm" data-key="${esc(item.key)}" class="c-u-main" title="맞으면 눌러 주세요"`, off);
-      rows.push(chip("hyp", label, main, `data-adjust="hyp_drop" data-key="${esc(item.key)}" aria-label="${label} 추정 빼기"`, esc(h.reason)));
+      const main = text => button("adjust", `${text}<span class="c-q" aria-hidden="true">?</span>`, `data-adjust="confirm" data-key="${esc(item.key)}" class="c-p-text" title="맞으면 눌러 주세요"`, off);
+      guess.push(pill("hyp", esc(h.label_ko), esc(item.value_label_ko), main,
+        `data-adjust="hyp_drop" data-key="${esc(item.key)}" aria-label="${esc(item.value_label_ko)} 추정 빼기"`, h.reason));
     }
   }
-  for (const v of g.visual_conditions ?? []) {
-    const label = `${esc(v.target)} ${v.direction === "absent" ? "없음" : "있음"}`;
-    rows.push(chip("fixed", label, null, `data-adjust="visual_remove" data-key="${esc(v.id)}" aria-label="${label} 풀기"`, `말씀하신 것 · ${v.strength === "must" ? "꼭" : "원함"} · 사진 확인 전`));
-  }
   for (const m of g.memory?.chips ?? []) {
-    const main = button("adjust", `<span class="c-u-label">${esc(m.text)}</span>`, `data-adjust="${m.enabled ? "memory_off" : "memory_on"}" data-key="${esc(m.memory_id)}" aria-pressed="${m.enabled}" class="c-u-main" title="${m.enabled ? "이번엔 끄기" : "다시 켜기"}"`, off);
-    rows.push(chip(`memory ${m.enabled ? "" : "off"}`, "", main, null, m.enabled ? "기억 · 누르면 이번엔 꺼요" : "기억 · 꺼짐"));
+    const main = text => button("adjust", text, `data-adjust="${m.enabled ? "memory_off" : "memory_on"}" data-key="${esc(m.memory_id)}" aria-pressed="${m.enabled}" class="c-p-text" title="${m.enabled ? "이번엔 끄기" : "다시 켜기"}"`, off);
+    memory.push(pill(`memory ${m.enabled ? "" : "off"}`, "", esc(m.text), main, null, m.enabled ? "기억 · 누르면 이번엔 꺼요" : "기억 · 꺼짐"));
   }
-  return `<section class="c-panel" aria-labelledby="c-understood"><h2 id="c-understood">지금까지 이해한 것</h2>
-    ${rows.length ? `<ul class="c-us">${rows.join("")}</ul>` : '<p class="c-hint">대화하면서 알게 된 취향이 여기에 쌓여요.</p>'}
-    <div class="c-legend" aria-hidden="true"><span><i class="fixed"></i>꼭</span><span><i class="confirmed"></i>확인함</span><span><i class="hyp"></i>추정 · 눌러서 확인</span><span><i class="memory"></i>기억</span></div></section>`;
+  const group = (title, items) => items.length ? `<div class="c-pg"><h3>${title}</h3><ul class="c-ps">${items.join("")}</ul></div>` : "";
+  const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
+  const any = must.length + liked.length + guess.length + memory.length;
+  return `<section class="c-panel c-panel-u" aria-labelledby="c-understood"><h2 id="c-understood">지금까지 이해한 것</h2>
+    ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}
+    ${any ? `${group("꼭", must)}${group("좋아하는 것", liked)}${group("맞는지 눌러 확인", guess)}${group("기억", memory)}`
+      : '<p class="c-hint">대화하면서 알게 된 취향이 여기에 쌓여요.</p>'}</section>`;
 }
 
 function tray(x, g) {

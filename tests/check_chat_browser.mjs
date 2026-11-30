@@ -94,7 +94,7 @@ try {
       break;
     }
     if (await propose.count()) {
-      const want = ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust"];
+      const want = ["explain_images", "relative_adjust"];  // proactive modes are checked in the second request
       const accept = want.every(m => modes.has(m)) || step > 30;
       if (!modes.has("propose_compare")) await snap(page, "propose");
       modes.add("propose_compare");
@@ -102,7 +102,7 @@ try {
       await settle(page);
       continue;
     }
-    const all = ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust", "propose_compare"];
+    const all = ["explain_images", "relative_adjust", "propose_compare"];
     if (all.every(m => modes.has(m)) && await page.locator('.c-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
       await page.click('.c-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
       await settle(page);
@@ -164,12 +164,12 @@ try {
     await snap(page, "stuck");
     break;
   }
-  for (const mode of ["photo_chips", "text_options", "select_images", "explain_images", "relative_adjust", "propose_compare"]) {
+  for (const mode of ["explain_images", "relative_adjust", "propose_compare"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }
   assert.ok(compared && decided, "compare and decision");
   // answered questions stay in the thread, locked
-  assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 3);
+  assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 1);  // fewer questions by design (chat pacing)
   assert.ok(await page.locator(".c-tray li").count() >= 2);
   await snap(page, "decided");
   // a shortlist item opens large (photo, title, link, decide) and closes again
@@ -197,7 +197,8 @@ try {
   await page.waitForSelector(".c-done, .done");
   await settle(page);
   await snap(page, "done");
-  // second request: few pinned axes yet, so two cards with the same facts share values -> shared-value chips
+  // second request: only "다른 옷 보기" (no picks, so no reactive questions). Proactive questions then come one at a time,
+  // never on the first screen and never two in a row; "니트로 볼래요" fixes the Type so the image comparison can come.
   await page.click('[data-action="new"]');
   await page.waitForSelector(".c-start-card");
   await page.click('[data-action="garment"][data-garment="Top"]');
@@ -206,28 +207,38 @@ try {
   await page.press("#start-text", "Enter");
   await page.waitForSelector(".c-thread .c-row.user");
   await settle(page);
-  for (let step = 0; step < 25 && !modes.has("reason_chips"); step++) {
+  assert.equal(await page.locator(".c-ask.is-live").count(), 0, "the first screen after the occasion recommends");
+  let lastWasQuestion = false, knit = false;
+  const proactive = ["photo_chips", "text_options", "select_images"];
+  for (let step = 0; step < 45 && !proactive.every(m => modes.has(m)); step++) {
     const ask = page.locator(".c-ask.is-live");
     if (await ask.count()) {
       const mode = await ask.getAttribute("data-mode");
-      if (mode === "reason_chips") { modes.add(mode); await snap(page, "ask-reason_chips"); break; }
-      await ask.locator('[data-action="answer-q"][data-choice="skip"], [data-adjust="reason_skip"]').first().click();  // no pin
+      if (["photo_chips", "text_options"].includes(mode)) {  // proactive-only modes (select_images may be a reactive re-ask)
+        assert.equal(lastWasQuestion, false, `two proactive questions in a row (${mode})`);
+        lastWasQuestion = true;
+      }
+      if (!modes.has(mode)) { modes.add(mode); await snap(page, `ask-${mode}`); }
+      if (await ask.locator('[data-action="ask-pick"]').count()) {
+        await ask.locator('[data-action="ask-pick"]').first().click();
+        await ask.locator('[data-action="ask-submit"]').click();
+      } else {
+        await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
+      }
       await settle(page);
       continue;
     }
-    const facts = await page.locator(".c-cards:not(.past) .c-card-why").allInnerTexts();
-    const twin = facts.flatMap((f, i) => facts.map((g, j) => (i < j && f === g ? [i, j] : null))).find(Boolean);
-    const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
-    if (twin && await live.count() > 2) {
-      await live.nth(twin[0]).click();
-      await live.nth(twin[1]).click();
-      await page.click('.c-card-actions [data-submit="grid"]');
-    } else {
-      await page.click('.c-card-actions [data-action="explore"]');
-    }
+    const offer = page.locator(".c-propose:not(.is-done) [data-action='answer-q']");
+    if (await offer.count()) { await offer.nth(1).click(); await settle(page); continue; }  // 더 둘러볼게요
+    if (await page.locator(".c-cards:not(.past) button.c-card-img").count()) lastWasQuestion = false;  // a recommendation screen
+    // synthetic knits are all navy: fix the Type only after the colour question, or no colour choice is left to ask
+    if (modes.has("photo_chips") && modes.has("text_options") && !knit) { knit = true; await say(page, "니트로 볼래요"); continue; }
+    await page.click('.c-card-actions [data-action="explore"]');
     await settle(page);
   }
-  assert.ok(modes.has("reason_chips"), "mode not seen: reason_chips (second request)");
+  for (const mode of [...proactive, "reason_chips"]) {
+    assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
+  }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, captures, modes: [...modes] }));
 } finally {

@@ -94,7 +94,9 @@ tools (call only what this turn needs, in any order):
 - critique: "이것보다 ~" about a product in screen_products. base_product_id from screen_products, axis
   Fit (up = 더 여유) | Tone (up = 더 밝게) | Length (up = 더 길게) | Weight (up = 더 두껍게), step small ("조금")
   or large ("훨씬"). Do not also call update_pi for the same request.
-- ask_question: at most one. Choose from question_candidates (computed by code before this text was
+- ask_question: at most one, and only when it clearly helps. If the user just described what they want, or the
+  candidates are generic (kind "gap") and the screen would be more useful, use candidate_id null and let them react to
+  products first. Questions about the user's own words (kind "reactive") are usually worth asking. Choose from question_candidates (computed by code before this text was
   applied) one candidate id and one of its allowed modes, or candidate_id null to ask nothing this turn
   (only for kind "gap"). If you choose anything but the first candidate, cite at least one true signal from
   facts in signals. prompt = the short Korean question wording (no answer options), or "" to keep the default.
