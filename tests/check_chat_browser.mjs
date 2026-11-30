@@ -172,6 +172,12 @@ try {
   assert.ok(await page.locator(".c-ask.is-done .c-done-tag").count() >= 3);
   assert.ok(await page.locator(".c-tray li").count() >= 2);
   await snap(page, "decided");
+  // a shortlist item opens large (photo, title, link, decide) and closes again
+  await page.click(".c-tray-open");
+  await page.waitForSelector(".sheet.c-detail");
+  await snap(page, "tray-detail", false);
+  await page.click('.c-detail .c-btn[data-action="tray-close"]');
+  assert.equal(await page.locator(".sheet.c-detail").count(), 0);
   // mobile: one column, the panel opens as a drawer
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow(page);

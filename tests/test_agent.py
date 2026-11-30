@@ -219,6 +219,17 @@ class AgentEngineTests(AgentHarness):
         self.assertEqual([n["target_id"] for n in self.intent()["fea_needs"]], ["top"])
         self.assertEqual(self.svc.state()["graph"]["ask"]["mode"], "explain_images")
 
+    def test_visual_condition_on_a_dictionary_value_becomes_an_exclusion(self):
+        gateway = AgentGateway([{"situations": [], "tools": [
+            tool("add_visual_condition", target_id="top", target="단추", direction="absent", strength="want",
+                 quote="단추 없었으면 좋겠어")]}])
+        self.service(gateway)
+        self.start("상의요. 단추 없었으면 좋겠어")
+        hard = [(h["feature"], h["values"], h["polarity"]) for h in self.intent()["hard"]]
+        self.assertIn(("Detail", ["Buttons"], "avoid"), hard)  # explicit avoid of a named value: excluded this request
+        self.assertEqual(self.svc.state()["graph"]["visual_conditions"], [])
+        self.assertIn({"tool": "add_visual_condition", "reason": "named_value:Detail=Buttons"}, self.log("agent")[-1]["rejected"])
+
     def test_visual_condition_is_a_chip_not_a_filter(self):
         gateway = AgentGateway([{"situations": [], "tools": [
             tool("add_visual_condition", target_id="top", target="큰 로고", direction="absent", strength="must",

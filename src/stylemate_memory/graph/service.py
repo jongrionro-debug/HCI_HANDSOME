@@ -414,9 +414,14 @@ def _shortlist_view(service: Any, intent: dict[str, Any], last: dict[str, Any]) 
         image_url = None
         if item["image_id"] and any(i["image_id"] == item["image_id"] and i["kind"] == "local" for i in record["images"]):
             image_url = f"/api/images/{quote(item['image_id'], safe='')}?version={item['image_version']}"
+        meta = record["raw_metadata"]
         result.append({"product_id": item["product_id"], "target_id": item["target_id"], "title": record["title"],
                        "turn": item["turn"], "image_url": image_url,
-                       "candidate_id": on_screen.get((item["product_id"], item["target_id"]))})
+                       "candidate_id": on_screen.get((item["product_id"], item["target_id"])),
+                       # Phase 3 detail sheet: brand, price, link
+                       "brand": meta.get("brand") or meta.get("brand_text"),
+                       "price_krw": (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
+                       "url": record["source"].get("url")})
     return result
 
 

@@ -70,8 +70,11 @@ def derive(intent: dict[str, Any]) -> None:
                      "match": binding["match"], "polarity": wish["polarity"], "source": wish["key"]}
             if wish["polarity"] == "indifferent":
                 continue
-            # Explicit hard wording, and an explicitly named Type, are hard (decision 5).
-            if wish["origin"] == "explicit" and (wish["strength"] == "hard" or (binding["feature"] == "Type" and wish["polarity"] == "prefer")):
+            # Explicit hard wording, an explicitly named Type, and a value the user explicitly asked to avoid
+            # ("단추 없었으면") are hard for this request (decision 5; 2-feedback P3: exclusion only from explicit words).
+            # The said-value chip x releases it.
+            if wish["origin"] == "explicit" and (wish["strength"] == "hard" or wish["polarity"] == "avoid"
+                                                 or (binding["feature"] == "Type" and wish["polarity"] == "prefer")):
                 hard.append(entry)
             else:
                 soft.append(entry)

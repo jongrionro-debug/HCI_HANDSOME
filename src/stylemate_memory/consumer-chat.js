@@ -99,6 +99,23 @@ export function chatPending(x) {
     </main></div></div>`;
 }
 
+/** A shortlist item, large: photo, brand, title, price, link, decide. */
+export function trayDetail(x) {
+  const { esc, button } = x;
+  const item = (x.state.graph?.shortlist ?? []).find(s => s.product_id === x.trayOpen);
+  if (!item) return "";
+  const price = item.price_krw ? `${Number(item.price_krw).toLocaleString("ko-KR")}원` : "";
+  return `<div class="sheet-backdrop">${button("tray-close", "", 'class="c-sheet-scrim" aria-label="닫기"', false)}
+    <section class="sheet c-detail" role="dialog" aria-modal="true" aria-labelledby="c-detail-title">
+      <div class="c-detail-img">${item.image_url ? `<img src="${esc(item.image_url)}" alt="${esc(item.title)}">` : ""}</div>
+      <div class="c-detail-body">${item.brand ? `<span class="c-final-brand">${esc(item.brand)}</span>` : ""}
+        <h2 id="c-detail-title">${esc(item.title)}</h2>${price ? `<span class="c-final-price">${price}</span>` : ""}
+        ${item.url ? `<a class="c-btn ghost" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}
+        <div class="c-detail-actions">${button("tray-decide", "이걸로 결정할게요", `data-product="${esc(item.product_id)}" class="c-btn primary"`, !x.canFeedback())}
+          ${button("tray-close", "닫기", 'class="c-btn quiet"', false)}</div></div>
+    </section></div>`;
+}
+
 export function chatScreen(x) {
   const { state, button } = x;
   // Before the first turn finishes there is no graph view yet: draw the empty conversation with "고르고 있어요".
@@ -386,8 +403,8 @@ function tray(x, g) {
   const { esc, button } = x;
   const items = g.shortlist ?? [];
   return `<section class="c-panel" aria-labelledby="c-tray"><div class="c-panel-head"><h2 id="c-tray">후보함</h2><span>${items.length}벌</span></div>
-    ${items.length ? `<ul class="c-tray">${items.slice().reverse().map(item => `<li><span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
-      <span class="c-tray-title">${esc(item.title)}</span>${button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback())}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
+    ${items.length ? `<ul class="c-tray">${items.slice().reverse().map(item => `<li>${button("tray-open", `<span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
+      <span class="c-tray-title">${esc(item.title)}</span>`, `data-product="${esc(item.product_id)}" class="c-tray-open" aria-label="${esc(item.title)} 자세히 보기"`, false)}${button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback())}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
       : '<p class="c-hint">대화 속 옷을 눌러 담으면 여기에 모여요.</p>'}
     ${button("adjust", "후보 비교하기", 'data-adjust="shortlist_compare" class="c-btn primary c-wide"', !x.canFeedback() || items.length < 2)}</section>`;
 }

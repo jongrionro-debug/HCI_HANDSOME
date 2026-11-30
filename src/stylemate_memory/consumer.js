@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatScreen, chatStart } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart, trayDetail } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -67,6 +67,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let drawerOpen = false;
   let chatLength = 0;
   let chatThinking = false;
+  let trayOpen = null;  // shortlist item shown large
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
@@ -565,8 +566,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart,
-      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}` };
+      pending: chatPendingStart, trayOpen,
+      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
     if (disposed) return;
@@ -940,7 +941,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         if (!same) { askPick.picks.push(id); askPick.strengths[id] = b.dataset.strength; }
         render(); break;
       }
+      case "tray-open": trayOpen = b.dataset.product; render(); root.querySelector('.c-detail [data-action="tray-close"].c-btn')?.focus(); break;
+      case "tray-close": trayOpen = null; render(); break;
       case "tray-decide": {
+        trayOpen = null;
         const product = b.dataset.product;
         let card = state.cards.find(c => c.product_id === product);
         if (!card) {
@@ -1115,6 +1119,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
+    if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
