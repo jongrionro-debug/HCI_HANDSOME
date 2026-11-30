@@ -30,7 +30,6 @@ export function chatStart(x) {
   const options = (state.garment_types ?? []).filter(g => !(x.startGender === "men" && g.value === "Skirt"));
   const garment = options.some(g => g.value === x.startGarment) ? x.startGarment : options[0]?.value;
   const label = options.find(g => g.value === garment)?.label_ko ?? "옷";
-  const remembered = x.longTermMemories().slice(0, 4);
   const open = state.requests.filter(r => r.mode === "shopping" && r.status === "open");
   return `<div class="chat-ui c-start">
     ${topBar(x, null)}
@@ -40,9 +39,6 @@ export function chatStart(x) {
         <span class="c-eyebrow">새 요청</span>
         <h1>오늘은 어떤 옷을<br>찾아볼까요?</h1>
         <p>누구 옷인지와 품목만 골라 주세요. 나머지는 대화하면서 사진을 보고 함께 좁혀 갈게요.</p>
-        ${remembered.length ? `<section class="c-remember" aria-label="기억하고 있는 취향"><h2>기억하고 있는 취향</h2>
-          <ul>${remembered.map(m => `<li>${esc(m.content)}</li>`).join("")}</ul>
-          <p class="c-hint">시작한 뒤 오른쪽 패널에서 하나씩 끌 수 있어요.</p></section>` : ""}
         ${open.length ? `<section class="c-resume" aria-label="이어서 보기"><h2>이어서 보기</h2>${open.map((r, i) =>
           button("resume", `${esc(x.garmentLabel(r.targets?.[0]?.garment_type ?? ""))} 요청 ${i + 1} 이어서 보기`, `data-request="${esc(r.id)}" class="c-btn ghost"`)).join("")}</section>` : ""}
       </section>
@@ -73,7 +69,6 @@ function topBar(x, g) {
       ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span>${g.turn ? `<span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}` : ""}</div>
     <nav class="c-top-right" aria-label="주요 메뉴">
       ${g && !g.pending && x.isOpen() ? button("drawer", `<span class="c-long">이해한 것 · </span>후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
-      ${button("preferences", "평소 취향", 'class="c-btn quiet"', false)}
       ${g?.pending ? button("cancel-pending", "품목 다시 고르기", 'class="c-btn ghost"', false)
         : g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
     </nav></header>`;
@@ -86,12 +81,10 @@ export function chatPending(x) {
   const { esc, button } = x;
   const garment = x.garmentLabel(x.pending.garment);
   const g = { pending: true, gender: x.pending.gender || null, garment: x.pending.garment, turn: 0, shortlist: [] };
-  const remembered = x.longTermMemories().slice(0, 3);
   return `<div class="chat-ui">${topBar(x, g)}
     <div class="c-body"><main class="c-thread c-solo" id="workspace" tabindex="-1" aria-label="대화">
       ${lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. <strong>어떤 자리에서 입으실 건가요?</strong> 상황과 원하는 느낌을 편하게 말씀해 주세요.</p>
         <p class="c-hint">예: 다음 주 발표가 있어서 단정한데 너무 딱딱하지 않은 옷이요</p>
-        ${remembered.length ? `<p class="c-hint">기억하고 있는 취향 ${remembered.length}개도 함께 참고할게요.</p>` : ""}
         <div class="c-quick" role="group" aria-label="상황 예시">${SITUATIONS.map(s => button("start-quick", esc(s), `data-text="${esc(s)}" class="c-chip"`, x.busy)).join("")}</div>`).replace('class="c-row ', 'class="c-row c-enter ')}
       ${x.busy ? thinking(x) : ""}
       <div class="c-status-slot">${x.statusMarkup()}</div>
@@ -102,29 +95,36 @@ export function chatPending(x) {
     </main></div></div>`;
 }
 
-/** 평소 취향: the consented long-term sentences, grouped by situation, in the chat screen's style. */
-export function chatPrefs(x) {
-  const { state, esc, button } = x;
-  const taste = state.graph?.taste;
-  const items = taste ?? x.longTermMemories().map(m => ({ text: m.content, situation: Object.values(m.conditions ?? {}).join(" · ") || null,
-    garment: m.selector?.garment_type ?? null }));
-  const groups = new Map();
-  for (const item of items) {
-    const label = item.situation ? `${item.situation}할 때` : "평소에";
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(item);
-  }
-  const ordered = [...groups.entries()].sort(([a], [b]) => (a === "평소에" ? -1 : b === "평소에" ? 1 : 0));
-  const back = state.request && state.request.status === "open" ? "보던 대화로" : "새 요청";
-  return `<div class="chat-ui c-start">${topBar(x, null)}
-    <main class="c-prefs" id="workspace" tabindex="-1">${x.statusMarkup()}
-      <section class="c-prefs-head"><span class="c-eyebrow">기억</span><h1>평소 취향</h1>
-        <p>요청을 마칠 때 저장하겠다고 고른 문장만 여기에 있어요. 새 대화를 시작하면 품목과 상황이 맞는 문장을 참고하고, 대화 중 오른쪽 패널의 <strong>기억</strong>에서 이번만 끌 수 있어요.</p></section>
-      ${ordered.length ? `<div class="c-prefs-groups">${ordered.map(([label, list]) => `<section class="c-prefs-card"><h2>${esc(label)}</h2>
-        <ul>${list.map(item => `<li><span class="c-prefs-dot" aria-hidden="true">${STAR}</span><span>${esc(item.text)}</span>${item.garment ? `<span class="c-prefs-tag">${esc(x.garmentLabel(item.garment))}</span>` : ""}</li>`).join("")}</ul></section>`).join("")}</div>`
-        : `<section class="c-prefs-card c-prefs-empty"><span class="c-prefs-dot" aria-hidden="true">${STAR}</span><h2>아직 기억하는 취향이 없어요</h2><p>대화를 마칠 때 고른 문장이 여기에 쌓여요.</p></section>`}
-      <div class="c-prefs-actions">${button("close-preferences", `${back} ${ARROW}`, 'class="c-btn primary"')}</div>
-    </main></div>`;
+/** [마치기]: one sheet with what this conversation came to. Nothing is saved; the next conversation starts fresh. */
+export function chatWrap(x) {
+  const { button } = x;
+  const g = x.state.graph;
+  if (!g) return "";
+  return `<div class="sheet-backdrop"><section class="sheet c-wrap" role="dialog" aria-modal="true" aria-labelledby="c-wrap-title">
+    <h2 id="c-wrap-title">이번 대화 정리</h2>${recap(x, g)}
+    <p class="c-hint">마치면 이 대화는 닫혀요. 내용은 저장하지 않고, 다음 대화는 처음부터 시작해요.</p>
+    <div class="c-wrap-actions">${button("wrap-cancel", "계속 보기", 'class="c-btn ghost"', false)}${button("wrap-end", "마치기", 'class="c-btn primary"', x.busy)}</div></section></div>`;
+}
+
+function recap(x, g) {
+  const { esc } = x;
+  const f = g.final;
+  const price = f?.price_krw ? `${Number(f.price_krw).toLocaleString("ko-KR")}원` : "";
+  const decided = f ? `<article class="c-wrap-final">${f.image_url ? `<img src="${esc(f.image_url)}" alt="">` : ""}<div>
+      <span class="c-wrap-label">결정한 옷</span>${f.brand ? `<span class="c-final-brand">${esc(f.brand)}</span>` : ""}<strong>${esc(f.title)}</strong>
+      ${price ? `<span class="c-final-price">${price}</span>` : ""}
+      ${f.url ? `<a class="c-btn ghost" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}</div></article>`
+    : '<p class="c-wrap-none">아직 결정한 옷은 없어요.</p>';
+  const tray = (g.shortlist ?? []).filter(s => s.product_id !== f?.product_id);
+  const trayHtml = tray.length ? `<div class="c-wrap-sec"><span class="c-wrap-label">후보함 ${tray.length}벌</span><ul class="c-wrap-tray">${tray.slice(-6).map(item =>
+    `<li>${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" title="${esc(item.title)}">` : `<span title="${esc(item.title)}">`}${item.image_url ? `<img src="${esc(item.image_url)}" alt="${esc(item.title)}">` : ""}${item.url ? "</a>" : "</span>"}</li>`).join("")}</ul></div>` : "";
+  const named = (g.said ?? []).map(s => `${esc(s.label_ko)} ${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`);
+  const picked = (g.chips ?? []).filter(c => c.pinned || c.confirmed).map(c => `${esc(c.label_ko)} ${esc(c.value_label_ko ?? c.value)}`);
+  const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
+  const pills = [...named, ...picked].map(t => `<li class="c-p confirmed"><span class="c-p-text">${t}</span></li>`).join("");
+  const understood = situation || pills ? `<div class="c-wrap-sec"><span class="c-wrap-label">이해한 것</span>
+    ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}${pills ? `<ul class="c-ps">${pills}</ul>` : ""}</div>` : "";
+  return `${decided}${trayHtml}${understood}`;
 }
 
 /** A shortlist item, large: photo, brand, title, price, link, decide. */
@@ -147,9 +147,12 @@ export function trayDetail(x) {
 export function chatScreen(x) {
   const { state, button } = x;
   // Before the first turn finishes there is no graph view yet: draw the empty conversation with "고르고 있어요".
-  const g = state.graph ?? { chat: [], turn: 0, shortlist: [], chips: [], hypotheses: [], said: [], visual_conditions: [], memory: {} };
+  const g = state.graph ?? { chat: [], turn: 0, shortlist: [], chips: [], hypotheses: [], said: [], visual_conditions: [] };
   if (!x.isOpen()) {
-    return `<div class="chat-ui">${topBar(x, g)}<main class="c-done" id="workspace" tabindex="-1">${x.statusMarkup()}${x.doneMarkup()}</main></div>`;
+    return `<div class="chat-ui">${topBar(x, g)}<main class="c-done" id="workspace" tabindex="-1">${x.statusMarkup()}
+      <section class="c-wrap c-wrap-page" aria-labelledby="c-wrap-title"><span class="c-eyebrow">대화를 마쳤어요</span><h1 id="c-wrap-title">이번 대화 정리</h1>
+        ${recap(x, g)}<p class="c-hint">이 대화의 내용은 다음 대화로 이어지지 않아요.</p>
+        <div class="c-wrap-actions">${button("new", `새 대화 시작 ${ARROW}`, 'class="c-btn primary"', false)}</div></section></main></div>`;
   }
   return `<div class="chat-ui">${topBar(x, g)}
     <div class="c-body">
@@ -169,14 +172,8 @@ const enter = (html, fresh) => fresh ? html.replace('class="c-row ', 'class="c-r
 const lumi = (body, label = "LUMI") => `<section class="c-row lumi" aria-label="${label}"><span class="c-avatar" aria-hidden="true">${STAR}</span><div class="c-col">${body}</div></section>`;
 
 function greeting(x, g) {
-  const { esc, button } = x;
   const garment = x.garmentLabel(x.state.request?.targets?.[0]?.garment_type ?? "");
-  const n = g.memory_notice;
-  const chips = (g.memory?.chips ?? []).map(chip => button("adjust", `${esc(chip.text)}<span class="c-x" aria-hidden="true">${chip.enabled ? "끄기" : "켜기"}</span>`,
-    `data-adjust="${chip.enabled ? "memory_off" : "memory_on"}" data-key="${esc(chip.memory_id)}" aria-pressed="${chip.enabled}" class="c-mem"`, !x.canFeedback())).join("");
-  const line = n ? `${n.situations.length ? `지난번 ${n.situations.map(esc).join(" · ")} 때 고르신 취향` : "평소 취향"}을 참고할게요.` : "";
-  return lumi(`<p class="c-say">${esc(garment)}${josa(garment)} 찾아볼게요. <strong>어떤 자리에서 입으실 건가요?</strong> ${line}</p>
-    ${chips ? `<div class="c-mems">${chips}</div>` : ""}`);
+  return lumi(`<p class="c-say">${x.esc(garment)}${josa(garment)} 찾아볼게요. <strong>어떤 자리에서 입으실 건가요?</strong></p>`);
 }
 
 function josa(word) {
@@ -375,10 +372,6 @@ function liveBanners(x, g) {
       ${typeChip(x, "reason_prompt", off)}
       ${button("adjust", "건너뛰기", 'data-adjust="reason_skip" class="c-btn quiet"', off)}</div>${typeForm(x, "reason_prompt", off)}</div>`));
   }
-  if (g.memory?.novelty_prompt) out.push(lumi(`<div class="c-ask is-live"><p class="c-ask-q">이번엔 새로운 스타일로 볼까요?</p><div class="c-options">
-    ${button("adjust", "네, 새롭게 볼래요", 'data-adjust="novelty_yes" class="c-chip"', off)}${button("adjust", "아니요", 'data-adjust="novelty_no" class="c-btn quiet"', off)}</div></div>`));
-  if (g.memory?.taste_prompt) out.push(lumi(`<div class="c-ask is-live"><p class="c-ask-q">“${esc(g.memory.taste_prompt.text)}”와 다르게 고르고 계세요. 취향이 바뀌었나요?</p><div class="c-options">
-    ${button("adjust", "네, 이번엔 빼 주세요", 'data-adjust="taste_yes" class="c-chip"', off)}${button("adjust", "아니요", 'data-adjust="taste_no" class="c-btn quiet"', off)}</div></div>`));
   if (g.question && !g.ask) out.push(lumi(`<p class="c-say">${esc(g.question)}</p>`));
   return out.join("");
 }
@@ -397,7 +390,6 @@ function finalBubble(x, g) {
       <div class="c-final-body">${f.brand ? `<span class="c-final-brand">${esc(f.brand)}</span>` : ""}<strong>${esc(f.title)}</strong>
         ${price ? `<span class="c-final-price">${price}</span>` : ""}<div class="c-final-facts">${facts}</div>
         ${f.url ? `<a class="c-btn primary" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}
-        <p class="c-hint">결정해도 취향은 저장되지 않아요. 기억할지는 마칠 때 고를 수 있어요.</p>
         <div class="c-card-actions">${button("explore", "계속 둘러보기", 'class="c-btn ghost"', !x.canFeedback())}${button("end", "마치기", 'class="c-btn ghost"')}</div></div>
     </article>`, "결정한 옷");
 }
@@ -434,7 +426,7 @@ function understood(x, g) {
     const dragAttrs = drag && !off ? ` draggable="true" data-drag="${drag.kind}" data-key="${esc(drag.key)}" data-from="${drag.from}"` : "";
     return `<li class="c-p ${cls}" title="${esc(source)}"${dragAttrs}>${main ? main(text) : `<span class="c-p-text">${text}</span>`}${removeAttrs ? button("adjust", "×", `${removeAttrs} class="c-p-x"`, off) : ""}</li>`;
   };
-  const must = [], liked = [], memory = [];
+  const must = [], liked = [];
   for (const s of g.said ?? []) {
     const value = `${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`;
     const from = s.hard ? "must" : "liked";
@@ -480,10 +472,6 @@ function understood(x, g) {
         main: text => button("adjust", `${text}<span class="c-q" aria-hidden="true">맞아요</span>`, `data-adjust="confirm" data-key="${esc(item.key)}" class="c-p-text" title="맞으면 눌러 주세요"`, off),
         drag: { kind: "hyp", key: item.key, from: "guess" },
         removeAttrs: `data-adjust="hyp_drop" data-key="${esc(item.key)}" aria-label="${esc(item.value_label_ko)} 아니에요"`, source: "눌러서 확인하거나 위로 끌어 옮기세요" })).join("")}</ul></div>` : ""}</div>` : "";
-  for (const m of g.memory?.chips ?? []) {
-    const main = text => button("adjust", text, `data-adjust="${m.enabled ? "memory_off" : "memory_on"}" data-key="${esc(m.memory_id)}" aria-pressed="${m.enabled}" class="c-p-text" title="${m.enabled ? "이번엔 끄기" : "다시 켜기"}"`, off);
-    memory.push(pill({ cls: `memory ${m.enabled ? "" : "off"}`, axis: "", value: esc(m.text), main, source: m.enabled ? "기억 · 누르면 이번엔 꺼요" : "기억 · 꺼짐" }));
-  }
   const zone = (id, title, items, empty) => `<div class="c-pg c-zone" data-drop="${id}"><h3>${title}</h3>
     ${items.length ? `<ul class="c-ps">${items.join("")}</ul>` : `<p class="c-zone-empty">${empty}</p>`}</div>`;
   const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
@@ -493,7 +481,6 @@ function understood(x, g) {
     ${zone("must", "꼭", must, "여기로 끌어 오면 꼭 지킬게요")}
     ${zone("liked", "좋아하는 것", liked, "고른 옷에서 알게 된 취향이 쌓여요")}
     ${guess}
-    ${memory.length ? `<div class="c-pg"><h3>기억</h3><ul class="c-ps">${memory.join("")}</ul></div>` : ""}
     <div class="c-research">${dirty ? '<p class="c-dirty" role="status">조건이 바뀌었어요</p>' : ""}
       ${button("explore", "이 조건으로 다시 찾기", `class="c-btn ${dirty ? "primary" : "ghost"} c-wide" data-research="1"`, off)}</div></section>`;
 }

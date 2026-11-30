@@ -1,5 +1,5 @@
 /** Phase 3 chat screen over real HTTP + SQLite with a scripted agent (tests/chat_browser_fixture.py), no network.
- * Start (gender · garment) -> questions in all six modes -> picks -> compare offer -> compare -> decide -> end summary.
+ * Start (gender · garment) -> questions -> picks -> compare (shortlist) -> decide -> recap and close (nothing saved).
  * LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs [capture-dir]
  */
 import assert from "node:assert/strict";
@@ -189,14 +189,16 @@ try {
   await snap(page, "mobile-drawer", false);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1440, height: 1000 });
-  // end summary (기존 화면을 채팅 스타일로 재사용) -> save -> done
+  // [마치기]: a recap sheet (decided product, shortlist, what was understood), nothing saved, then the closed page
   await page.click('.c-top [data-action="end"]');
-  await page.waitForSelector(".sheet.graph-summary");
-  await snap(page, "summary-sheet", false);
-  const scope = page.locator('.sheet [data-action="summary-choice"][data-choice="baseline"]');
-  if (await scope.count()) await scope.first().click();
-  await page.click('.sheet [data-action="summary-save"]');
-  await page.waitForSelector(".c-done, .done");
+  await page.waitForSelector(".sheet.c-wrap");
+  assert.equal(await page.locator(".sheet.c-wrap .c-wrap-final").count(), 1, "the decided product");
+  await snap(page, "wrap-sheet", false);
+  await page.click('.sheet [data-action="wrap-cancel"]');
+  assert.equal(await page.locator(".sheet.c-wrap").count(), 0);
+  await page.click('.c-top [data-action="end"]');
+  await page.click('.sheet [data-action="wrap-end"]');
+  await page.waitForSelector(".c-wrap-page");
   await settle(page);
   await snap(page, "done");
   // second request: only "다른 옷 보기" (no picks, so no reactive questions). Proactive questions then come one at a time,
@@ -303,12 +305,8 @@ try {
   await settle(page);
   assert.ok(await page.locator(".c-row.user").count() < rows);
   assert.ok(await page.locator(".c-cards:not(.past) button.c-card-img, .c-ask.is-live").count() >= 1, "that screen is live again");
-  // 평소 취향 in the chat style
-  await page.click('.c-top [data-action="preferences"]');
-  await page.waitForSelector(".c-prefs");
-  await snap(page, "prefs", false);
-  await page.click('.c-prefs [data-action="close-preferences"]');
-  await page.waitForSelector(".c-thread");
+  // no long-term memory in chat: no 평소 취향 menu, no memory chips, no "새로운 스타일" card
+  assert.equal(await page.locator('[data-action="preferences"], .c-mems, .c-new').count(), 0);
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }

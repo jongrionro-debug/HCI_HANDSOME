@@ -284,7 +284,7 @@ class GraphEngine:
             self._adjust(intent, event, scope)
         elif event["type"] == "answer":
             self._answer(intent, event, scope)
-        if event.get("novel_hint"):
+        if event.get("novel_hint") and grid_plan.ui_mode() != "chat":  # "평소와 다르게" needs a remembered taste
             mem.ask_novelty(intent)
         open_question = intent.get("ask")
         if event.get("feedback_ref") and intent.get("ask") and (event.get("hints") or {}).get("text_len"):
@@ -524,6 +524,11 @@ class GraphEngine:
         situation = start.get("situation")
         if situation:
             intent["situations"] = [situation]
+        if grid_plan.ui_mode() == "chat":
+            # ADR 0024: every chat conversation stands alone. No long-term memory is read (no priors, memory chips,
+            # novelty slots or situation links); nothing is saved at the end.
+            intent["lt_memories"] = []
+            return
         try:
             intent["lt_memories"] = self.bridge.long_term_memories(intent["request_id"])
         except StyleMateError as failure:

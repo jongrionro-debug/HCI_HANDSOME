@@ -1,6 +1,6 @@
 # 0015 · 상의 첫 빌드: 동의한 기억으로 시작하고 종료 요약에서 다시 동의받는다
 
-- Status: Proposed
+- Status: Proposed (채팅 화면에서는 [ADR 0024](0024-chat-single-session.md)가 대체, grid·legacy는 유지)
 - Date: 2026-11-20
 - Related Work: 현재 대화의 LUMI 상의 첫 빌드 요청, 설계 화이트보드("LUMI 상의 에이전트"), [ADR 0013](0013-langgraph-intent-loop.md), [ADR 0014](0014-crawled-catalog-pi-v2.md)
 - Approval: 2026-11-20 사용자 결정

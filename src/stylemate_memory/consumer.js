@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatPrefs, chatScreen, chatStart, trayDetail } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart, chatWrap, trayDetail } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -68,6 +68,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatLength = 0;
   let chatThinking = false;
   let trayOpen = null;  // shortlist item shown large
+  let wrapOpen = false;  // chat [마치기] sheet
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
   let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
   let askTyping = null;  // {key, text}: the "직접 입력" field open in a question card
@@ -107,7 +108,6 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const chatPendingShown = () => chatMode() && Boolean(chatPendingStart) && panel !== "preferences";
   const chatStartShown = () => chatMode() && !chatPendingShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
   const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
-  const chatPrefsShown = () => chatMode() && panel === "preferences";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
   const gridSignal = d => d.selections.some(s => !isKept(s.candidate_id)) || keptIds().some(id => !d.selections.some(s => s.candidate_id === id))
@@ -573,12 +573,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
       pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft,
-      overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
+      overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
     if (disposed) return;
     cancelDrag();
-    if (state && (chatPendingShown() || chatStartShown() || chatShown() || chatPrefsShown())) {
+    if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.id;
       const focusData = focused ? { ...focused.dataset } : {};
@@ -586,7 +586,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
       const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop };
-      root.innerHTML = chatPrefsShown() ? chatPrefs(chatCtx()) : chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -933,12 +933,19 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       }
       case "explore": await send({ op: "explore" }); break;
       case "end":
+        if (chatMode() && state.graph && isOpen()) { wrapOpen = true; render(); root.querySelector('[data-action="wrap-end"]')?.focus(); break; }
         if (state.graph && isOpen()) { summaryHidden = false; summaryChoices.clear(); await send({ op: "graph_summary", step: "prepare", choices: [] }); root.querySelector(".graph-summary button")?.focus(); }
         else await send({ op: "end_request" });
         break;
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
       case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "wrap-cancel": wrapOpen = false; render(); break;
+      case "wrap-end": {  // ADR 0024: closes the conversation, nothing is saved
+        const result = await send({ op: "end_request" });
+        if (result && result.outcome !== "rejected") { wrapOpen = false; render(); focusMain(); }
+        break;
+      }
       case "rewind-back": rewindDraft = { id: b.dataset.entry, mode: "back", text: "" }; render(); root.querySelector('[data-action="rewind-go"]')?.focus(); break;
       case "rewind-edit": {
         const entry = (state.graph?.chat ?? []).find(e => e.id === b.dataset.entry);
@@ -1181,6 +1188,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (canSubmit(draft())) root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
+    if (event.key === "Escape" && wrapOpen) { wrapOpen = false; render(); return; }
     if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
     if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }

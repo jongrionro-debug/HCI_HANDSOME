@@ -495,6 +495,23 @@ class ChatViewTests(AgentHarness):
         self.say("조금 더 어둡게")  # and the conversation goes on from there
         self.assertEqual(self.svc.state()["graph"]["chat"][len(before["chat"])]["text"], "조금 더 어둡게")
 
+    def test_each_chat_stands_alone_without_long_term_memory(self):
+        self.service(AgentGateway([self.named(), {"situations": [], "tools": []}]))
+        remembered = [{"memory_id": "m1", "content": "네이비를 좋아한다.", "conditions": {}, "garment_type": "Top",
+                       "polarity": "prefer", "bindings": [{"feature": "Color", "values": ["Navy"], "polarity": "prefer"}],
+                       "created_at": "2026-11-01T00:00:00Z"}]
+        self.svc._graph_bridge.long_term_memories = lambda request_id: remembered  # a saved taste exists
+        self.start("니트 찾아요")
+        intent = self.intent()
+        self.assertEqual((intent["lt_memories"], intent["priors"], intent["memory_chips"]), ([], [], []))
+        self.assertFalse(any(c["slot"] == "novel" for c in intent["last_grid"]["cards"]))
+        self.say("평소랑 다르게 볼래요")
+        self.assertNotEqual(self.intent().get("novelty_prompt"), "ask")
+        self.send({"op": "end_request"})  # [마치기]: closes, saves nothing
+        state = self.svc.state()
+        self.assertNotEqual(state["request"]["status"], "open")
+        self.assertFalse([m for m in state["memories"] if m["scope"] == "long_term"])
+
     def test_no_comparison_offer_in_chat(self):
         from stylemate_memory.graph import questions as q
         self.assertTrue(q._chat())
