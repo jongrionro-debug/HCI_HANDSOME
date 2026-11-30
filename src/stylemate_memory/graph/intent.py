@@ -73,8 +73,10 @@ def derive(intent: dict[str, Any]) -> None:
             # Explicit hard wording, an explicitly named Type, and a value the user explicitly asked to avoid
             # ("단추 없었으면") are hard for this request (decision 5; 2-feedback P3: exclusion only from explicit words).
             # The said-value chip x releases it.
-            if wish["origin"] == "explicit" and (wish["strength"] == "hard" or wish["polarity"] == "avoid"
-                                                 or (binding["feature"] == "Type" and wish["polarity"] == "prefer")):
+            # Chat panel (ADR 0023): the user moves a value between 꼭 and 좋아하는 것 (forced / relaxed win over the rule).
+            explicit = wish["origin"] == "explicit" and (wish["strength"] == "hard" or wish["polarity"] == "avoid"
+                                                         or (binding["feature"] == "Type" and wish["polarity"] == "prefer"))
+            if wish.get("forced") or (explicit and not wish.get("relaxed")):
                 hard.append(entry)
             else:
                 soft.append(entry)
@@ -85,6 +87,16 @@ def derive(intent: dict[str, Any]) -> None:
                           "quote": wish["quote"], "content": wish["content"], "strength": wish["strength"]})
     intent["hard"], intent["soft"], intent["fea_needs"] = hard, soft, needs
     intent["unresolved_hard_fea"] = any(n["strength"] == "hard" for n in needs)
+
+
+def wish_hard(wish: dict[str, Any]) -> bool:
+    """Whether a named value is a 꼭 condition (same rule as derive, for the panel)."""
+    if wish.get("forced"):
+        return True
+    if wish.get("relaxed") or wish["origin"] != "explicit":
+        return False
+    return wish["strength"] == "hard" or wish["polarity"] == "avoid" or (
+        wish["polarity"] == "prefer" and any(b["feature"] == "Type" for b in wish["pi"]))
 
 
 def fea_signature(intent: dict[str, Any]) -> str:

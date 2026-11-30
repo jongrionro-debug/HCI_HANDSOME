@@ -259,9 +259,11 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         # Values the user named (update_pi / parse PI): shown as fixed chips, x releases them
         "said": [{"key": w["key"], "feature": b["feature"], "label_ko": labels.get(b["feature"], b["feature"]),
                   "values_ko": [value_label(b["feature"], v) for v in b["values"]], "polarity": w["polarity"],
-                  "strength": w["strength"]} for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
+                  "strength": w["strength"], "hard": it.wish_hard(w)}
+                 for w in intent["wishes"] for b in w["pi"] if w["polarity"] in ("prefer", "avoid")]
                 + [{"key": w["key"], "feature": "Price", "label_ko": labels.get("Price", "가격"), "values_ko": [_price_label(w["price"])],
-                    "polarity": "prefer", "strength": "hard"} for w in intent["wishes"] if w.get("price")],
+                    "polarity": "prefer", "strength": "hard", "hard": True, "fixed": True} for w in intent["wishes"] if w.get("price")],
+        "panel_dirty": bool(intent.get("panel_dirty")),
         "situations": [{"key": s["key"], "value": s["value"], "raw": s["raw"]} for s in intent["situations"]],
         "converged": intent["converged"], "shortage": intent.get("shortage", False),
         "hidden_count": len(intent["hidden"]), "unresolved_hard_fea": intent["unresolved_hard_fea"],
@@ -743,7 +745,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
                   "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
-                  "said_remove")
+                  "said_remove", "said_hard", "said_soft")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:

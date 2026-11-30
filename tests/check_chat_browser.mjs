@@ -151,8 +151,8 @@ try {
       const pair = match ?? [0, 1];
       await cards.nth(pair[0]).click();
       if (many) await cards.nth(pair[1]).click();
-      assert.match(await page.locator('.c-card-actions [data-submit="grid"]').innerText(), many ? /2벌 담고 더 보기/ : /1벌 담고 더 보기/);
-      await page.click('.c-card-actions [data-submit="grid"]');
+      assert.match(await page.locator('.c-next [data-submit="grid"]').innerText(), many ? /2벌 담고 더 보기/ : /1벌 담고 더 보기/);
+      await page.click('.c-next [data-submit="grid"]');
       await settle(page);
       continue;
     }
@@ -233,9 +233,43 @@ try {
     if (await page.locator(".c-cards:not(.past) button.c-card-img").count()) lastWasQuestion = false;  // a recommendation screen
     // synthetic knits are all navy: fix the Type only after the colour question, or no colour choice is left to ask
     if (modes.has("photo_chips") && modes.has("text_options") && !knit) { knit = true; await say(page, "니트로 볼래요"); continue; }
-    await page.click('.c-card-actions [data-action="explore"]');
+    await page.click('.c-next [data-action="explore"]');
     await settle(page);
   }
+  // the row under the cards: three choices on one line
+  const next = page.locator(".c-next .c-btn");
+  assert.equal(await next.count(), 3);
+  await next.first().scrollIntoViewIfNeeded();
+  await snap(page, "next-row", false);
+  const tops = await next.evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
+  assert.equal(new Set(tops).size, 1, `one row: ${tops}`);
+  const before = await page.locator(".c-row.lumi").count();
+  await page.click('.c-next [data-action="all-bad-go"]');  // "다른 방향으로 보기" in one tap
+  await settle(page);
+  assert.ok(await page.locator(".c-user").filter({ hasText: "다른 방향으로 볼래요" }).count() >= 1);
+  assert.ok(await page.locator(".c-row.lumi").count() > before);
+  // panel: drag the named Type from 꼭 to 좋아하는 것, the cards wait, then "이 조건으로 다시 찾기"
+  if (!await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').count()) await say(page, "니트로 볼래요");
+  const sets = await page.locator(".c-row.lumi").count();
+  await page.locator('.c-zone[data-drop="must"] [data-drag="said"]').first().dragTo(page.locator('.c-zone[data-drop="liked"]'));
+  await page.waitForSelector(".c-dirty");
+  await settle(page);
+  assert.equal(await page.locator('.c-zone[data-drop="liked"] [data-drag="said"]').count(), 1);
+  assert.equal(await page.locator(".c-row.lumi").count(), sets);
+  await page.locator('.c-zone[data-drop="liked"] [data-drag="said"] .c-p-text').click();  // a tap moves it back
+  await page.waitForSelector('.c-zone[data-drop="must"] [data-drag="said"]');
+  await snap(page, "panel-dirty", false);
+  await page.click('.c-research [data-action="explore"]');
+  await settle(page);
+  assert.equal(await page.locator(".c-dirty").count(), 0);
+  assert.ok(await page.locator(".c-row.lumi").count() > sets);  // new cards (or a question in their place)
+  // guesses grouped by attribute: a tab opens its values
+  await say(page, "깔끔한 느낌이면 좋겠어요");
+  const tab = page.locator(".c-axis-tab").first();
+  await tab.click();
+  assert.equal(await tab.getAttribute("aria-expanded"), "true");
+  assert.ok(await page.locator(".c-axis-open .c-p.hyp").count() >= 1);
+  await snap(page, "panel-guess", false);
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }

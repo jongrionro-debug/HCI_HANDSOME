@@ -68,6 +68,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatLength = 0;
   let chatThinking = false;
   let trayOpen = null;  // shortlist item shown large
+  let hypAxis = null;  // the attribute open under "맞는지 확인"
+  let panelDrag = null;  // {kind, key, from} while a pill of the understood panel is dragged
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
@@ -566,7 +568,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen,
+      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis,
       overlays: () => `${graphSummaryMarkup()}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function render() {
@@ -928,6 +930,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
       case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
+      case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
+        if (!canFeedback()) return;
+        d.allBad = true; d.selections = []; d.dislikes = []; d.similar = null; d.liked = {}; d.reaction = "text_only";
+        d.version += 1; render();
+        root.querySelector("#feedback-form")?.requestSubmit(); break;
+      }
       case "quick": {
         if (!canFeedback()) return;
         d.text = b.dataset.text; d.version += 1; render();
@@ -1125,7 +1134,40 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
   }
-  const listeners = { keydown: onKeydown, click: onClick, input: onInput, change: onChange, submit: onSubmit, pointerdown: onPointer, pointermove: onPointer, pointerup: onPointer, pointercancel: onPointer, lostpointercapture: onPointer };
+  // Understood panel: drag a pill between 꼭 and 좋아하는 것 (or from "맞는지 확인"); a tap on the pill does the same move.
+  const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },
+    hyp: { must: ["confirm", "pin"], liked: ["confirm"] } };
+  function onDragStart(event) {
+    const el = event.target.closest?.("[data-drag]");
+    if (!el) return;
+    panelDrag = { kind: el.dataset.drag, key: el.dataset.key, from: el.dataset.from };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", el.dataset.key);
+    el.classList.add("is-dragging");
+    root.querySelector(".c-panel-u")?.classList.add("is-dragging");
+  }
+  function onDragOver(event) {
+    const zone = event.target.closest?.("[data-drop]");
+    if (!zone || !panelDrag || zone.dataset.drop === panelDrag.from) return;
+    event.preventDefault();
+    root.querySelectorAll("[data-drop].is-over").forEach(z => { if (z !== zone) z.classList.remove("is-over"); });
+    zone.classList.add("is-over");
+  }
+  function onDragEnd() {
+    panelDrag = null;
+    root.querySelectorAll(".is-over, .is-dragging").forEach(el => el.classList.remove("is-over", "is-dragging"));
+  }
+  async function onDrop(event) {
+    const zone = event.target.closest?.("[data-drop]");
+    const moving = panelDrag;
+    onDragEnd();
+    if (!zone || !moving || zone.dataset.drop === moving.from || !canFeedback()) return;
+    event.preventDefault();
+    for (const action of PANEL_MOVES[moving.kind]?.[zone.dataset.drop] ?? []) {
+      await send({ op: "adjust_intent", action, key: moving.key, feature: null });
+    }
+  }
+  const listeners = { dragstart: onDragStart, dragover: onDragOver, dragend: onDragEnd, drop: onDrop, keydown: onKeydown, click: onClick, input: onInput, change: onChange, submit: onSubmit, pointerdown: onPointer, pointermove: onPointer, pointerup: onPointer, pointercancel: onPointer, lostpointercapture: onPointer };
   Object.entries(listeners).forEach(([name, handler]) => root.addEventListener(name, handler));
   window.addEventListener("blur", cancelDrag);
   render();

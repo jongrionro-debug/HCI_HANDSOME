@@ -767,6 +767,8 @@ def interpret(intent: dict[str, Any], question: dict[str, Any], answer: dict[str
         elif mode == "propose_compare" and chosen and chosen[0]["value"] == "compare":
             intent["compare_mode"] = True
             changed.append("compare")
+        elif mode == "propose_compare" and chosen and _chat():  # chat "더 둘러볼게요": new cards from what is known so far
+            changed.append("continue")
     log(intent, {"turn": intent["turn"], "event": "answer", "question_id": question["question_id"], "mode": mode,
                  "choice": choice, "option_ids": list(ids), "strengths": dict(answer.get("strengths") or {}),
                  "changed": changed})

@@ -453,6 +453,33 @@ class ChatViewTests(AgentHarness):
         self.assertEqual(self.intent()["hypotheses"][0]["values"], ["Minimal"])
         self.assertNotIn(items[1]["key"], self.intent()["excluded"])  # dropped from the reading only (L0), not excluded
 
+    def test_panel_moves_wait_for_the_search_button(self):
+        self.service(AgentGateway([self.named()]))
+        self.start("니트 찾아요")
+        graph = self.svc.state()["graph"]
+        said = graph["said"][0]
+        self.assertTrue(said["hard"])  # a named Type is 꼭
+        self.send({"op": "adjust_intent", "action": "said_soft", "key": said["key"], "feature": None})
+        graph2 = self.svc.state()["graph"]
+        self.assertFalse(graph2["said"][0]["hard"])  # moved to 좋아하는 것: no longer a filter
+        self.assertEqual(self.intent()["hard"], [])
+        self.assertEqual(graph2["set_id"], graph["set_id"])  # the cards wait for the search button
+        self.assertTrue(graph2["panel_dirty"])
+        self.send({"op": "adjust_intent", "action": "said_hard", "key": said["key"], "feature": None})
+        self.assertEqual([h["feature"] for h in self.intent()["hard"]], ["Type"])
+        self.send({"op": "explore"})  # "이 조건으로 다시 찾기"
+        graph3 = self.svc.state()["graph"]
+        self.assertNotEqual(graph3["set_id"], graph["set_id"])
+        self.assertFalse(graph3["panel_dirty"])
+
+    def test_more_browsing_after_the_compare_offer_brings_new_cards(self):
+        from stylemate_memory.graph import questions as q
+        compare = {"question_id": "q1", "mode": "propose_compare", "kind": "flow", "target_id": "top", "axis": None,
+                   "options": [{"id": "compare", "label": "c", "value": "compare"}, {"id": "continue", "label": "d", "value": "continue"}]}
+        intent = {"scores": {}, "pinned": [], "excluded": [], "turn": 3, "question_log": []}
+        answer = {"question_id": "q1", "choice": "options", "option_ids": ["continue"], "switch_to": None}
+        self.assertEqual(q.interpret(intent, compare, answer, "request"), ["continue"])  # chat: not a "hold"
+
 
 @unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
 class ChatPacingTests(AgentHarness):
