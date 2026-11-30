@@ -891,7 +891,8 @@ class GraphEngine:
                               "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
                               "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
-                      "hidden_by_ask": bool(ask and ask["mode"] in questions.IMAGE_MODES and not grid.get("compare"))}
+                      # one thing to answer per screen: an open question (any mode) takes the place of the cards
+                      "hidden_by_ask": bool(ask and not grid.get("compare"))}
         if intent.get("route_question"):
             entry["text"] = intent["route_question"]
         if intent.get("outcome") in ("no_results", "hidden_empty"):
@@ -945,6 +946,9 @@ class GraphEngine:
                 return {"intent": intent}
             intent["turn"] += 1
             intent["last_grid"] = published
+            if not plan.get("compare"):  # products already shown are not recommended again (chat: picks live in the tray)
+                seen = [p for p in intent.get("seen_products", []) if p not in {c["product_id"] for c in published["cards"]}]
+                intent["seen_products"] = (seen + [c["product_id"] for c in published["cards"]])[-600:]
             if plan.get("compare"):
                 published["compare"] = True
                 return {"intent": intent}
