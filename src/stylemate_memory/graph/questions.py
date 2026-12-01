@@ -453,11 +453,16 @@ MODES: dict[str, dict[str, Any]] = {
     "propose_compare": {"build": _propose_compare},
 }
 SWITCH_MODES = ("text_options", "photo_chips", "select_images")  # the modes a user can switch a gap question to
+# #52 (2026-12-01): the chat keeps four question screens. Several photos side by side does what photo chips do,
+# and "이것보다 ~" in the input box (critique) does what the base-product adjustment does. The grid keeps all six.
+CHAT_DROPPED = ("select_images", "relative_adjust")
 
 
 def allowed(candidate: dict[str, Any], pool: list[dict[str, Any]], labels: dict[str, str]) -> tuple[list[str], dict[str, dict[str, Any]]]:
     built: dict[str, dict[str, Any]] = {}
     for name in MODE_NAMES:
+        if name in CHAT_DROPPED and _chat():
+            continue
         build = MODES[name]["build"]
         question = build(candidate, pool, labels) if build else None
         if question:

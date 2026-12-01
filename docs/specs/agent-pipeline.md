@@ -180,7 +180,7 @@ tool 안의 7개에 `add_visual_condition` 하나를 더해 8개다. 모든 tool
 | `ask_question` | 질문 후보가 있을 때 | 반응형·선제형 후보 순위에서 하나 + 허용된 방식 하나 + 근거 신호 + 문장. 선제형만 묻지 않기로 할 수 있다 | 후보 목록 안인지, 허용 방식인지, 근거 신호가 사실인지, 1위가 아니면 신호가 있는지 |
 | `critique` | 글로 "이것보다 ~하게" | 기준 상품·축·방향·정도로 변환. 이동은 기준 이미지 조정과 같은 계산 | 기준 상품이 화면에 있었는지, 축이 순서형인지. 결과가 없으면 템플릿 문장 |
 
-`ask_question`의 방식은 [1-modes.md](../../research/question-design/1-modes.md) v1의 여섯 가지다: 이미지 여러 장(`select_images`), 자연어 질문(`text_options`), 단어 정렬(`explain_images`), 공통점 칩(`reason_chips`), 기준 이미지 조정(`relative_adjust`), 사진 붙은 선택지(`photo_chips`). 비교 제안(`propose_compare`)은 질문 화면을 빌린 흐름 전환이다. 질문이 열려 있을 때 사용자가 글로 답하면 에이전트가 그 질문의 대상·축을 받아 해석하고 코드가 질문을 닫는다.
+`ask_question`의 방식은 [1-modes.md](../../research/question-design/1-modes.md) v1의 여섯 가지다: 이미지 여러 장(`select_images`), 자연어 질문(`text_options`), 단어 정렬(`explain_images`), 공통점 칩(`reason_chips`), 기준 이미지 조정(`relative_adjust`), 사진 붙은 선택지(`photo_chips`). 비교 제안(`propose_compare`)은 질문 화면을 빌린 흐름 전환이다. 채팅 화면은 이 중 `explain_images`·`photo_chips`·`text_options`·`reason_chips` 4개만 허용한다([ADR 0023](../adr/0023-chat-ui.md) 결정 12, [#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)). "이것보다 ~"는 `critique`로 받는다. 질문이 열려 있을 때 사용자가 글로 답하면 에이전트가 그 질문의 대상·축을 받아 해석하고 코드가 질문을 닫는다.
 
 ### 단계별 tool (필요한 순간에만)
 

@@ -144,6 +144,19 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(built["select_images"]["layout"], "pair")
         self.assertIn("neither", built["select_images"]["allow"])
 
+    def test_chat_keeps_four_question_screens(self):
+        """#52: the chat never offers several photos side by side or the base-product adjustment; the grid does."""
+        from unittest import mock
+        base = shirts()[3]
+        near = {"id": "t:relative", "target_id": "t", "axis": None, "kind": "reactive", "trigger": "near_match",
+                "values": [], "base": base}
+        with mock.patch.dict(os.environ, {"STYLEMATE_UI": "chat"}):
+            modes, _ = q.allowed(self.gap("Fit", shirts()), shirts(), LABELS)
+            self.assertNotIn("select_images", modes)
+            self.assertIn("photo_chips", modes)
+            self.assertEqual(q.allowed(near, shirts(), LABELS)[0], [])
+        self.assertIn("select_images", q.allowed(self.gap("Fit", shirts()), shirts(), LABELS)[0])
+
     def test_text_prompt_particle(self):
         _, built = q.allowed(self.gap("Fit", shirts()), shirts(), LABELS)
         self.assertEqual(built["text_options"]["prompt"], "핏은 어떤 쪽이 좋으세요?")

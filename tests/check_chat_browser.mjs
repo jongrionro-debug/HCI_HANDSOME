@@ -140,27 +140,8 @@ try {
         assert.equal(await ask.locator("[data-strength]").count(), 0);
         await ask.locator('[data-action="ask-pick"]').first().click();
         await ask.locator('[data-action="ask-submit"]').click();
-      } else if (mode === "relative_adjust") {
-        if (!critiqued) {  // the agent's critique path first, from the same screen
-          critiqued = true;
-          await say(page, "이것보다 조금 더 밝게");
-          const notice = await page.locator(".c-say").allInnerTexts();
-          assert.ok(notice.some(t => /톤만 더 밝은|그 방향으로는 더 없어요/.test(t)), "critique sentence");
-          continue;
-        }
-        // one step per row: a second chip in the same row replaces the first; rows add up (2026-12-01)
-        const rows = ask.locator(".c-adjust-row");
-        const first = rows.nth(0).locator('[data-action="ask-pick"]');
-        await first.nth(0).click();
-        if (await first.count() > 1) {
-          await first.nth(1).click();
-          assert.equal(await rows.nth(0).locator('[aria-pressed="true"]').count(), 1, "one step per axis");
-        }
-        if (await rows.count() > 1) await rows.nth(1).locator('[data-action="ask-pick"]').first().click();
-        modes.add("relative_multi");
-        await ask.locator('[data-action="ask-submit"]').click();
       } else if (await ask.locator('[data-action="ask-pick"]').count()) {
-        await ask.locator('[data-action="ask-pick"]').first().click();  // one pick: select_images then offers relative_adjust
+        await ask.locator('[data-action="ask-pick"]').first().click();
         await ask.locator('[data-action="ask-submit"]').click();
       } else {
         await ask.locator('[data-action="answer-q"][data-choice="options"]').first().click();
@@ -170,6 +151,13 @@ try {
       continue;
     }
     const cards = page.locator("button.c-card-img:not([disabled])");
+    if (await cards.count() && !critiqued) {  // #52: "이것보다 ~" in the input box replaces the base-product screen
+      critiqued = true;
+      await say(page, "이것보다 조금 더 밝게");
+      const notice = await page.locator(".c-say").allInnerTexts();
+      assert.ok(notice.some(t => /톤만 더 밝은|그 방향으로는 더 없어요/.test(t)), "critique sentence");
+      continue;
+    }
     if (await cards.count()) {
       // one card once: that pick is asked about ("어떤 점이 좋았어요?"); later two, so the picks share values
       const many = await cards.count() > 2;  // picking every card leaves no contrast to learn from
@@ -192,7 +180,6 @@ try {
     await snap(page, "stuck");
     break;
   }
-  // relative_adjust is no longer guaranteed here: a question never follows an answer, so the base chain is rare
   for (const mode of ["explain_images"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }
@@ -247,14 +234,12 @@ try {
   await settle(page);
   assert.equal(await page.locator(".c-ask.is-live").count(), 0, "the first screen after the occasion recommends");
   let lastWasQuestion = false, knit = false;
-  // select_images needs a pool of one garment Type; a named Type is a preference now (not a filter), so it is
-  // rare in this script and no longer required (it still counts when it shows up)
   const proactive = ["photo_chips", "text_options"];
   for (let step = 0; step < 45 && !proactive.every(m => modes.has(m)); step++) {
     const ask = page.locator(".c-ask.is-live");
     if (await ask.count()) {
       const mode = await ask.getAttribute("data-mode");
-      if (["photo_chips", "text_options"].includes(mode)) {  // proactive-only modes (select_images may be a reactive re-ask)
+      if (["photo_chips", "text_options"].includes(mode)) {  // proactive-only modes
         assert.equal(lastWasQuestion, false, `two proactive questions in a row (${mode})`);
         lastWasQuestion = true;
       }
@@ -389,6 +374,7 @@ try {
     await page.waitForSelector(".c-wrap-page");
     await settle(page);
   }
+  for (const mode of ["select_images", "relative_adjust"]) assert.ok(!modes.has(mode), `#52: no ${mode} in chat`);
   await finish(null);
   for (const condition of ["B", "L1", "L2"]) {
     const address = new URL(url);
