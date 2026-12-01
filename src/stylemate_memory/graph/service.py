@@ -16,12 +16,14 @@ from urllib.parse import quote
 
 from .. import contracts as c
 from ..errors import V1_ERROR_CODES, StyleMateError
+from . import conditions
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
 from . import vibe
 from . import questions
 from . import scoring
+from . import structured
 from .labels import VALUE_LABELS_KO, value_label
 from .summary_text import POLISH_INSTRUCTIONS, polish_payload, polish_schema, validate_polish
 
@@ -257,8 +259,10 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
     question = intent.get("route_question") or (intent["questions"][0]["text"] if intent["questions"] else None)
     last = intent["last_grid"] or {"set_id": None, "cards": []}
     prompt = intent["reason_prompt"]
-    chips = [chip | {"value_label_ko": value_label(chip["feature"], chip["value"]), "evidence": _chip_evidence(intent, chip)}
-             for chip in scoring.chips(intent, scope, labels)]
+    # ADR 0030 L1/L2: no score table is read; the research screens have no understanding panel to show chips in.
+    chips = [] if structured.on(intent) else [
+        chip | {"value_label_ko": value_label(chip["feature"], chip["value"]), "evidence": _chip_evidence(intent, chip)}
+        for chip in scoring.chips(intent, scope, labels)]
     shortlist = _shortlist_view(service, intent, last)
     clarify = intent.get("clarify") if prompt else None
     return {
@@ -312,13 +316,15 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         "visual_conditions": [{k: v.get(k) for k in ("id", "target_id", "target", "direction", "strength", "quote", "status")}
                               for v in intent.get("visual_conditions", [])],
         # ADR 0025 study condition: the screen hides the understanding panel in B and L1 (absent for the normal LUMI)
-        **({"condition": it.condition(intent), "panel": it.panel(intent)} if it.condition(intent) else {}),
+        **({"condition": it.condition(intent), "panel": it.panel(intent),
+            # ADR 0030: three different shortlist products complete a research task (the user may go on)
+            "study_done": conditions.study_done(intent.get("shortlist", []))} if it.condition(intent) else {}),
         # Phase 3 chat screen (STYLEMATE_UI=chat|grid): the request's conversation, newest last
         "ui": grid_plan.ui_mode(),
         "chat": _chat_view(service, intent),
         "final": _final_view(service, intent),
         # Proposed ADR 0027: said feelings and the feeling learned from photos (None off / in study conditions)
-        "vibe": vibe.view(service._graph.vision, intent, shortlist),
+        "vibe": vibe.view(service._graph.vision_for(intent), intent, shortlist),
     }
 
 
@@ -897,7 +903,8 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
     if op == "select_final":
         intent = service._graph.intent(request_id)
         # ADR 0025 B: no hypothesis questions, so FEA hypotheses already count as "원함" and cannot block the pick.
-        if intent and intent["unresolved_hard_fea"] and it.asks(intent):
+        # ADR 0030 L1/L2: an unconfirmed reading never gates the end of a task (three shortlist items complete it).
+        if intent and intent["unresolved_hard_fea"] and it.asks(intent) and not structured.on(intent):
             raise StyleMateError("context_blocked", "필수 기능 요구의 상품 근거를 먼저 확인하거나 조건을 조정해 주세요.")
         # F8: the final product comes from the shortlist (a displayed candidate of the current set).
         card = next((c for c in (intent or {}).get("last_grid", {}).get("cards", []) if c["candidate_id"] == action["candidate_id"]), None) if intent and intent.get("last_grid") else None

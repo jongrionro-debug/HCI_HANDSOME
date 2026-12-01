@@ -26,11 +26,13 @@ from ..errors import StyleMateError
 from ..model_io import FakeModelGateway
 from . import agent as ag
 from . import baseline
+from . import conditions
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
 from . import questions
 from . import scoring
+from . import structured
 from . import study
 from . import vibe
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
@@ -49,6 +51,9 @@ def graph_available() -> bool:
     return True
 
 
+_UNSET: Any = object()
+
+
 class GraphState(TypedDict):
     intent: dict[str, Any]
     event: dict[str, Any] | None
@@ -63,8 +68,8 @@ class GraphEngine:
 
         self.bridge = bridge
         # Phase 4 (ADR 0026): SigLIP2 image vectors (STYLEMATE_IMAGE_EMBEDDINGS); None = PI facts only.
-        from . import vision as vision_mod
-        self.vision = vision_mod.load()
+        # Loaded on first use, and only for a request whose condition may use SigLIP (ADR 0030: B and L1 never do).
+        self._vision: Any = _UNSET
         # Only turns serialize on this lock. Reads and deletes go through the
         # saver's own lock: they run on the DB thread, which a running turn
         # may be waiting on (bridge calls), so they must never wait for a turn.
@@ -100,6 +105,21 @@ class GraphEngine:
     def close(self) -> None:
         self._conn.close()
 
+    @property
+    def vision(self) -> Any:
+        if self._vision is _UNSET:
+            from . import vision as vision_mod
+            self._vision = vision_mod.load()
+        return self._vision
+
+    @vision.setter
+    def vision(self, value: Any) -> None:
+        self._vision = value
+
+    def vision_for(self, intent: dict[str, Any]) -> Any:
+        """SigLIP vectors for this request, or None when its condition must not load or call them."""
+        return self.vision if conditions.profile(it.condition(intent)).vision else None
+
     @staticmethod
     def _config(request_id: str) -> dict[str, Any]:
         return {"configurable": {"thread_id": request_id}, "recursion_limit": 40}
@@ -111,7 +131,11 @@ class GraphEngine:
         with self._lock:
             snapshot = self.app.get_state(config)
             if not snapshot.values:
-                self.app.invoke({"intent": it.new_intent(request_id, deepcopy(targets)), "event": event}, config)
+                intent = it.new_intent(request_id, deepcopy(targets))
+                if (event.get("start") or {}).get("condition") in it.CONDITIONS:
+                    # known before the first node runs, so a state read during that turn already sees the condition
+                    intent["condition"] = event["start"]["condition"]
+                self.app.invoke({"intent": intent, "event": event}, config)
             else:
                 if snapshot.next and snapshot.next != ("wait_user",):
                     # A turn stopped mid-way (crash). Finish it first; store
@@ -250,7 +274,10 @@ class GraphEngine:
             self._start(intent, event["start"])
         scope = it.scope_of(intent)
         last = intent["last_grid"]
-        if event["type"] == "feedback" and event.get("grid") and last and event["grid"]["set_id"] == last["set_id"]:
+        graded = event["type"] == "feedback" and event.get("grid") and last and event["grid"]["set_id"] == last["set_id"]
+        if graded and structured.on(intent):
+            self._structured_feedback(intent, event["grid"], last)
+        elif graded:
             signal = event["grid"]
             cards = last["cards"]
             selected = set(signal["selected"])
@@ -265,7 +292,7 @@ class GraphEngine:
                        else scoring.attribute_grid(intent, cards, selected, scope, extra))
             if not compare:
                 self._note_picks(intent, cards, selected)
-                if self.vision is not None and vibe.enabled(intent) and grid_plan.ui_mode() == "chat":
+                if vibe.enabled(intent) and self.vision is not None and grid_plan.ui_mode() == "chat":
                     vibe.note_passes(intent, cards, selected, bool(signal["all_bad"]))  # proposed ADR 0027
                 if grid_plan.ui_mode() == "chat" and not signal["all_bad"] and contrast:
                     self._describe_selection(intent, [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"])
@@ -287,17 +314,7 @@ class GraphEngine:
             mem.note_contra(intent, before, scope, intent["turn"])
             mem.note_novel_pick(intent, cards, selected, intent["turn"])
             scoring.apply_dislikes(intent, [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id], intent["turn"])
-            raw = signal.get("similar")
-            ids = [raw] if isinstance(raw, str) else list(raw or [])
-            group = [by_id[c] for c in ids if c in by_id]
-            group = [c for c in group if c["target_id"] == group[0]["target_id"]] if group else []
-            anchor_keys = ("product_id", "target_id", "facts", "v3")
-            intent["anchor"] = {k: group[0].get(k) for k in anchor_keys} if group else None
-            if group and len(group) > 1:
-                intent["anchor"]["group"] = [{k: c.get(k) for k in anchor_keys} for c in group]
-            if group and grid_plan.ui_mode() == "chat":
-                intent["anchor"]["strong"] = True  # "비슷한 옷 보기": the whole screen follows these cards
-                intent["chat_in"]["similar"] = [c["product_id"] for c in group]
+            self._note_similar(intent, signal, by_id)
             intent["kept"] = [{"product_id": c["product_id"], "target_id": c["target_id"]}
                               for c in cards if c["candidate_id"] in selected][:grid_plan.max_kept()]
             intent["reason_prompt"] = None
@@ -335,6 +352,46 @@ class GraphEngine:
         if event.get("command_id"):
             intent["processed"] = (intent["processed"] + [event["command_id"]])[-200:]
         return {"intent": intent}
+
+    @staticmethod
+    def _note_similar(intent: dict[str, Any], signal: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> None:
+        """"비슷한 옷 보기": the checked cards become the next screen's reference (not picks, not preferences)."""
+        raw = signal.get("similar")
+        ids = [raw] if isinstance(raw, str) else list(raw or [])
+        group = [by_id[c] for c in ids if c in by_id]
+        group = [c for c in group if c["target_id"] == group[0]["target_id"]] if group else []
+        anchor_keys = ("product_id", "target_id", "facts", "v3")
+        intent["anchor"] = {k: group[0].get(k) for k in anchor_keys} if group else None
+        if group and len(group) > 1:
+            intent["anchor"]["group"] = [{k: c.get(k) for k in anchor_keys} for c in group]
+        if group and grid_plan.ui_mode() == "chat":
+            intent["anchor"]["strong"] = True  # "비슷한 옷 보기": the whole screen follows these cards
+            intent["chat_in"]["similar"] = [c["product_id"] for c in group]
+
+    def _structured_feedback(self, intent: dict[str, Any], signal: dict[str, Any], last: dict[str, Any]) -> None:
+        """ADR 0030 L1/L2: a submitted screen is an observation. No score, exposure count or miss streak changes."""
+        cards = last["cards"]
+        selected = set(signal["selected"])
+        by_id = {c["candidate_id"]: c for c in cards}
+        intent["all_bad"] = bool(signal["all_bad"])
+        if not last.get("compare"):  # the shortlist comparison screen is not a recommendation screen
+            self._note_picks(intent, cards, selected)
+            fresh = [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
+            intent["chat_in"]["picks"] = [c["product_id"] for c in fresh]
+            intent["chat_in"]["all_bad"] = bool(signal["all_bad"])
+            structured.note_feedback(intent, cards, fresh, bool(signal["all_bad"]),
+                                     [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id],
+                                     signal.get("liked") or {})
+        self._note_similar(intent, signal, by_id)
+        if intent["anchor"]:
+            from . import preferences
+            preferences.observe(preferences.ensure(intent), "similar_ref", target_id=intent["anchor"]["target_id"],
+                                product_ids=[m["product_id"] for m in intent["anchor"].get("group") or [intent["anchor"]]],
+                                turn=intent["turn"])
+        intent["kept"] = [{"product_id": c["product_id"], "target_id": c["target_id"]}
+                          for c in cards if c["candidate_id"] in selected][:grid_plan.max_kept()]
+        intent["reason_prompt"] = None
+        intent["clarify"] = None
 
     def _interpret_baseline(self, intent: dict[str, Any], event: dict[str, Any]) -> None:
         """ADR 0030 B: the model searches, inspects actual photos and selects recommendations."""
@@ -437,6 +494,12 @@ class GraphEngine:
         if not questions.valid_answer(question, answer):
             return
         self._chat_answer(intent, question, answer)
+        if structured.on(intent):  # ADR 0030: the answer is a state transition, not a gain
+            intent["answer_changed"] = structured.answer(intent, question, answer, self._products(intent), self._labels())
+            if not intent["answer_changed"] and not intent.get("ask") and intent.get("last_grid"):
+                # skip / unsure: the cards that waited under the question are the screen now (a screen without a question)
+                structured.note_screen(intent, len(intent["last_grid"]["cards"]))
+            return
         if answer["choice"] == "switch":
             target = question["target_id"]
             pool = grid_plan.eligible(self._products(intent), target, intent, scope)[0]
@@ -673,6 +736,8 @@ class GraphEngine:
         parsed["aliases"] = aliases
         it.merge_parse(intent, parsed, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
+        if structured.on(intent):
+            structured.absorb_wishes(intent, [w for w in intent["wishes"] if w["key"].startswith(f"{turn_tag}-")])
 
     AGENT_ATTEMPTS = 2  # one retry when the whole answer fails JSON/schema checks (ADR 0022)
 
@@ -719,8 +784,15 @@ class GraphEngine:
             record({"candidates": [], "questions": []}, None)
             return
         # Question candidates as they stand BEFORE this text is applied (5-3: recomputed after).
-        pools, fixed, products, scope = self._question_inputs(intent)
-        options = questions.options_for(intent, pools, fixed, self._labels(), products, scope, self._scales())
+        study = structured.on(intent)
+        if study:  # ADR 0030: question candidates come from the evidence state, not from score uncertainty
+            scope = it.scope_of(intent)
+            found = structured.candidates(intent, self._products(intent))
+            option_view, facts = structured.option_view(found), questions.facts(intent, [])
+        else:
+            pools, fixed, products, scope = self._question_inputs(intent)
+            options = questions.options_for(intent, pools, fixed, self._labels(), products, scope, self._scales())
+            option_view, facts = questions.option_view(options), questions.facts(intent, [o["candidate"] for o in options])
         open_view = None
         if open_question:
             open_view = {"target_id": open_question["target_id"], "axis": open_question.get("axis"), "mode": open_question["mode"],
@@ -729,15 +801,17 @@ class GraphEngine:
         error: StyleMateError | None = None
         out = parsed = result = None
         warnings: list[str] = []
-        names = ag.TOOL_NAMES  # condition B has its own shopping-agent path (ADR 0030)
+        names = ag.STUDY_TOOL_NAMES if study else ag.TOOL_NAMES  # condition B has its own shopping-agent path (ADR 0030)
+        instructions = ag.STUDY_INSTRUCTIONS if study else ag.AGENT_INSTRUCTIONS
         for attempt in range(self.AGENT_ATTEMPTS):
             try:
                 payload, registry = ag.build_agent_payload(
                     sources, intent["targets"], bridge.registry, intent["situations"], open_view,
-                    questions.option_view(options), questions.facts(intent, [o["candidate"] for o in options]),
-                    self._screen(intent, open_question))
-                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.AGENT_INSTRUCTIONS, payload,
-                                 ag.agent_schema(names))
+                    option_view, facts, self._screen(intent, open_question))
+                if study:
+                    payload["readings"] = structured.readings(intent)
+                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
+                                 ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
                 parsed = validate_parse_v2(out["parse"], payload, registry, intent["situations"])
                 result, warnings = to_v1_extraction(parsed, payload, registry, intent["situations"])
@@ -776,8 +850,16 @@ class GraphEngine:
         it.merge_parse(intent, parsed, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
+        if study:  # the user's words first, so no reading fills an axis they just named
+            structured.absorb_wishes(intent, [w for w in intent["wishes"] if w["key"].startswith(f"{turn_tag}-")],
+                                     {f"{turn_tag}-{key}" for key in out["replaces"]},
+                                     {f"{turn_tag}-{imp['wish_key']}": imp["en"] for imp in out["impressions"] if imp.get("en")})
+            rejected += structured.reject_readings(intent, out["rejections"])
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
-        if self.vision is not None and vibe.enabled(intent):  # proposed ADR 0027: the feeling also starts the photo search
+        if study:
+            structured.absorb_hypotheses(intent, intent["hypotheses"])
+            structured.absorb_visual(intent, out["visual"])
+        if vibe.enabled(intent) and self.vision is not None:  # proposed ADR 0027: the feeling also starts the photo search
             for imp in out["impressions"]:
                 if imp["wish_key"] in kept and imp.get("en"):
                     vibe.note_text(intent, imp["target_id"], imp["en"], imp["quote"])
@@ -873,6 +955,15 @@ class GraphEngine:
         base = questions.v3_score(view, critique["axis"])
         if base is None:
             return "no_base_score"
+        if structured.on(intent):  # ADR 0030: the move replaces that axis' reading; no gain, no score target
+            reason = structured.critique(intent, view, critique, self._scales())
+            if reason:
+                return reason
+            kind = (view["facts"].get("Type") or [None])[0]
+            intent["critique_note"] = {"target_id": view["target_id"], "axis": critique["axis"], "direction": critique["direction"],
+                                       "base": base, "base_product_id": view["product_id"],
+                                       "kind": value_label("Type", kind) if kind else None}
+            return None
         changed = questions.apply_relative(intent, view["target_id"], scope, view, critique["axis"], critique["direction"],
                                            critique["step"], self._scales(), said=critique.get("quote"))
         if not changed:
@@ -905,7 +996,8 @@ class GraphEngine:
         selection = None
         if signature == intent["fea_signature"]:
             # F1: also refresh when picks share a value on an axis no hypothesis explores.
-            selection = refresh_selection(intent)
+            # ADR 0030 L1/L2: shared values of the picks become hypotheses in code (structured.note_feedback).
+            selection = None if structured.on(intent) else refresh_selection(intent)
             if selection is None:
                 return {"intent": intent}
         intent["fea_signature"] = signature
@@ -936,6 +1028,8 @@ class GraphEngine:
             return {"intent": intent}  # an empty refresh never wipes the current exploration space
         intent["hypotheses"] = hypotheses
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
+        if structured.on(intent):
+            structured.absorb_hypotheses(intent, hypotheses)
         return {"intent": intent}
 
     @staticmethod
@@ -948,7 +1042,7 @@ class GraphEngine:
         if intent.get("rewind"):
             return "retrieve"  # the restored screen is published again as the current set
         if intent.get("compare_mode"):
-            return it.route(intent)
+            return GraphEngine._route_core(intent)
         if intent["event"]["type"] == "answer" and not intent.get("answer_changed"):
             return "hold"  # unsure / skip / switch / an invalid answer keeps the grid
         if (intent["event"]["type"] == "adjust" and intent["event"].get("action") in GraphEngine.PANEL_ACTIONS
@@ -961,6 +1055,12 @@ class GraphEngine:
         if (intent["event"]["type"] == "adjust" and intent["event"].get("action") in GraphEngine.PANEL_ACTIONS
                 and grid_plan.ui_mode() == "chat"):
             return "hold"  # the panel's search button sends the edited conditions
+        return GraphEngine._route_core(intent)
+
+    @staticmethod
+    def _route_core(intent: dict[str, Any]) -> str:
+        if structured.on(intent):  # a later word replaces an earlier one in the state, so required items cannot clash
+            return "retrieve" if intent["targets"] else "ask_clarify"
         return it.route(intent)
 
     def _ask_clarify(self, state: GraphState) -> dict[str, Any]:
@@ -972,6 +1072,10 @@ class GraphEngine:
     def _retrieve(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
         if it.condition(intent) == "B":
+            return {"intent": intent}
+        if structured.on(intent):
+            intent["pool_sizes"] = {t["target_id"]: len(structured.eligible(intent, self._products(intent), t["target_id"]))
+                                    for t in intent["targets"]}
             return {"intent": intent}
         intent["pool_sizes"] = {t["target_id"]: len(grid_plan.eligible(self._products(intent), t["target_id"], intent,
                                                                        it.scope_of(intent))[0]) for t in intent["targets"]}
@@ -1006,6 +1110,12 @@ class GraphEngine:
             intent["all_bad"] = False
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
+        if structured.on(intent):  # ADR 0030 L1/L2: the screen comes straight from the evidence state
+            plan = structured.plan(intent, products, turn, f"{intent['request_id']}:{turn}", self._visual_hooks(intent, products))
+            intent["planned"] = plan
+            intent["anchor"] = None
+            intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
+            return {"intent": intent}
         image_score = None
         if self.vision is not None and grid_plan.ui_mode() == "chat":
             products, image_score = self._vision_terms(intent, products)
@@ -1017,6 +1127,10 @@ class GraphEngine:
         intent["all_bad"] = False
         intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
         return {"intent": intent}
+
+    def _visual_hooks(self, intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
+        """L2's visual complement for the structured core (vision.py). L1 has none: SigLIP is not loaded or called."""
+        return {}
 
     # Weights of the image terms in the converge score (가정, ADR 0026): a "비슷한 옷 보기" anchor dominates, the
     # picks' look nudges, a visual condition the image contradicts pushes down (unsure: a little).
@@ -1235,6 +1349,8 @@ class GraphEngine:
                          if r['product_id'] == card['product_id']), None)
         if card.get("slot") == "kept":
             return None
+        if structured.on(intent):
+            return structured.why(intent, card, similar)
         facts = card.get("facts") or {}
         tid = card["target_id"]
         scope = it.scope_of(intent)
@@ -1303,6 +1419,11 @@ class GraphEngine:
         quotes = intent.pop("impression_note", None)
         if quotes and fresh:
             notices.insert(0, {"kind": "impression", "text": ag.impression_sentence(quotes), "quotes": list(quotes)})
+        # ADR 0030: three different products in the shortlist complete a research task. The user may go on.
+        if (it.condition(intent) and not intent.get("study_done") and conditions.study_done(intent.get("shortlist", []))):
+            intent["study_done"] = True
+            notices.append({"kind": "say", "text": structured.DONE_NOTICE})
+            study.log(intent, {"event": "shortlist_done", "product_ids": [s["product_id"] for s in intent["shortlist"]][:3]})
 
     def _compose_core(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
@@ -1343,13 +1464,16 @@ class GraphEngine:
             intent["top_history"] = (intent["top_history"] + [converge_ids])[-5:]
             intent["converged"] = grid_plan.converged(intent["top_history"], plan["shortage"])
             intent["shortage"] = plan["shortage"]
-            if questions.loop_enabled() and it.asks(intent):  # ADR 0025 B: no hypothesis questions
+            if structured.on(intent):
+                self._structured_question(intent)
+                intent["all_bad"] = False
+            elif questions.loop_enabled() and it.asks(intent):  # ADR 0025 B: no hypothesis questions
                 self._note_top(intent, published["cards"])
                 # The look-alikes the user asked for are shown, not hidden under a new question.
                 if not (intent.get("chat_in") or {}).get("similar"):
                     self._plan_question(intent)
         elif (questions.loop_enabled() and it.asks(intent) and intent["event"].get("type") == "answer" and not intent.get("ask")
-              and intent.get("requeue") and intent["last_grid"]):
+              and intent.get("requeue") and intent["last_grid"] and not structured.on(intent)):
             self._plan_question(intent)  # "모르겠어요" re-asks the axis in an image mode right away
         return {"intent": intent}
 
@@ -1364,6 +1488,20 @@ class GraphEngine:
             used.append(top["product_id"])
             intent.setdefault("trigger", {}).setdefault("base", {"target_id": top["target_id"],
                                                                  "product_id": top["product_id"], "reason": "same_top"})
+
+    def _structured_question(self, intent: dict[str, Any]) -> None:
+        """ADR 0030 L1/L2: at most one question from the evidence state for the screen just published."""
+        if intent.get("ask"):  # a new screen replaces an unanswered question
+            questions.log(intent, {"turn": intent["turn"], "event": "ignored", "question_id": intent["ask"]["question_id"]})
+            self._chat_mark(intent, intent["ask"]["question_id"], {"choice": "closed"})
+            intent["ask"] = None
+        preset = intent.pop("agent_ask", None)
+        if not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():  # look-alikes are shown, not hidden
+            intent["ask"] = structured.plan_question(intent, self._products(intent), self._labels(), preset,
+                                                     self._visual_hooks(intent, []).get("visual"))
+        intent.pop("study_reason", None)
+        intent["show_hint"] = False
+        structured.note_screen(intent, len(intent["last_grid"]["cards"]))
 
     def _plan_question(self, intent: dict[str, Any]) -> None:
         if intent.get("ask"):  # a new grid replaces an unanswered question; ASK_GAP keeps it from coming straight back

@@ -864,7 +864,15 @@ def _value_counts(pool: list[dict[str, Any]], axis: str) -> Counter:
 
 
 def _first_with(pool: list[dict[str, Any]], axis: str, value: str) -> str | None:
-    return next((p["product_id"] for p in pool if value in (p["facts"].get(axis) or [])), None)
+    """The product that shows the value: one with only that value on the axis first, then pool order."""
+    fallback = None
+    for product in pool:
+        values = product["facts"].get(axis) or []
+        if value in values:
+            if len(values) == 1:
+                return product["product_id"]
+            fallback = fallback or product["product_id"]
+    return fallback
 
 
 def _modes(axis: str, values: list[str], pool: list[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
@@ -910,8 +918,10 @@ def study_candidates(state: dict[str, Any], pool: list[dict[str, Any]], target_i
         counts = _value_counts(pool, axis)
         if len([v for v in counts if counts[v]]) < 2:
             continue
-        balance = max(counts.values()) / sum(counts.values())  # product information only: how evenly it splits
-        open_axes.append((balance, -len(counts), axis, [v for v, _ in counts.most_common(MAX_OPTIONS)]))
+        # Product information only (no preference score): how much the axis matters for a garment (IMPORTANCE, a
+        # pilot table) times how evenly the remaining candidates split on it.
+        split = 1.0 - max(counts.values()) / sum(counts.values())
+        open_axes.append((-IMPORTANCE.get(axis, 0.5) * split, -len(counts), axis, [v for v, _ in counts.most_common(MAX_OPTIONS)]))
     open_axes.sort()
     if len(known) >= COMBO_MIN_KNOWN and len(open_axes) >= 2:
         a, b = open_axes[0][2], open_axes[1][2]

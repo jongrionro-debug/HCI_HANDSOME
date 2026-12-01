@@ -743,12 +743,13 @@ class StudyConditionTests(unittest.TestCase):
         self.assertEqual(self.service.state()["graph"]["set_id"], set_id)
         self.assertFalse(any(e["event"] == "ask" for e in self.intent()["question_log"]))
 
-    def test_hard_fea_blocks_the_final_pick_only_where_it_can_be_asked(self):
-        """ADR 0025 B: FEA hypotheses count as "원함" without a question, so a hard FEA need cannot block the pick."""
+    def test_hard_fea_never_blocks_the_final_pick_in_a_study_condition(self):
+        """ADR 0030: B has no FEA layer and L1/L2 keep an unconfirmed reading unconfirmed; neither gates the end of a
+        task. The normal LUMI still asks first (the earlier score loop)."""
         from unittest import mock
-        for condition, ok in (("B", True), ("L2", False)):
+        for condition, ok in (("B", True), ("L1", True), ("L2", True), (None, False)):
             self.start(condition)
-            if condition == "L2":
+            if condition != "B":
                 self.answer_skip()
             pair = self.pick_pair()
             snapshot = self.service.inspect_request(self.service.state()["request"]["id"])["snapshot"]

@@ -172,6 +172,8 @@ class QuestionPolicyTests(unittest.TestCase):
 
     def test_text_only_axes_have_no_image_mode(self):
         pool = [dict(p, facts=p["facts"] | {"Fabric": ["Wool" if i % 2 else "Cotton"]}) for i, p in enumerate(products())]
+        for axis in ("Type", "Color", "Fit"):  # settled axes are not asked; Fabric is among the open ones left
+            prefs.say(self.s, target_id="t", axis=axis, values=["x"], quote="정했어요")
         cand = next(c for c in questions.study_candidates(self.s, pool, "t", SCOPE) if c["axes"] == ["Fabric"])
         self.assertEqual(cand["modes"], ["text_options"])
 
