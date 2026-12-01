@@ -339,6 +339,7 @@ class ConsumerService:
         elif operation == "running":
             operation, error = "stale", _error(StyleMateError("stale_context"))
         active = next((r for r in reversed(snapshot["rounds"]) if r["status"] == "active"), None)
+        plain = bool(self._graph is not None and (self._graph.intent(request_id) or {}).get("condition") == "B")
         if active and operation not in ("running", "stale", "no_results", "error", "blocked"):
             candidate_set = next((s for s in snapshot["candidate_sets"] if s["id"] == active["candidate_set_ref"]["id"]), None)
             try:
@@ -356,7 +357,7 @@ class ConsumerService:
                         if source is not None and source["kind"] == "local":
                             image_url = f"/api/images/{quote(card['image_id'], safe='')}?version={card['image_version']}"
                     result["cards"].append(deepcopy(card) | {"title": record["title"], "image_url": image_url,
-                                                             "facts": self._card_facts(card["product_id"])})
+                                                             "facts": {} if plain else self._card_facts(card["product_id"])})
                 from .hypotheses import load_comparison, public_comparison
                 comparison = load_comparison(self, candidate_set["id"])
                 if comparison and not comparison["answered"]:

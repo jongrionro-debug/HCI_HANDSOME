@@ -11,6 +11,7 @@ other complete callers own their minimal payload and domain output validation.
 from __future__ import annotations
 
 import json
+import base64
 import math
 import socket
 import urllib.error
@@ -703,7 +704,12 @@ class OpenAIResponsesGateway(ModelOperations):
     def complete(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
         return self._complete(instructions, payload, schema, name="lumi_json")
 
-    def _complete(self, instructions: str, data: dict[str, Any], schema: dict[str, Any], *, name: str) -> dict[str, Any]:
+    def complete_with_images(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any],
+                             images: list[dict[str, str]]) -> dict[str, Any]:
+        return self._complete(instructions, payload, schema, name="lumi_json", images=images)
+
+    def _complete(self, instructions: str, data: dict[str, Any], schema: dict[str, Any], *, name: str,
+                  images: list[dict[str, str]] | None = None) -> dict[str, Any]:
         if not isinstance(instructions, str) or not isinstance(data, dict) or not isinstance(schema, dict):
             raise StyleMateError("invalid_input", "JSON conversion requires instructions, payload and schema.")
         try:
@@ -715,6 +721,19 @@ class OpenAIResponsesGateway(ModelOperations):
             raise StyleMateError("invalid_input", "JSON conversion input is invalid or too large.") from None
 
         payload = self._build_payload(instructions, user_input, schema, name)
+        if images:
+            # Only bounded, locally read JPEGs. URLs are never fetched from model output.
+            try:
+                if len(images) > 8 or sum(len(i['data_url']) for i in images) > 6_000_000:
+                    raise ValueError
+                for item in images:
+                    if (set(item) != {'product_id', 'data_url'} or not isinstance(item['product_id'], str)
+                            or len(item['product_id']) > 200 or not item['data_url'].startswith('data:image/jpeg;base64,')):
+                        raise ValueError
+                    base64.b64decode(item['data_url'].split(',', 1)[1], validate=True)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise StyleMateError('invalid_input', 'Invalid image input.') from None
+            self._attach_images(payload, user_input, images)
         headers = self._build_headers()
         try:
             response = self._transport(self.endpoint, headers, payload, self.timeout)
@@ -747,6 +766,13 @@ class OpenAIResponsesGateway(ModelOperations):
         if not isinstance(result, dict):
             raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
         return result
+
+    def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
+        content = [{'type': 'input_text', 'text': text}]
+        for item in images:
+            content += [{'type': 'input_text', 'text': 'Product photo: ' + item['product_id']},
+                        {'type': 'input_image', 'image_url': item['data_url']}]
+        payload['input'] = [{'role': 'user', 'content': content}]
 
     def _build_payload(self, instructions: str, user_input: str, schema: dict[str, Any], name: str) -> dict[str, Any]:
         return {
@@ -859,6 +885,13 @@ class OpenCodeGoChatGateway(OpenAIResponsesGateway):
     """
 
     user_agent = "lumi-memory-prototype/1"
+
+    def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
+        content = [{'type': 'text', 'text': text}]
+        for item in images:
+            content += [{'type': 'text', 'text': 'Product photo: ' + item['product_id']},
+                        {'type': 'image_url', 'image_url': {'url': item['data_url']}}]
+        payload['messages'][1]['content'] = content
 
     def __init__(self, *, endpoint: str, session_id: str | None = None, thinking: bool = False,
                  **options: Any) -> None:

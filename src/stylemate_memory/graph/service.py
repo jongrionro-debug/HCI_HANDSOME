@@ -42,8 +42,17 @@ class GraphBridge:
         self._targets: list[dict[str, Any]] = []
 
     # model thread -------------------------------------------------------
-    def complete(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> Any:
+    def complete(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any],
+                 images: list[dict[str, str]] | None = None) -> Any:
+        if images:
+            method = getattr(self.s.gateway, 'complete_with_images', None)
+            if method is None:
+                raise StyleMateError('context_blocked', '상품 사진을 읽을 수 있는 모델 연결이 필요해요.')
+            return method(instructions, payload, schema, images)
         return self.s.gateway.complete(instructions, payload, schema)
+
+    def product_photo(self, product: dict[str, Any]) -> bytes:
+        return self.s.image(product['image_id'], product['image_version'])[0]
 
     # DB thread helpers ---------------------------------------------------
     def _db(self, function: Any, *args: Any) -> Any:
@@ -120,16 +129,16 @@ class GraphBridge:
                            "bindings": bindings, "created_at": m["created_at"]})
         return result
 
-    def products(self) -> list[dict[str, Any]]:
-        return self._db(self.products_now)
+    def products(self, *, raw: bool = False) -> list[dict[str, Any]]:
+        return self._db(self.products_now, raw)
 
-    def products_now(self) -> list[dict[str, Any]]:
+    def products_now(self, raw: bool = False) -> list[dict[str, Any]]:
         """Product views per request target (garment match), cached per catalog version."""
         def run() -> list[dict[str, Any]]:
             from ..registry import product_fact_statuses
             catalog = self.s._catalog
             version = catalog.current_versions([], [])["catalog_version"]
-            key = f"{version}:{sorted((t['target_id'], t['garment_type']) for t in self._targets)}"
+            key = f"{raw}:{version}:{sorted((t['target_id'], t['garment_type']) for t in self._targets)}"
             if key in self._cache:
                 return self._cache[key]
             records = catalog.export_records()
@@ -143,29 +152,35 @@ class GraphBridge:
                 image_versions.update({i["image_id"]: i["version"] for i in versions["images"]})
             views = []
             for record in records:
-                try:
-                    product_map = catalog.get_product_map(record["product_id"])
-                except Exception:
-                    continue
-                statuses = product_fact_statuses(product_map["registry_version"])
                 facts: dict[str, list[str]] = {}
-                for assertion in product_map["assertions"]:
-                    obs = assertion["observation"]
-                    if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
-                        facts[obs["feature"]] = sorted(obs["values"])
+                if not raw:
+                    try:
+                        product_map = catalog.get_product_map(record["product_id"])
+                    except Exception:
+                        continue
+                    statuses = product_fact_statuses(product_map["registry_version"])
+                    for assertion in product_map["assertions"]:
+                        obs = assertion["observation"]
+                        if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
+                            facts[obs["feature"]] = sorted(obs["values"])
                 image = next((i for i in record["images"][:1] if i["kind"] == "local"), None)
                 price = record["raw_metadata"].get("price_amount")
                 for target in self._targets:
                     if target["garment_type"] != record["garment_type"]:
                         continue
                     views.append({"product_id": record["product_id"], "target_id": target["target_id"],
-                                  "product_map_version": maps.get(record["product_id"], product_map["map_version"]),
+                                  # B uses only the opaque version for shared candidate freshness checks, not PI content.
+                                  "product_map_version": maps.get(record["product_id"]),
                                   "image_id": image["image_id"] if image else None,
                                   "image_version": image_versions.get(image["image_id"]) if image else None,
                                   "facts": facts, "price": price if type(price) is int else None,
                                   "gender": record["raw_metadata"].get("gender"),
                                   # PI v3 shapes (ordinal scores, colour Lab, price_krw) for answer reflection; None before v3.
-                                  "v3": record["raw_metadata"].get("pi_v3")})
+                                  "v3": None if raw else record["raw_metadata"].get("pi_v3"),
+                                  **({"title": record["title"], "description": record.get("description"),
+                                      "brand": record["raw_metadata"].get("brand") or record["raw_metadata"].get("brand_text"),
+                                      "price": _raw_price(record["raw_metadata"]),
+                                      "url": record["source"].get("url")} if raw else {})})
             self._cache = {key: views}
             return views
         return run()
@@ -329,13 +344,21 @@ def _final_view(service: Any, intent: dict[str, Any]) -> dict[str, Any] | None:
     meta = record["raw_metadata"]
     image = next((i for i in record["images"] if i["kind"] == "local"), None)
     # graph_view already runs on the DB thread: products_now() reads inline (products() would wait on itself)
-    view = next((v for v in service._graph_bridge.products_now() if v["product_id"] == product_id), None)
+    plain = it.condition(intent) == "B"
+    view = next((v for v in service._graph_bridge.products_now(raw=plain) if v["product_id"] == product_id), None)
     facts = {a: [value_label(a, v) for v in vals] for a, vals in ((view or {}).get("facts") or {}).items()
              if a in ("Type", "Fit", "Color", "Tone", "Length", "Fabric", "Style")}
     return {"product_id": product_id, "title": record["title"], "brand": meta.get("brand") or meta.get("brand_text"),
-            "price_krw": (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
+            "price_krw": _raw_price(meta) if plain else (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
             "url": record["source"].get("url"), "facts": facts,
             "image_url": f"/api/images/{quote(image['image_id'], safe='')}?version={(view or {}).get('image_version') or 1}" if image else None}
+
+
+def _raw_price(meta: dict[str, Any]) -> int | float | None:
+    value = meta.get("price_amount")
+    if value is None and meta.get("currency") == "KRW":
+        value = meta.get("price_text")
+    return value if type(value) in (int, float) else None
 
 
 def _price_label(price: dict[str, Any]) -> str:
@@ -444,7 +467,8 @@ def _shortlist_view(service: Any, intent: dict[str, Any], last: dict[str, Any]) 
                        "candidate_id": on_screen.get((item["product_id"], item["target_id"])),
                        # Phase 3 detail sheet: brand, price, link
                        "brand": meta.get("brand") or meta.get("brand_text"),
-                       "price_krw": (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
+                       "price_krw": _raw_price(meta) if it.condition(intent) == "B" else
+                           (meta.get("pi_v3") or {}).get("price_krw") or meta.get("price_amount"),
                        "url": record["source"].get("url")})
     return result
 

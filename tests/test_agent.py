@@ -215,37 +215,6 @@ class AgentEngineTests(AgentHarness):
         notices = self.svc.state()["graph"]["notices"]
         self.assertEqual(notices[0]["text"], "'깔끔한' 느낌으로 골라 봤어요.")
 
-    def test_condition_b_maps_words_to_pi_directly(self):
-        """ADR 0025 revision: B offers update_pi only; no FEA need, no hypothesis, no question from "깔끔한"."""
-        seen = {}
-
-        class Baseline(AgentGateway):
-            def complete(self, instructions, payload, schema):
-                if instructions == ag.BASELINE_INSTRUCTIONS:
-                    seen["tools"] = [a["properties"]["name"]["enum"][0]
-                                     for a in schema["properties"]["tools"]["items"]["anyOf"]]
-                    instructions = ag.AGENT_INSTRUCTIONS
-                return super().complete(instructions, payload, schema)
-
-        gateway = Baseline([{"situations": [], "tools": [
-            tool("update_pi", target_id="top", axis="Style", values=["Minimal"], polarity="prefer", strength="soft",
-                 quote="깔끔한", content="깔끔한 옷을 원한다.", applies=REQUEST, price=None),
-            tool("add_impression", target_id="top", quote="깔끔한", content="깔끔한 옷을 원한다.",
-                 fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
-                 hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft", applies=REQUEST)]}])
-        self.service(gateway)
-        self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
-                   "targets": [{"target_id": "top", "garment_type": "Top"}], "text": "깔끔한 상의", "gender": "women",
-                   "situation": None, "condition": "B"})
-        intent = self.intent()
-        self.assertEqual(seen["tools"], ["update_pi"])
-        self.assertEqual(intent["fea_needs"], [])
-        self.assertEqual(intent["hypotheses"], [])
-        self.assertIn(["Minimal"], [w["values"] for w in intent["soft"] if w["feature"] == "Style"])
-        self.assertIn({"tool": "add_impression", "reason": "not_in_condition"}, self.log("agent")[-1]["rejected"])
-        self.assertIsNone(self.svc.state()["graph"]["ask"])
-        self.assertNotIn("other", gateway.calls)  # no separate hypothesis call either
-
     def test_missing_target_means_the_only_item(self):
         gateway = AgentGateway([{"situations": [], "tools": [
             tool("add_impression", target_id=None, quote="깔끔한", content="깔끔한 옷을 원한다.",
