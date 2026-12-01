@@ -415,6 +415,8 @@ try {
         await page.click('.c-next [data-action="explore"]');
         await settle(page);
       }
+      // ADR 0025 decision 5: the seeded 꼭 value enters with the third set and LUMI says it in words
+      assert.ok((await page.locator(".c-thread").textContent()).includes("꼭 원하시는 걸로 이해하고 찾았어요"), "B: seeded value said");
       const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
       assert.ok(await live.count() >= 2, "B: recommendations shown");
       await live.nth(0).click();
