@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LUMI NASA-TLX</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d9dde3; --bg:#ffffff; --soft:#f4f6f8; --pick:#1f4fd1; --pickInk:#fff; --ok:#167a3e; --bad:#b42318; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif; }
+  .wrap { max-width:1240px; margin:0 auto; padding:20px max(3vw,16px) 40px; }
+  h1 { font-size:26px; margin:0 0 4px; letter-spacing:-.02em; }
+  .lead { color:var(--muted); margin:0 0 16px; }
+  .who { display:flex; gap:16px; flex-wrap:wrap; align-items:end; padding:12px 14px; background:var(--soft); border:1px solid var(--line); border-radius:10px; margin-bottom:16px; }
+  .who label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+  .who select { font-size:16px; padding:6px 8px; min-width:120px; }
+  .scales { display:flex; flex-direction:column; gap:10px; }
+  .scale { border:1px solid var(--line); border-radius:10px; padding:10px 14px; min-width:0; }
+  .scale h2 { font-size:17px; margin:0; display:inline; }
+  .scale p { font-size:14px; color:var(--muted); margin:0 0 8px; display:inline; padding-left:8px; }
+  .scale.missing { border-color:var(--bad); }
+  .bar { display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .end { font-size:12px; color:var(--muted); white-space:nowrap; width:84px; flex:none; }
+  .end.r { text-align:right; }
+  .col { display:flex; gap:3px; flex:1; min-width:0; }
+  .col button { all:unset; cursor:pointer; flex:1; min-width:0; text-align:center; font-size:13px; padding:6px 0; border-radius:6px; border:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  @media (max-width:760px) { .end { width:auto; } .bar { flex-wrap:wrap; } .col { order:3; flex-basis:100%; } .col button { font-size:11px; } }
+  .col button:hover { background:var(--soft); }
+  .col button:focus-visible { outline:2px solid var(--pick); outline-offset:1px; }
+  .col button[aria-pressed="true"] { background:var(--pick); color:var(--pickInk); border-color:var(--pick); font-weight:700; }
+  .val { font-weight:700; width:52px; flex:none; text-align:right; }
+  .actions { display:flex; gap:12px; align-items:center; margin-top:18px; flex-wrap:wrap; }
+  .primary { font-size:17px; padding:10px 22px; border-radius:8px; border:0; background:var(--ink); color:#fff; cursor:pointer; }
+  .msg { font-size:15px; }
+  .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  details { margin-top:28px; border-top:1px solid var(--line); padding-top:12px; }
+  summary { cursor:pointer; color:var(--muted); }
+  .tbl { overflow-x:auto; }
+  table { border-collapse:collapse; margin-top:10px; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; white-space:nowrap; }
+  .small { font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>작업 부담 (NASA-TLX)</h1>
+  <p class="lead">방금 사용한 시스템으로 과제를 할 때를 떠올리며, 여섯 항목마다 점수 하나를 눌러 주세요. 왼쪽이 낮고, 오른쪽으로 갈수록 높습니다.</p>
+
+  <div class="who">
+    <label>참가자 ID <select id="pid"></select></label>
+    <label>몇 번째 시스템 <select id="ord"><option value="">선택</option><option>첫 번째</option><option>두 번째</option><option>세 번째</option></select></label>
+  </div>
+
+  <div class="scales" id="scales"></div>
+
+  <div class="actions">
+    <button class="primary" id="save" type="button">저장</button>
+    <span class="msg" id="msg" role="status"></span>
+  </div>
+
+  <details>
+    <summary>진행자용: 저장된 기록과 CSV 내려받기</summary>
+    <div class="actions">
+      <button class="small" id="csv" type="button">CSV 내려받기</button>
+      <span class="msg" id="msg2"></span>
+    </div>
+    <div class="tbl"><table id="rows"></table></div>
+  </details>
+</div>
+<script>
+(function () {
+  var KEY = 'lumi-nasa-tlx-v1';
+  var ITEMS = [
+    ['mental', '정신적 요구', '생각하고 판단하는 데 얼마나 많은 정신적 노력이 필요했나요?', '매우 낮음', '매우 높음'],
+    ['physical', '신체적 요구', '클릭·입력 등 신체적으로 얼마나 힘들었나요?', '매우 낮음', '매우 높음'],
+    ['temporal', '시간적 압박', '과제를 하는 동안 얼마나 서둘러야 한다고 느꼈나요?', '매우 낮음', '매우 높음'],
+    ['performance', '수행도', '과제를 얼마나 성공적으로 해냈다고 생각하나요?', '0 = 완벽히 성공', '100 = 실패'],
+    ['effort', '노력', '그만큼 해내기 위해 얼마나 열심히 노력해야 했나요?', '매우 낮음', '매우 높음'],
+    ['frustration', '좌절감', '얼마나 불안하거나 짜증 나거나 스트레스를 받았나요?', '매우 낮음', '매우 높음']
+  ];
+  var ORDS = ['첫 번째', '두 번째', '세 번째'];
+  var scores = {};
+  var $ = function (id) { return document.getElementById(id); };
+
+  var pid = $('pid');
+  pid.appendChild(new Option('선택', ''));
+  for (var i = 1; i <= 30; i++) { var v = 'P' + (i < 10 ? '0' + i : i); pid.appendChild(new Option(v, v)); }
+
+  function load() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } }
+  function store(rows) { localStorage.setItem(KEY, JSON.stringify(rows)); }
+
+  var wrap = $('scales');
+  ITEMS.forEach(function (it) {
+    var box = document.createElement('section'); box.className = 'scale'; box.id = 's-' + it[0];
+    var h = document.createElement('h2'); h.textContent = it[1]; box.appendChild(h);
+    var p = document.createElement('p'); p.textContent = it[2]; box.appendChild(p);
+    var bar = document.createElement('div'); bar.className = 'bar';
+    var lo = document.createElement('div'); lo.className = 'end'; lo.textContent = it[3]; bar.appendChild(lo);
+    var col = document.createElement('div'); col.className = 'col'; col.setAttribute('role', 'group'); col.setAttribute('aria-label', it[1]);
+    var val = document.createElement('div'); val.className = 'val';
+    for (var s = 0; s <= 100; s += 5) {
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = s; b.dataset.v = s; b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', function (ev) {
+        var btn = ev.currentTarget;
+        col.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', 'false'); });
+        btn.setAttribute('aria-pressed', 'true');
+        scores[it[0]] = Number(btn.dataset.v);
+        box.classList.remove('missing');
+        val.textContent = btn.dataset.v + '점';
+        if ($('msg').className.indexOf('bad') >= 0) $('msg').textContent = '';
+      });
+      col.appendChild(b);
+    }
+    bar.appendChild(col);
+    var hi = document.createElement('div'); hi.className = 'end r'; hi.textContent = it[4]; bar.appendChild(hi);
+    bar.appendChild(val);
+    box.appendChild(bar);
+    wrap.appendChild(box);
+  });
+
+  function clearScores() {
+    scores = {};
+    document.querySelectorAll('.col button').forEach(function (x) { x.setAttribute('aria-pressed', 'false'); });
+    document.querySelectorAll('.val').forEach(function (x) { x.textContent = ''; });
+  }
+
+  function say(el, text, ok) { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+
+  $('save').addEventListener('click', function () {
+    var missing = ITEMS.filter(function (it) { return !(it[0] in scores); });
+    missing.forEach(function (it) { $('s-' + it[0]).classList.add('missing'); });
+    if (!pid.value || !$('ord').value) { say($('msg'), '참가자 ID와 몇 번째 시스템인지 골라 주세요.', false); return; }
+    if (missing.length) { say($('msg'), '아직 고르지 않은 항목: ' + missing.map(function (it) { return it[1]; }).join(', '), false); return; }
+    var rec = { participant: pid.value, order: $('ord').value };
+    var sum = 0;
+    ITEMS.forEach(function (it) { rec[it[0]] = scores[it[0]]; sum += scores[it[0]]; });
+    rec.raw_tlx = Math.round(sum / 6 * 100) / 100;
+    rec.saved_at = new Date().toISOString();
+    var rows = load();
+    var had = rows.some(function (r) { return r.participant === rec.participant && r.order === rec.order; });
+    rows = rows.filter(function (r) { return !(r.participant === rec.participant && r.order === rec.order); });
+    rows.push(rec);
+    try { store(rows); } catch (e) { say($('msg'), '저장하지 못했습니다. 진행자에게 알려 주세요.', false); return; }
+    say($('msg'), rec.participant + ' ' + rec.order + ' 저장했습니다' + (had ? ' (이전 기록을 바꿨습니다)' : '') + '. 진행자 안내를 기다려 주세요.', true);
+    clearScores();
+    var n = ORDS.indexOf(rec.order);
+    $('ord').value = n >= 0 && n < 2 ? ORDS[n + 1] : '';
+    render();
+  });
+
+  var COLS = ['participant', 'order'].concat(ITEMS.map(function (it) { return it[0]; })).concat(['raw_tlx', 'saved_at']);
+  var pending = null;
+  function render() {
+    var t = $('rows'); t.textContent = '';
+    var rows = load().sort(function (a, b) { return (a.participant + a.order).localeCompare(b.participant + b.order); });
+    var hr = t.insertRow(); COLS.concat(['']).forEach(function (c) { var th = document.createElement('th'); th.textContent = c; hr.appendChild(th); });
+    rows.forEach(function (r) {
+      var tr = t.insertRow();
+      COLS.forEach(function (c) { tr.insertCell().textContent = r[c]; });
+      var del = document.createElement('button'); del.type = 'button'; del.className = 'small';
+      var key = r.participant + '|' + r.order;
+      del.textContent = pending === key ? '정말 지우기' : '지우기';
+      del.addEventListener('click', function () {
+        if (pending !== key) { pending = key; render(); return; }
+        store(load().filter(function (x) { return x.participant + '|' + x.order !== key; }));
+        pending = null; render();
+      });
+      tr.insertCell().appendChild(del);
+    });
+    if (!rows.length) { var e = t.insertRow().insertCell(); e.colSpan = COLS.length + 1; e.textContent = '아직 저장된 기록이 없습니다.'; }
+  }
+
+  $('csv').addEventListener('click', function () {
+    var rows = load();
+    if (!rows.length) { say($('msg2'), '내려받을 기록이 없습니다.', false); return; }
+    var esc = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var csv = [COLS.join(',')].concat(rows.map(function (r) { return COLS.map(function (c) { return esc(r[c]); }).join(','); })).join('\n');
+    var url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    var a = document.createElement('a'); a.href = url; a.download = 'lumi-nasa-tlx.csv'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    say($('msg2'), rows.length + '건을 내려받았습니다.', true);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
