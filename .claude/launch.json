@@ -1,0 +1,29 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "lumi",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["PYTHONPATH=src", "STYLEMATE_DB=/private/tmp/lumi-local/memory.sqlite3", "STYLEMATE_CATALOG_DB=/private/tmp/lumi-local/catalog.sqlite3", "STYLEMATE_IMAGE_ROOT=/private/tmp/lumi-local/images", "STYLEMATE_IMAGE_EMBEDDINGS=/private/tmp/lumi-local/embeddings/siglip2-so400m-256.npz", "HF_HUB_OFFLINE=1","/Users/nojonghyeon/.venvs/lumi-graph/bin/python", "-m", "stylemate_memory.consumer", "--provider", "fake", "--port", "8766"],
+      "port": 8766
+    },
+    {
+      "name": "lumi-B",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["PYTHONPATH=src", "LUMI_STUDY_CONDITION=B", "STYLEMATE_DB=/private/tmp/lumi-local/study-B/memory.sqlite3", "STYLEMATE_CATALOG_DB=/private/tmp/lumi-local/catalog.sqlite3", "STYLEMATE_IMAGE_ROOT=/private/tmp/lumi-local/images", "/Users/nojonghyeon/.venvs/lumi-graph/bin/python", "-m", "stylemate_memory.consumer", "--provider", "fake", "--port", "8771"],
+      "port": 8771
+    },
+    {
+      "name": "lumi-L1",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["PYTHONPATH=src", "LUMI_STUDY_CONDITION=L1", "STYLEMATE_DB=/private/tmp/lumi-local/study-L1/memory.sqlite3", "STYLEMATE_CATALOG_DB=/private/tmp/lumi-local/catalog.sqlite3", "STYLEMATE_IMAGE_ROOT=/private/tmp/lumi-local/images", "/Users/nojonghyeon/.venvs/lumi-graph/bin/python", "-m", "stylemate_memory.consumer", "--provider", "fake", "--port", "8772"],
+      "port": 8772
+    },
+    {
+      "name": "lumi-L2",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["PYTHONPATH=src", "LUMI_STUDY_CONDITION=L2", "STYLEMATE_DB=/private/tmp/lumi-local/study-L2/memory.sqlite3", "STYLEMATE_CATALOG_DB=/private/tmp/lumi-local/catalog.sqlite3", "STYLEMATE_IMAGE_ROOT=/private/tmp/lumi-local/images", "/Users/nojonghyeon/.venvs/lumi-graph/bin/python", "-m", "stylemate_memory.consumer", "--provider", "fake", "--port", "8773"],
+      "port": 8773
+    }
+  ]
+}

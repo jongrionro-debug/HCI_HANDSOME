@@ -170,7 +170,9 @@ export async function fetchImage(url, { fetchImpl = fetch, maxBytes = MAX_IMAGE_
   if (u.protocol !== 'https:' || u.username || u.password || (!anyHttpsHost && u.hostname !== 'img.29cm.co.kr')) throw failure('unsupported_image_host');
   const response = await fetchImpl(u.href, { redirect: 'error', headers: { Accept: 'image/png,image/jpeg,image/webp' } });
   if (!response.ok) { await response.body?.cancel?.(); throw failure(`image_http_${response.status}`); }
-  if (!String(response.headers.get('content-type') || '').startsWith('image/')) { await response.body?.cancel?.(); throw failure('image_mime'); }
+  // some img.29cm.co.kr objects carry a wrong content-type (e.g. application/x-www-form-urlencoded); the byte signature below decides
+  const mime = String(response.headers.get('content-type') || '');
+  if (!mime.startsWith('image/') && !/^(application\/(octet-stream|x-www-form-urlencoded)|binary\/octet-stream)?$/.test(mime.split(';')[0].trim())) { await response.body?.cancel?.(); throw failure('image_mime'); }
   if (Number(response.headers.get('content-length')) > maxBytes) { await response.body?.cancel?.(); throw failure('image_too_large'); }
   const buffer = Buffer.from(await response.arrayBuffer());
   if (buffer.length > maxBytes) throw failure('image_too_large');
@@ -232,6 +234,8 @@ async function gotoChecked(page, url, state) {
 
 /** Pants only: bottom seeds without skirts. */
 export const PANTS_SEEDS = SEEDS.filter(s => s.group === 'bottom' && !/스커트/.test(s.name));
+/** Women skirts only. */
+export const SKIRT_SEEDS = SEEDS.filter(s => /스커트/.test(s.name));
 
 async function discover(page, root, intervalMs, state, { seeds = SEEDS, pages = 1, name = 'discovery.json' } = {}) {
   const path = join(root, name);
@@ -363,17 +367,21 @@ export async function main(args = process.argv.slice(2)) {
   const get = (flag, fallback) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : fallback; };
   const outArg = get('--out');
   if (!outArg) {
-    console.log('node scripts/crawl_29cm.mjs --out <저장소 밖 경로> [--per-group 110] [--pants-only] [--gender men|women] [--pages 1] [--new <새 상품 수>] [--limit <상품 방문 상한>] [--interval-ms 2000] [--no-images] [--details [--max-detail 8]] [--headed] [--browser-path <chromium>]');
+    console.log('node scripts/crawl_29cm.mjs --out <저장소 밖 경로> [--per-group 110] [--pants-only | --skirts-only] [--gender men|women] [--pages 1] [--new <새 상품 수> [--skip-ids <ID 목록 파일>]] [--limit <상품 방문 상한>] [--interval-ms 2000] [--no-images] [--details [--max-detail 8]] [--headed] [--browser-path <chromium>]');
     return 2;
   }
   const newOnly = args.includes('--new') ? Number(get('--new')) : null; // count only products not saved before
   const perGroup = newOnly ?? Number(get('--per-group', 110));
   const pantsOnly = args.includes('--pants-only');
+  const skirtsOnly = !pantsOnly && args.includes('--skirts-only');
+  // product ids collected elsewhere (one per line, optional 29cm- prefix); --new skips them like saved products
+  const skipIds = args.includes('--skip-ids')
+    ? new Set((await readFile(get('--skip-ids'), 'utf8')).split('\n').map(s => s.trim().replace(/^29cm-/, '')).filter(Boolean)) : new Set();
   const pages = Math.max(1, Number(get('--pages', 1)));
   const gender = get('--gender', null); // men | women: only that gender's seeds
   if (gender !== null && !['men', 'women'].includes(gender)) { console.error('--gender must be men or women'); return 2; }
-  const runTag = pantsOnly || pages > 1 || gender ? `-${pantsOnly ? 'pants' : 'all'}${gender ? `-${gender}` : ''}-p${pages}` : '';
-  const seeds = (pantsOnly ? PANTS_SEEDS : SEEDS).filter(s => !gender || s.gender === gender);
+  const runTag = pantsOnly || skirtsOnly || pages > 1 || gender ? `-${pantsOnly ? 'pants' : skirtsOnly ? 'skirts' : 'all'}${gender ? `-${gender}` : ''}-p${pages}` : '';
+  const seeds = (pantsOnly ? PANTS_SEEDS : skirtsOnly ? SKIRT_SEEDS : SEEDS).filter(s => !gender || s.gender === gender);
   const limit = Number(get('--limit', Infinity));
   const intervalMs = Math.max(2000, Number(get('--interval-ms', 2000)));
   const browserPath = get('--browser-path', process.env.LUMI_CHROMIUM_PATH || undefined);
@@ -415,6 +423,7 @@ export async function main(args = process.argv.slice(2)) {
         if (state.stopped || visits >= limit || have >= perGroup) break;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
+        if (newOnly !== null && skipIds.has(item.id)) continue;
         const path = join(root, 'products', `${item.id}.json`);
         if (await exists(path)) {
           if (newOnly !== null) continue; // already collected in an earlier run; not part of this quota

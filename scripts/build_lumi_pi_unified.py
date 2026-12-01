@@ -10,8 +10,9 @@ Sources (``--drive``, default ``data/raw/drive``; the extracted Drive zips, name
   2. women knit   lumi_29cm_women_knit_pi_v4/...v4.3...    (PI v4.3, kept as is)
   3. men outer    men_outer_crawling_1000                  (PI v4 rule+model, P-number images mapped to 29CM ids)
   4. PI v3        lumi-pi-v3-catalog + lumi-first-images   (29CM only; skirts move to the v5 skirt group)
-  5. raw only     29cm-men-top 2, json_knit+images_knit, skirt_pi+skirt_images
-     -> v2/v3 rules for tops, v5 rules for skirts, palette colour; still-empty axes come from
+  5. raw only     29cm-men-top 2, json_knit+images_knit, skirt_pi+skirt_images, 29cm-bottom-1000 / 29cm-skirt-1000
+                  (crawl_29cm.mjs --pants-only / --skirts-only output, copied as is)
+     -> v2/v3 rules for tops and bottoms, v5 rules for skirts, palette colour; still-empty axes come from
         fill_pi_unified.py (DeepSeek image+text) via data/raw/fills_unified/<id>.json, merged here as inferred.
 Earlier sources win on a duplicate product id; a v3 skirt is rebuilt as a skirt seeded with its v3 values.
 
@@ -279,6 +280,60 @@ def raw_type(kind: str, sub: str, title: str) -> tuple[str | None, str | None]:
     return "Sweater", None
 
 
+BOTTOM_TYPE = {"쇼트": "Shorts", "데님": "Jeans", "데님 팬츠": "Jeans", "트레이닝": "Sweatpants", "트레이닝 팬츠": "Sweatpants",
+               "레깅스": "Leggings", "슬림": "Trousers", "슬림 팬츠": "Trousers", "스트레이트": "Trousers",
+               "스트레이트 팬츠": "Trousers", "와이드": "Trousers", "와이드 팬츠": "Trousers", "슬랙스": "Trousers",
+               "부츠컷": "Trousers", "코튼 팬츠": "Trousers"}
+BOTTOM_SILHOUETTE = {"스트레이트": "Straight", "스트레이트 팬츠": "Straight", "와이드": "Wide", "와이드 팬츠": "Wide",
+                     "부츠컷": "Flare"}
+BOTTOM_FIT = {"슬림": "Slim", "슬림 팬츠": "Slim"}
+SHORTS = v2._rx("shorts", "short pants", "bermuda", "쇼츠", "숏팬츠", "숏 팬츠", "반바지", "하프팬츠", "하프 팬츠", "버뮤다")
+JEANS = v2._rx("jeans", "denim", "데님", "청바지")
+SWEATPANTS = v2._rx("jogger", "sweatpants", "track pants", "training", "조거", "트레이닝", "스웨트팬츠", "스웨트 팬츠", "트랙 팬츠")
+LEGGINGS = v2._rx("leggings", "레깅스")
+CROPPED_TITLE = v2._rx("cropped", "crop", "ankle", "크롭", "앵클", "9부", "8부")
+
+
+def bottom_type(sub: str, title: str) -> str | None:
+    """Shorts in any small category win; 기타 팬츠 is decided by the title or left for the model."""
+    if SHORTS.search(title):
+        return "Shorts"
+    if sub == "쇼트" and CROPPED_TITLE.search(title):  # ankle/cropped trousers also listed under 쇼트
+        return "Trousers"
+    if sub in BOTTOM_TYPE:
+        return BOTTOM_TYPE[sub]
+    for rx, value in ((LEGGINGS, "Leggings"), (SWEATPANTS, "Sweatpants"), (JEANS, "Jeans")):
+        if rx.search(title):
+            return value
+    return None
+
+
+def bottom_rules(p: dict[str, Any], image: Path) -> dict[str, Any]:
+    sub, title, seller = p["discovered_from"]["small"], p["title"], seller_text(p)
+    pi: dict[str, Any] = {}
+    type_value = bottom_type(sub, title)
+    if type_value:
+        pi["Type"] = v2.slot([type_value], "confirmed" if BOTTOM_TYPE.get(sub) == type_value else "derived",
+                             "subcategory" if BOTTOM_TYPE.get(sub) == type_value else "title_keyword", [sub, title])
+    if sub in BOTTOM_SILHOUETTE and type_value != "Shorts":
+        pi["Silhouette"] = v2.slot([BOTTOM_SILHOUETTE[sub]], "confirmed", "subcategory", [sub])
+    if sub in BOTTOM_FIT:
+        pi["Fit"] = v2.slot([BOTTOM_FIT[sub]], "derived", "subcategory", [sub])
+    if type_value == "Shorts":
+        pi["Length"] = v2.slot(["Shorts"], "confirmed" if sub == "쇼트" else "derived", "subcategory_or_title", [sub, title])
+    elif CROPPED_TITLE.search(title):
+        pi["Length"] = v2.slot(["Cropped"], "confirmed", "title_keyword", [title])
+    v2.fill_common(pi, type_value, seller)
+    record = {"id": p["product_id"], "source": "29cm", "source_product_id": p["product_id"], "group": "bottom",
+              "gender": p.get("gender"), "title": title, "brand": p.get("brand"), "image": image.name,
+              "url_handle": p["url"], "price": {"amount": p["price"].get("amount"), "currency": "KRW"}, "pi": pi}
+    converted = v3.convert(record, seller, None)["pi"]  # Weight, Style split, Fit/Length scores
+    for axis in ("Color", "Tone"):
+        converted.pop(axis, None)
+    converted.update(colour_slots(image, "bottom", ((p.get("pi") or {}).get("Color") or {}).get("value") or ""))
+    return converted
+
+
 def first_image(base: Path, product: dict[str, Any], pid: str) -> Path | None:
     for image in product.get("images") or []:
         if image.get("local_path") and (base / image["local_path"]).exists():
@@ -297,9 +352,11 @@ def raw_products(drive: Path) -> list[tuple[str, Path, dict[str, Any]]]:
     out = []
     sets = [("top_m", drive / "29cm-men-top 2/29cm-men-top", drive / "29cm-men-top 2/29cm-men-top/products"),
             ("knit_m", drive / "images_knit", drive / "json_knit"),
-            ("skirt", drive / "skirt_images", drive / "skirt_pi/products")]
+            ("skirt", drive / "skirt_images", drive / "skirt_pi/products"),
+            ("bottom", drive / "29cm-bottom-1000", drive / "29cm-bottom-1000/products"),
+            ("skirt", drive / "29cm-skirt-1000", drive / "29cm-skirt-1000/products")]
     for kind, image_base, product_dir in sets:
-        for path in sorted(product_dir.glob("*.json")):
+        for path in sorted(product_dir.glob("*.json")) if product_dir.exists() else []:
             p = json.loads(path.read_text(encoding="utf-8"))
             if p["product_id"] in seen:
                 continue
@@ -422,15 +479,19 @@ def collect(drive: Path, fills_dir: Path | None) -> tuple[list[dict[str, Any]], 
         if image is None:
             excluded["no_image"].append(f"{pid} ({kind})")
             continue
-        group = "skirt" if kind == "skirt" else "top"
+        group = {"skirt": "skirt", "bottom": "bottom"}.get(kind, "top")
         seed = v3_skirts.pop(pid, None)
-        origin = {"top_m": "29cm-men-top 2", "knit_m": "json_knit+images_knit", "skirt": "skirt_pi+skirt_images"}[kind]
+        origin = {"top_m": "29cm-men-top 2", "knit_m": "json_knit+images_knit", "skirt": "skirt_pi+skirt_images",
+                  "bottom": "29cm-bottom-1000"}[kind] if base.name != "29cm-skirt-1000" else "29cm-skirt-1000"
         rec = base_record(p["product_id"], group, p.get("gender"), p["title"], p.get("brand"),
                           {"amount": p["price"].get("amount"), "currency": p["price"].get("currency") or "KRW"},
                           image, origin, "raw-29cm-category-v1")
         if seed:
             rec["origin"]["v3_seed"] = True
-        rec["pi"] = skirt_rules(p, image, seed["pi"] if seed else None) if group == "skirt" else top_rules(kind, p, image)
+        if group == "skirt":
+            rec["pi"] = skirt_rules(p, image, seed["pi"] if seed else None)
+        else:
+            rec["pi"] = bottom_rules(p, image) if group == "bottom" else top_rules(kind, p, image)
         rec["seller_text"] = seller_text(p)
         by_id[pid] = rec
         raw_ids.add(pid)
