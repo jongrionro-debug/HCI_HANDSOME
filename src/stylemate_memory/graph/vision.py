@@ -120,6 +120,117 @@ def style_prompt(value: str) -> str:
     return f"a photo of {value.lower()} style clothing"
 
 
+# --- ADR 0030 L2: the visual complement of the structured core (L1 never reaches this code) ---------------------
+# Four paths, each counted when it really contributed to a turn (conditions.VISUAL["paths"]):
+#   similar           closeness to the "비슷한 옷" reference photos, or to the photos picked so far
+#   feeling           a said feeling's visual description against product photos (ordering, and a PI reading)
+#   no_common_pi      two or more picks without a shared PI value: the Style word closest to their photos
+#   visual_condition  an out-of-PI look ("큰 로고 없는"): yes / no / unsure per product
+# SigLIP never adds to a preference score. It orders products inside one state tier, judges looks with an explicit
+# "unsure", and proposes hypotheses that stay unconfirmed until the user answers.
+
+def coverage(vision: "Vision | None", products: list[dict[str, Any]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], bool]:
+    """(catalog image versions, the ones with a vector, text encoder present) for conditions.readiness."""
+    catalog = [(p["image_id"], str(p["image_version"])) for p in products if p.get("image_id")]
+    if vision is None:
+        return catalog, [], False
+    embedded = [(p["image_id"], str(p["image_version"])) for p in products if p.get("image_id") and vision.vector(p) is not None]
+    return catalog, embedded, vision._encode is not None
+
+
+def style_guess(vision: "Vision", picks: list[dict[str, Any]], styles: list[str]) -> str | None:
+    """no_common_pi: the Style value whose phrase is clearly closest to the picked photos' centroid."""
+    return vision.closest_word(vision.centroid(picks), {s: style_prompt(s) for s in styles})
+
+
+def feeling_readings(vision: "Vision", pool: list[dict[str, Any]], english: str, skip_axes: set[str],
+                     policy: dict[str, Any]) -> list[dict[str, Any]]:
+    """feeling: which PI value the products that look most like the feeling share far more than the rest do.
+
+    The photos nearest to the description are read through their catalog PI ("깔끔한" -> mostly Regular fit), so
+    the reading is a product fact about look-alikes, never a text-to-text guess. Returns [{axis, value, share, base}].
+    """
+    vecs = vision.text([f"a photo of {english}"])
+    scored = [(vision.cosine(p, vecs[0]), p) for p in pool] if vecs else []
+    scored = sorted(((c, p["product_id"], p) for c, p in scored if c is not None), reverse=True)
+    top_n = max(3, min(policy["feeling_top"], len(scored) // 4))
+    if len(scored) < 2 * top_n:
+        return []
+    top = [p for _, _, p in scored[:top_n]]
+    found = []
+    for axis in sorted({a for p in top for a in p["facts"]} - skip_axes):
+        counts = {}
+        for product in top:
+            for value in product["facts"].get(axis) or []:
+                counts[value] = counts.get(value, 0) + 1
+        for value, count in counts.items():
+            share = count / top_n
+            base = sum(1 for _, _, p in scored if value in (p["facts"].get(axis) or [])) / len(scored)
+            if share >= policy["feeling_min_share"] and share - base >= policy["feeling_min_lift"]:
+                found.append({"axis": axis, "value": value, "share": round(share, 3), "base": round(base, 3)})
+    found.sort(key=lambda f: (-(f["share"] - f["base"]), f["axis"], f["value"]))
+    seen: set[str] = set()
+    out = []
+    for reading in found:  # the strongest value per axis, a few axes at most
+        if reading["axis"] not in seen and len(out) < policy["feeling_max_axes"]:
+            seen.add(reading["axis"])
+            out.append(reading)
+    return out
+
+
+def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
+    """The hooks structured.plan passes to grid.plan_from_state for one L2 turn: visual, within, similar, plus
+    notes (which cards a feeling or the picked photos put first) and used (the paths that really ran)."""
+    from . import preferences as prefs
+    from . import structured, vibe
+    state, sc = prefs.ensure(intent), structured.scope(intent)
+    used: list[str] = []
+    notes: dict[str, dict[str, Any]] = {}
+    fits: dict[str, dict[str, float]] = {}
+    pools: dict[str, list[dict[str, Any]]] = {}
+    by_key = {(p["product_id"], p["target_id"]): p for p in products}
+    for target in intent["targets"]:
+        tid = target["target_id"]
+        pools[tid] = structured.pool(intent, products, tid)
+        said = [i for bucket in structured.SETTLED for i in prefs.active(state, bucket, tid, sc, kind="feeling") if i.get("en")]
+        picks = [by_key[(s["product_id"], tid)] for s in intent.get("shortlist", [])
+                 if s["target_id"] == tid and (s["product_id"], tid) in by_key]
+        fits[tid], parts = vibe.blend(vision, pools[tid], [i["en"] for i in said], picks)
+        used += ["feeling"] * parts["text"] + ["similar"] * parts["photo"]
+        if parts["lead"]:
+            top = sorted(fits[tid], key=lambda pid: (-fits[tid][pid], pid))[:vibe.TOP_WHY]
+            notes[tid] = {"top": top, "lead": parts["lead"], "quote": said[-1]["quote"] if parts["text"] else None}
+    verdicts: dict[str, dict[str, str] | None] = {}
+    anchor = intent.get("anchor")
+    members = [by_key[(m["product_id"], m["target_id"])] for m in ((anchor.get("group") or [anchor]) if anchor else [])
+               if (m["product_id"], m["target_id"]) in by_key]
+    centre = vision.centroid(members) if members else None
+    if centre is not None:
+        used.append("similar")
+
+    def visual(product: dict[str, Any], item: dict[str, Any]) -> str:
+        if item.get("kind") != "visual":
+            return "unknown"  # an abstract feeling orders candidates (within); it is never a yes/no fact
+        if item["id"] not in verdicts:
+            present, absent = visual_prompts({"en": item.get("en"), "target": item.get("text")})
+            verdicts[item["id"]] = vision.verdicts(pools.get(product["target_id"], []), present, absent)
+            if verdicts[item["id"]] is not None:
+                used.append("visual_condition")
+        verdict = (verdicts[item["id"]] or {}).get(product["product_id"], UNSURE)
+        if verdict == UNSURE:
+            return "unknown"  # unsure is not a pass
+        return "match" if (verdict == YES) == (item.get("polarity") != "avoid") else "violate"
+
+    def within(product: dict[str, Any]) -> float:
+        return fits.get(product["target_id"], {}).get(product["product_id"], 0.0)
+
+    def similar(product: dict[str, Any], _reference: dict[str, Any]) -> float:
+        return vision.cosine(product, centre) or 0.0
+
+    return {"visual": visual, "within": within if any(fits.values()) else None,
+            "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model}
+
+
 def load(path: str | os.PathLike[str] | None = None, text_encoder: Callable[[list[str]], Any] | None = None) -> Vision | None:
     """Vision from STYLEMATE_IMAGE_EMBEDDINGS, or None when anything needed is missing."""
     path = path or os.environ.get("STYLEMATE_IMAGE_EMBEDDINGS")

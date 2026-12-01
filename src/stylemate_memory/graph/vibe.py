@@ -166,6 +166,36 @@ def _text_vector(vision: Any, phrases: list[str]) -> Any | None:
     return mean / norm if norm else None
 
 
+def blend(vision: Any, pool: list[dict[str, Any]], english: list[str],
+          picks: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, Any]]:
+    """ADR 0030 L2: the same standardized blend for one item's products, from plain inputs (no intent state, no
+    passed-photo term: a product the user did not pick is never counted against its look-alikes).
+
+    Returns ({product_id: fit}, parts) with parts = {"text": bool, "photo": bool, "lead": "text" | "photo" | None}:
+    which of the two really went into the fit, and which one weighs at least half.
+    """
+    np = vision.np
+    keep = [(p, v) for p in pool if (v := vision.vector(p)) is not None]
+    nothing = {"text": False, "photo": False, "lead": None}
+    if len(keep) < 2:
+        return {}, nothing
+    matrix = np.stack([v for _, v in keep]).astype(np.float32)
+    c_pos = vision.centroid(picks[-RECENT:]) if picks else None
+    n = len(picks) if c_pos is not None else 0
+    t_vec = _text_vector(vision, english)
+    k = TEXT_K if t_vec is not None else 0.0
+    if not (k or n):
+        return {}, nothing
+    score = np.zeros(len(keep), dtype=np.float32)
+    if k:
+        score += k * _fit(np, matrix, t_vec)
+    if n:
+        score += n * _fit(np, matrix, c_pos)
+    score /= k + n
+    return ({p["product_id"]: float(s) for (p, _), s in zip(keep, score)},
+            {"text": bool(k), "photo": bool(n), "lead": "text" if k and k / (k + n) >= 0.5 else "photo"})
+
+
 def rank(vision: Any, intent: dict[str, Any], products: list[dict[str, Any]]) -> tuple[dict[tuple[str, str], float], dict[str, Any]]:
     """Vibe score per (product_id, target_id) and the panel summary (mood words, example photos, top cards)."""
     np = vision.np

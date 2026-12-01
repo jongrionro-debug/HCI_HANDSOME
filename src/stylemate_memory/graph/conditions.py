@@ -33,14 +33,17 @@ PROFILES = {
     FINAL: Profile(FINAL, structured=True, vision=True, panel=True, memory=False, agent="structured"),
 }
 
-# L2 visual complement, a pilot assumption fixed here (ADR 0030 decision 4). SigLIP never adds to a preference
-# score: it orders candidates only inside one state tier, fills a tier that is short, and judges out-of-PI looks
-# with an explicit "unsure" band.
+# L2 visual complement, pilot assumptions fixed here (ADR 0030 decision 4). SigLIP never adds to a preference
+# score: it orders candidates only inside one state tier, judges out-of-PI looks with an explicit "unsure"
+# (vision.YES_Z / NO_Z, calibrated in ADR 0026), and proposes readings that stay unconfirmed hypotheses.
 VISUAL = {
     "version": "visual-pilot-1",
     "paths": ("similar", "no_common_pi", "feeling", "visual_condition"),
-    "condition_margin": 0.02,  # |sim(look) - sim(not look)| below this -> unknown, never "match"
-    "style_min_picks": 2,      # photo-centroid Style hypothesis only from two or more same-target picks
+    "style_min_picks": 2,       # photo-centroid Style hypothesis only from two or more same-item picks
+    "feeling_top": 30,          # a feeling is read from the PI of this many nearest photos (at most a quarter of the pool)
+    "feeling_min_share": 0.5,   # ... a value at least half of them have
+    "feeling_min_lift": 0.25,   # ... and that is this much more common among them than in the whole pool
+    "feeling_max_axes": 2,      # at most this many readings per feeling
 }
 
 

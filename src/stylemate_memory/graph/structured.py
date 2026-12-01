@@ -30,6 +30,7 @@ from .situations import matchable
 CONDITIONS = ("L1", "L2")
 SETTLED = ("required_constraints", "confirmed_preferences")
 OPEN_KINDS = ("open", "combo")  # proactive questions: capped per request (questions.PROACTIVE_LIMIT)
+NOT_READY = "이 조건에 필요한 사진 임베딩이 준비되지 않았어요. 진행자에게 알려 주세요."
 DONE_NOTICE = "후보함에 3벌이 모였어요. 더 둘러봐도 되고, 위의 마치기를 눌러 끝내도 돼요."
 
 
@@ -338,6 +339,9 @@ def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | No
             return f"고르신 옷들의 사진에서 본 {value_label(hyp['axis'], value)}"
     if card.get("slot") == "contrast":
         return "다른 느낌도 하나 넣어 봤어요"
+    note = (intent.get("study_visual") or {}).get(tid) or {}  # L2 only: what the photos put first inside a tier
+    if card["product_id"] in note.get("top", []):
+        return f"‘{note['quote']}’ 느낌" if note.get("lead") == "text" and note.get("quote") else "고르신 옷들과 느낌이 비슷해요"
     return None
 
 
