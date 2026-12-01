@@ -138,7 +138,7 @@ class CandidateOrderTests(unittest.TestCase):
             hid = prefs.suppose(self.s, target_id="t", axis="Style", values=["Minimal"], source="text")
             result = plan(self.s)
             cands = questions.study_candidates(self.s, products(), "t", SCOPE)
-            q = questions.study_choose(cands, {"candidate_id": cands[0]["id"], "mode": "text_options"},
+            q = questions.study_choose(cands, {"candidate_id": cands[0]["id"], "mode": "photo_chips"},
                                        questions.study_pace([]), with_cards=True)
             questions.study_answer(self.s, q, {"choice": "options", "values": ["Minimal"]}, scope=SCOPE, turn=1)
         self.assertEqual(len(result["cards"]), 4)
@@ -155,7 +155,7 @@ class QuestionPolicyTests(unittest.TestCase):
         cands = questions.study_candidates(self.s, products(), "t", SCOPE)
         self.assertEqual(cands[0]["kind"], "check")
         self.assertEqual([c["axes"] for c in cands if c["kind"] == "check"], [["Style"]])
-        self.assertIn("select_images", cands[0]["modes"])
+        self.assertEqual(cands[0]["modes"], ["photo_chips", "text_options"])
         self.assertEqual(cands[0]["values"][0], "Minimal")
 
     def test_sparse_state_asks_one_open_axis_and_combos_wait(self):
@@ -167,7 +167,7 @@ class QuestionPolicyTests(unittest.TestCase):
         kinds = [c["kind"] for c in questions.study_candidates(self.s, products(), "t", SCOPE)]
         self.assertEqual(kinds[0], "combo")
         combo = questions.study_candidates(self.s, products(), "t", SCOPE)[0]
-        self.assertEqual(combo["modes"], ["select_images"])
+        self.assertEqual(combo["modes"], ["explain_images"])
         self.assertEqual(len(set(combo["image_options"].values())), len(combo["values"]))
 
     def test_text_only_axes_have_no_image_mode(self):
@@ -205,6 +205,27 @@ class QuestionPolicyTests(unittest.TestCase):
         self.assertEqual(json.dumps(self.s["confirmed_preferences"]), before)  # skip is not a dislike
         again = [c["axes"] for c in questions.study_candidates(self.s, products(), "t", SCOPE)]
         self.assertNotIn(open_q["axes"], again)  # a skipped axis is not asked again in this scope
+
+    def test_shared_values_of_the_picks_are_asked_as_reason_chips(self):
+        a = prefs.suppose(self.s, target_id="t", axis="Type", values=["Knit"], source="common_pi")
+        b = prefs.suppose(self.s, target_id="t", axis="Color", values=["Beige"], source="common_pi")
+        c = prefs.suppose(self.s, target_id="t", axis="Style", values=["Minimal"], source="common_pi")
+        self.assertNotIn("reason", [x["kind"] for x in questions.study_candidates(self.s, products(), "t", SCOPE,
+                                                                                    reason_ids=[a])])  # one value: a check
+        reason = questions.study_candidates(self.s, products(), "t", SCOPE, reason_ids=[a, b, c])[0]
+        self.assertEqual((reason["kind"], reason["modes"], reason["values"]), ("reason", ["reason_chips"], [a, b, c]))
+        changed = questions.study_answer(self.s, reason, {"choice": "options", "values": [a, b], "strengths": {a: "only"}},
+                                         scope=SCOPE, turn=2)
+        self.assertEqual([prefs.find(self.s, i)[0] for i in changed], ["required_constraints", "confirmed_preferences"])
+        self.assertEqual(prefs.find(self.s, c)[1]["status"], "active")  # not picked is not a dislike
+
+    def test_narrowing_a_reading_keeps_only_the_picked_value(self):
+        hid = prefs.suppose(self.s, target_id="t", axis="Style", values=["Minimal", "Classic"], source="text")
+        check = next(c for c in questions.study_candidates(self.s, products(), "t", SCOPE) if c["kind"] == "check")
+        changed = questions.study_answer(self.s, check, {"choice": "options", "values": ["Minimal"]}, scope=SCOPE, turn=2)
+        self.assertEqual(prefs.find(self.s, changed[0])[1]["values"], ["Minimal"])
+        self.assertEqual(prefs.find(self.s, hid)[1]["status"], "superseded")
+        self.assertEqual(self.s["rejected_interpretations"], [])
 
     def test_a_combo_pick_only_proposes_hypotheses(self):
         prefs.say(self.s, target_id="t", axis="Type", values=["Knit"], quote="니트")

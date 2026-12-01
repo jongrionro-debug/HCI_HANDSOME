@@ -42,7 +42,8 @@ class Item(TypedDict, total=False):
     values: list[str]                # PI values (kind pi)
     polarity: Literal["prefer", "avoid"]
     price: dict[str, Any] | None     # {"op", "min_krw", "max_krw"} (kind price)
-    text: str | None                 # the feeling / look in the user's words or its English description
+    text: str | None                 # the feeling / look in the user's words
+    en: str | None                   # its English visual description (L2 image search), None when not visual
     quote: str                       # the user's words this item rests on ("" for a pure system reading)
     evidence_refs: list[str]         # input / observation / question ids
     origin: Literal["user", "system"]
@@ -189,16 +190,19 @@ def say_price(state: dict[str, Any], *, target_id: str | None, op: str, min_krw:
 
 def say_feeling(state: dict[str, Any], *, target_id: str | None, text: str, quote: str, evidence: Iterable[str] = (),
                 scope: dict[str, str] | None = None, visual: bool = False, required: bool = False,
-                polarity: str = "prefer", turn: int = 0) -> str:
+                polarity: str = "prefer", en: str | None = None, turn: int = 0) -> str:
     """An abstract wish ("단정하지만 딱딱하지 않게") or an out-of-PI look ("작은 로고"), kept in the user's words even
-    when no PI value fits. L1 records and asks about it; only L2 may rank by it (visual complement)."""
+    when no PI value fits. L1 records and asks about it; only L2 may rank by it (visual complement).
+    en = the model's short English description of how it looks (the L2 image search starts from it); None when
+    the wish is not visual."""
     if not text.strip():
         raise StateError("a feeling needs its text")
     if polarity not in POLARITIES:
         raise StateError(f"unknown polarity {polarity}")
     kind = "visual" if visual else "feeling"
     item = _base(state, "req" if required else "pref", target_id=target_id, scope=scope, quote=quote, evidence=evidence,
-                 origin="user", turn=turn) | {"kind": kind, "text": text, "polarity": polarity}
+                 origin="user", turn=turn) | {"kind": kind, "text": text, "polarity": polarity,
+                                              "en": en.strip()[:120] if isinstance(en, str) and en.strip() else None}
     state["required_constraints" if required else "confirmed_preferences"].append(item)
     return item["id"]
 
