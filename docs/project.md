@@ -281,7 +281,6 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 | STYLEMATE_PROFILE_REWRITE | graph 종료 요약 뒤 프로필 다시 쓰기. 기본 on, `off`면 고른 문장을 그대로 두고 다시 묻지 않음 |
 | STYLEMATE_UI | graph 엔진의 소비자 화면. 기본 `chat`(채팅형, 추천 4장), `grid`면 이전 8장 그리드 화면. 서버는 화면이 보여 주는 장수만 발행한다(아래 [채팅형 화면](#채팅형-화면)) |
 | LUMI_STUDY_CONDITION | 실험 조건 기본값 `B / L1 / L2`([ADR 0025](adr/0025-rq-and-three-condition-study.md)). 없으면 일반 LUMI(L2와 같은 화면). 페이지 주소 `?condition=B|L1|L2`가 요청마다 이 값보다 우선한다 |
-| LUMI_STUDY_SEED_TURN | 실험 조건에서 심어 둔 오해를 넣는 시점(이 번호의 추천 묶음 뒤, 기본 `2`). `0`이면 넣지 않는다 |
 | STYLEMATE_VIBE | 느낌 층([ADR 0027](adr/0027-vibe-layer.md), 제안). 기본 on이고 이미지 벡터가 있는 채팅의 일반 LUMI에서만 동작한다. `off`면 ADR 0026의 후보함 중심 항 그대로 |
 | STYLEMATE_VIBE_NEG | 느낌 층에서 [다른 방향으로 보기] 카드와 닮은 옷을 깎는 세기 γ. 기본 0(시뮬레이션에서 손해), 파일럿 시험용 |
 | STYLEMATE_QUESTION_LOOP | graph 엔진의 질문 루프([questions.py](../src/stylemate_memory/graph/questions.py), [ADR 0020](adr/0020-question-loop-v1.md)). 기본 on, `off`면 질문 없이 그리드만 쓴다 |
@@ -381,9 +380,9 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
   | L2 LUMI 전체 | L1 + 우측 이해 패널(빼기·고정·추정 확인). 지금 채팅 화면이 L2다 |
 
 - **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
-- **심어 둔 오해:** 세 조건 모두 `LUMI_STUDY_SEED_TURN`(기본 2)번째 묶음 뒤에 사용자가 건드리지 않은 축(색 → 무늬 → 핏)의 값 하나를 "꼭"으로 넣는다. 고른 옷에 없는 값이고 지금 후보의 10~50%를 남기는 값이다. 다음 묶음에 반영하고 "…도 꼭 원하시는 걸로 이해하고 찾았어요."라고 말한다. L2는 패널의 "꼭"에도 보인다. 패널 빼기·꼭에서 내리기(L2), 같은 축을 글로 다시 말하기(모든 조건), 되돌리기를 수정으로 기록한다. 의도 카드와 겹치지 않는지는 분석 때 확인하고, 과제 뒤 디브리핑한다([graph/study.py](../src/stylemate_memory/graph/study.py), [#65](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/65)).
-- **지표 추출:** 요청마다 입력·패널 조작·오해 투입과 수정을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
-- **측정:** RQ1은 최종 상품의 의도 적합도(참가자 평정, 의도 카드 PI 만족 비율)·구체화·이해받는 느낌·Raw NASA-TLX와 가설 확인·기각 비율·턴 수. RQ2는 오해 발견률·수정 시간·통제감·투명성·신뢰와 L2 패널 조작 로그. 공통으로 SUS와 짧은 인터뷰.
+- **심어 둔 오해:** 쓰지 않는다(2026-12-01 사용자 결정, ADR 0025 결정 5 정정). 시스템은 사용자가 말하지 않은 값을 일부러 넣지 않는다.
+- **지표 추출:** 요청마다 입력·패널 조작을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
+- **측정:** RQ1은 최종 상품의 의도 적합도(참가자 평정, 의도 카드 PI 만족 비율)·구체화·이해받는 느낌·Raw NASA-TLX와 가설 확인·기각 비율·턴 수. RQ2는 통제감·투명성·신뢰와 L2 패널 조작 로그. 오해 발견률·수정 시간을 대신할 RQ2 주 지표는 다시 정해야 한다(미정). 공통으로 SUS와 짧은 인터뷰.
 - **분석:** 계획한 비교 B↔L1, L1↔L2. Wilcoxon 부호 순위(발견률은 McNemar)·효과크기·측정 묶음별 Holm 보정, 인터뷰 주제 분석.
 
 보고서 원문(2장·4~5장)의 RQ·ChatGPT+Musinsa Baseline·과제·측정 계획은 보존된 원문으로만 읽는다. 메모리 기능과 동의·삭제 계약은 시스템에 남고 이번 연구에서 평가하지 않는다.
@@ -439,11 +438,11 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
-| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·오해 주입([#65](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/65))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. 실제 DeepSeek로 조건별 대화 확인, 오해 시점·값 확정, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
+| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. RQ2 주 지표 재정의, 실제 DeepSeek로 조건별 대화 확인, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
 | Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022·0023이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
 ### 지금 할 일 (2026-12-01 기준)
 
-RQ와 3조건 설계([ADR 0025](adr/0025-rq-and-three-condition-study.md))에 맞춰 실험 조건([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)), 심어 둔 오해([#65](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/65)), 지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))이 들어갔다. 다음은 추천 품질 확인(SigLIP2 검수·실제 모델 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56), 가상 사용자 오프라인 평가 [#51](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/51))과 연구 준비(시나리오·의도 카드·설문·동의서, 실제 DeepSeek 파일럿)다. 기능 개선 [#57](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/57)과 팀 논의 [#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)·[#58](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/58)은 함께 진행한다.
+RQ와 3조건 설계([ADR 0025](adr/0025-rq-and-three-condition-study.md))에 맞춰 실험 조건([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))과 지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))이 들어갔다. 심어 둔 오해는 쓰지 않기로 해 RQ2 주 지표를 다시 정해야 한다. 다음은 추천 품질 확인(SigLIP2 검수·실제 모델 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56), 가상 사용자 오프라인 평가 [#51](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/51))과 연구 준비(시나리오·의도 카드·설문·동의서, 실제 DeepSeek 파일럿)다. 기능 개선 [#57](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/57)과 팀 논의 [#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)·[#58](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/58)은 함께 진행한다.
 
 미결정: 실행 사전에 아우터 포함 여부, 참가자(18 또는 24명) 모집 시점.
