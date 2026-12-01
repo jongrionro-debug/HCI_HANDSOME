@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fill still-empty PI axes of the raw-only products of the unified map with DeepSeek over the first image + seller text.
 
-Reads the rule-only records of build_lumi_pi_unified.py (men tops, men knit, skirts; Color/Tone already come from the
+Reads the rule-only records of build_lumi_pi_unified.py (men tops, men knit, skirts, bottoms; Color/Tone already come from the
 palette) and asks, once per product, only for the empty applicable axes with that group's allowed values
 (schema lumi-pi-v5.1). Visual axes need a short visual evidence note; Fabric needs a verbatim quote of the text.
 Results are cached in data/raw/fills_unified/<id>.json, so re-runs skip finished products. Run
@@ -48,6 +48,15 @@ COMMON_GUIDE = {
     "Style": "overall style/mood of the garment, at most 2 values",
 }
 GUIDES = {
+    "bottom": {**COMMON_GUIDE,
+               "Type": "garment type of this bottom: Jeans = denim trousers; Sweatpants = jersey/fleece track, jogger "
+                       "or training pants; Shorts = legs end above the knee; Leggings = skin-tight stretch; otherwise "
+                       "Trousers",
+               "Length": "leg length: Shorts = above the knee; Cropped = ends clearly above the ankle (ankle/9부); "
+                         "Full = reaches the ankle or longer",
+               "Fit": "how loose the trousers are around hips and thighs (ease), not the leg shape",
+               "Silhouette": "leg shape: Straight = same width from thigh to hem; Tapered = narrows toward the ankle; "
+                             "Wide = wide leg from the hip; Flare = widens below the knee (bootcut, flared)"},
     "top": {**COMMON_GUIDE,
             "Type": "garment type of this top (a zip-up with a hood is Hoodie; a knit zip-up without a hood is Cardigan)",
             "Length": "sleeve length: Sleeveless, Short sleeve or Long sleeve; add Cropped only when the body hem ends "
@@ -135,7 +144,7 @@ def call(job: dict[str, Any], args: argparse.Namespace, key: str, out_dir: Path)
         try:
             gateway.image_uri = image_uri(Path(job["image"]))
             known = {a: s["values"] for a, s in record["pi"].items() if s["values"]}
-            result = gateway.complete(INSTRUCTIONS.replace("GARMENT", "skirt" if group == "skirt" else "top"), {
+            result = gateway.complete(INSTRUCTIONS.replace("GARMENT", {"skirt": "skirt", "bottom": "bottom"}.get(group, "top")), {
                 "product_text": text, "known_features": known,
                 "requested_features": {a: {"meaning": GUIDES[group][a], "allowed": unified.allowed(a, group)}
                                        for a in axes}},
