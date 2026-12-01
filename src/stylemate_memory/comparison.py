@@ -12,6 +12,7 @@ from copy import deepcopy
 import hashlib
 import re
 from itertools import combinations, product
+from datetime import datetime
 import math
 
 from .catalog_validation import canonical, fields, identifier, version
@@ -143,7 +144,8 @@ def _select(entries: list[dict], target: dict, count: int, mode: str):
 
 def build_candidate_cards(results: list[SearchResult], target_map: TargetMap, catalog: CatalogPort,
                           *, mode: str = "default", size: int | None = None,
-                          pi_only: bool = False, hypothesis: dict | None = None) -> CandidatePlan:
+                          pi_only: bool = False, hypothesis: dict | None = None,
+                          now: datetime | None = None) -> CandidatePlan:
     """Return the A0 CandidatePlan; do not publish sets or mutate user state.
 
     ``mode`` selects the 3/4/2 pilot policy and ``size`` overrides its card budget
@@ -153,7 +155,7 @@ def build_candidate_cards(results: list[SearchResult], target_map: TargetMap, ca
     to the exact target basis and current catalog; stale results are rejected.
     Product evidence is reachable via card -> basis/catalog -> ProductMap assertions.
     """
-    registry, targets = _validate_target_map(target_map)
+    registry, targets = _validate_target_map(target_map, now)
     if mode not in _SIZES or (size is not None and (type(size) is not int or not 1 <= size <= 4)):
         _fail("Invalid comparison mode or size.")
     count = _SIZES[mode] if size is None else size

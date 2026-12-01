@@ -88,7 +88,7 @@ def _path(value: dict) -> FeaturePath:
     return {key: value[key] for key in keys}
 
 
-def _validate_target_map(target_map: TargetMap):
+def _validate_target_map(target_map: TargetMap, now: datetime | None = None):
     fields(target_map, set(TargetMap.__required_keys__), "target_map")
     if len(canonical(target_map).encode("utf-8")) > MAX_RECORD_BYTES:
         _fail("Target map exceeds 256 KiB.")
@@ -112,7 +112,8 @@ def _validate_target_map(target_map: TargetMap):
         identifier(basis["index_version"], "index_version")
     if basis["valid_until"] is not None:
         timestamp(basis["valid_until"], "valid_until")
-        if datetime.fromisoformat(basis["valid_until"]) <= datetime.now(timezone.utc):
+        # Callers with an injected clock pass ``now``; the wall clock is only the default.
+        if datetime.fromisoformat(basis["valid_until"]) <= (now or datetime.now(timezone.utc)):
             _fail("Product search basis expired.", "stale_context")
     if basis["catalog"] is not None:
         _validate_catalog_versions(basis["catalog"])
@@ -255,7 +256,8 @@ def _evaluate(product_map: ProductMap, constraints: list[Constraint], registry, 
             "score": score, "matched_constraint_ids": sorted(matched), "unknown_constraint_ids": sorted(unknown)}
 
 
-def search_products(target_map: TargetMap, target_id: str, catalog: CatalogPort, *, pi_only: bool = False) -> SearchResult:
+def search_products(target_map: TargetMap, target_id: str, catalog: CatalogPort, *, pi_only: bool = False,
+                    now: datetime | None = None) -> SearchResult:
     """Filter one target's confirmed hard requirements, then rank soft matches.
 
     Unsupported/unconfirmed hard conditions or unbuilt/stale maps block retrieval;
@@ -264,7 +266,7 @@ def search_products(target_map: TargetMap, target_id: str, catalog: CatalogPort,
     The CatalogPort freshness ceiling is 256 product/image dependencies each.
     """
     started = perf_counter()
-    registry, targets = _validate_target_map(target_map)
+    registry, targets = _validate_target_map(target_map, now)
     identifier(target_id, "target_id")
     if target_id not in targets:
         _fail("Unknown product-search target.")
