@@ -19,6 +19,7 @@ from ..errors import V1_ERROR_CODES, StyleMateError
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
+from . import vibe
 from . import questions
 from . import scoring
 from .labels import VALUE_LABELS_KO, value_label
@@ -301,6 +302,8 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         "ui": grid_plan.ui_mode(),
         "chat": _chat_view(service, intent),
         "final": _final_view(service, intent),
+        # Proposed ADR 0027: said feelings and the feeling learned from photos (None off / in study conditions)
+        "vibe": vibe.view(service._graph.vision, intent, shortlist),
     }
 
 
@@ -764,7 +767,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
                   "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
-                  "said_remove", "said_hard", "said_soft", "rewind")
+                  "said_remove", "said_hard", "said_soft", "rewind", "vibe_reset", "vibe_text_off")
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:

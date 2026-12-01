@@ -30,6 +30,7 @@ from . import intent as it
 from . import memory as mem
 from . import questions
 from . import scoring
+from . import vibe
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
 from .hypotheses import (HYPOTHESIS_INSTRUCTIONS, NON_HYPOTHESIS_AXES, build_hypothesis_payload, hypothesis_schema,
                          refresh_selection, validate_hypotheses)
@@ -258,6 +259,8 @@ class GraphEngine:
                        else scoring.attribute_grid(intent, cards, selected, scope, extra))
             if not compare:
                 self._note_picks(intent, cards, selected)
+                if self.vision is not None and vibe.enabled(intent) and grid_plan.ui_mode() == "chat":
+                    vibe.note_passes(intent, cards, selected, bool(signal["all_bad"]))  # proposed ADR 0027
                 if grid_plan.ui_mode() == "chat" and not signal["all_bad"] and contrast:
                     self._describe_selection(intent, [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"])
                 intent["chat_in"]["picks"] = [c["product_id"] for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
@@ -473,7 +476,7 @@ class GraphEngine:
 
     # Chat panel edits wait for "이 조건으로 다시 찾기" (an explore) instead of redrawing the cards on every tap.
     PANEL_ACTIONS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "memory_off", "memory_on",
-                     "confirm", "hyp_drop")
+                     "confirm", "hyp_drop", "vibe_reset", "vibe_text_off")
 
     def _adjust(self, intent: dict[str, Any], event: dict[str, Any], scope: str) -> None:
         action, key = event["action"], event.get("key")
@@ -505,6 +508,10 @@ class GraphEngine:
         elif action == "reason_skip":
             intent["reason_prompt"] = None
             intent["clarify"] = None
+        elif action == "vibe_reset":  # proposed ADR 0027 [느낌 지우기]: said feelings and passed photos go, picks stay
+            vibe.reset(intent)
+        elif action == "vibe_text_off" and key:  # drop one said feeling; the photos keep their part
+            vibe.drop_text(intent, key)
         elif action == "shortlist_remove" and key:  # F8: leaves value scores untouched
             intent["shortlist"] = [s for s in intent.get("shortlist", []) if s["product_id"] != key]
             intent["kept"] = [k for k in intent["kept"] if k["product_id"] != key]
@@ -729,6 +736,10 @@ class GraphEngine:
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
+        if self.vision is not None and vibe.enabled(intent):  # proposed ADR 0027: the feeling also starts the photo search
+            for imp in out["impressions"]:
+                if imp["wish_key"] in kept and imp.get("en"):
+                    vibe.note_text(intent, imp["target_id"], imp["en"], imp["quote"])
         fixed = it.fixed_axes(intent)  # a value the user named now settles that axis: earlier readings of it go
         intent["hypotheses"] = [h for h in intent["hypotheses"] if h["axis"] not in fixed.get(h["target_id"], [])]
         self._agent_visual(intent, out["visual"])
@@ -989,14 +1000,25 @@ class GraphEngine:
                                                 for k in (vision_mod.YES, vision_mod.NO, vision_mod.UNSURE)}})
         if drop:
             products = [p for p in products if p["product_id"] not in drop]
+        # Proposed ADR 0027: said feeling + picked + passed photos as one standardized vibe score, in place of the
+        # raw picks cosine (off in the ADR 0025 study conditions and with STYLEMATE_VIBE=off).
+        vibe_on = vibe.enabled(intent)
+        vibe_scores: dict[tuple[str, str], float] = {}
+        if vibe_on:
+            vibe_scores, summary = vibe.rank(v, intent, products)
+            intent.setdefault("vibe", {"text": [], "neg": []})["summary"] = summary
 
         def score(product: dict[str, Any]) -> float:
             total = -penalty.get(product["product_id"], 0.0)
             if anchor_vec is not None:
                 total += anchor_w * (v.cosine(product, anchor_vec) or 0.0)
-            if picks_vec is not None:
+            if vibe_on:
+                total += vibe.WEIGHT * vibe_scores.get((product["product_id"], product["target_id"]), 0.0)
+            elif picks_vec is not None:
                 total += self.PICKS_IMAGE * (v.cosine(product, picks_vec) or 0.0)
             return total
+        if vibe_scores:  # four cards are four looks, not one shirt in four colours (grid skips it on 비슷한 옷 보기)
+            score.diversity = lambda ranked, totals, need: vibe.diverse_order(v, ranked, totals, need)
         return products, score
 
     def _describe_selection(self, intent: dict[str, Any], picked: list[dict[str, Any]]) -> None:
@@ -1143,7 +1165,8 @@ class GraphEngine:
 
         Each line names where its reason came from, never a score whose source is unknown (2026-12-01: a typed
         "좀 더 어두운 색감" moved Tone scores and was shown as "자주 고르신 어두운 톤"). Order: a named value >
-        a word's reading > a "이것보다 ~" move > an answered value > a value most picks share > the similar anchor.
+        a word's reading > a "이것보다 ~" move > an answered value > a value most picks share > the similar anchor >
+        the vibe score (proposed ADR 0027: a said feeling, or the picked photos).
         """
         if card.get("slot") == "kept":
             return None
@@ -1185,7 +1208,13 @@ class GraphEngine:
             best = max(shared, default=(0, "", ""))
             if best[0] >= 2:
                 return f"고르신 옷에 많던 {value_label(best[1], best[2])}"
-        return "체크한 옷과 비슷해요" if similar else None
+        if similar:
+            return "체크한 옷과 비슷해요"
+        summary = (intent.get("vibe") or {}).get("summary") or {}
+        if card["product_id"] in summary.get("top", []) and card.get("target_id") == summary.get("target_id"):
+            quote = summary.get("quote")  # proposed ADR 0027: the vibe score put this card here
+            return f"‘{quote}’ 느낌" if summary.get("lead") == "text" and quote else "고르신 옷들과 느낌이 비슷해요"
+        return None
 
     def _result_sentences(self, intent: dict[str, Any]) -> None:
         """Sentences that depend on what code found are code templates (agent-pipeline 결정 사항)."""
