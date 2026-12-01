@@ -2,7 +2,7 @@
 
 팀원은 이 문서를 먼저 읽고 [공통 파이프라인](agent-pipeline.md)과 [동일 시나리오](agent-scenario.md)를 확인한다. 결정 이유는 [ADR 0030](../adr/0030-study-conditions.md), 현재 실행 코드 상태는 [project.md](../project.md#현재-구현과-새-설계의-차이)에 있다.
 
-**상태: 목표 계약 v0.1, 2026-12-02. 새 B·L1·L2 전환은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 검토 후 한 번 정하고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
+**상태: 목표 계약 v0.2, 2026-12-02. 공통 계약 모듈(`study-contract-1`)은 게시했고 L1/L2 엔진 연결은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 [아래 표](#공통-pr에서-고정할-세부-사항)로 정했고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
 
 ## 읽는 순서와 용어
 
@@ -33,8 +33,8 @@
 
 B의 사진 입력은 일반 멀티모달 LLM의 기능이다. SigLIP 미사용이 사진 미사용을 의미하지 않는다. L1도 사용자에게 사진을 보여주고 사진 선택을 받을 수 있다. 사전에 생성된 상품 PI를 이용하는 것과 런타임에 SigLIP을 호출하는 것도 구분한다.
 
-- **RQ1, B↔L1**: 일반 LLM 쇼핑과 비교하여, FEA·PI 구조화와 피드백에 따른 가설 갱신이 선호/의도 구체화와 추천의 의도 적합성에 어떤 영향을 미치는가?
-- **RQ2, L1↔L2**: PI 기반 탐색에 시각 임베딩 보완을 더하면, 조건 준수를 유지하면서 말로 표현하기 어려운 시각적 선호를 구체화하고 그에 맞는 추천을 제공하는 데 도움이 되는가?
+- **RQ1, B↔L1**: LUMI의 시스템은 사용자의 의도 구체화를 원활하게 수행하고, 그 의도에 맞는 추천을 더 잘 지원하는가?
+- **RQ2, L1↔L2**: 구조화된 PI 추론에 시각 임베딩 기반 보완을 추가하면, PI로 표현되지 않았던 감각적·추상적 선호를 반영할 수 있어, 사용자의 모호한 취향을 구체화하고 그에 부합하는 추천을 받는 데 도움이 되는가?
 - 패널 효과는 이번 비교에서 검증하지 않는다. 최종 LUMI는 L2 코어에 패널만 추가한다.
 - 조건별 검색·판단 경로까지 포함한 시스템 비교다. FEA와 PI 각각의 기여나 특정 점수 항 하나의 인과 효과로 분리해 주장하지 않는다.
 
@@ -58,7 +58,7 @@ B의 사진 입력은 일반 멀티모달 LLM의 기능이다. SigLIP 미사용�
 
 ### 외부 계약
 
-HTTP/UI action은 기존 [contracts.py](../../src/stylemate_memory/contracts.py)의 ConsumerCommand/ConsumerState를 유지한다. 아래는 엔진 내부의 **목표 의미 계약**이다. 기존 필드를 삭제/변경하거나 새 HTTP API로 복사하는 설계가 아니다. 실제 DTO와 어댑터는 공통 PR에서 고정한다.
+HTTP/UI action은 기존 [contracts.py](../../src/stylemate_memory/contracts.py)의 ConsumerCommand/ConsumerState를 유지한다. 아래는 엔진 내부의 **목표 의미 계약**이다. 기존 필드를 삭제/변경하거나 새 HTTP API로 복사하는 설계가 아니다. 실제 DTO는 [preferences.py](../../src/stylemate_memory/graph/preferences.py)로 고정했고 엔진 어댑터는 L1/L2 PR에서 붙인다.
 
 | 입력 | 공통 의미 |
 |---|---|
@@ -185,13 +185,17 @@ src/stylemate_memory/graph/
 
 ## 공통 PR에서 고정할 세부 사항
 
-1. 위 의미 계약의 실제 DTO·버전·증거 참조·정정 범위·미확인 유지 규칙과 예제 입력/출력 fixture.
-2. 후보 정렬 방식: 필수 조건 준수 → 확인된 선호의 일치/위반/미상 구분 → 가설 탐색. 규칙 정렬/LLM 비교 중 하나를 공통 선택 모듈로 고정하고, L1/L2에서 공유한다. Beta 선호 확률을 다시 넣지 않는다.
-3. 질문 정책: 모호한 해석·선택 이유·상품 후보를 구분할 수 있는 미확인 축을 후보로 구성하고, LLM이 허용된 후보/방식을 선택한다. 평균 선호 점수 대신 관찰 근거·확인 상태를 사용한다. 연속 질문 방지·한 화면 한 질문은 L1/L2 공통이다.
-4. B 검색/사진/호출 상한과 L2 임베딩 결합·불확실 판정 정책. 전처리·가중치가 필요하면 파일럿 가정이라고 표시하고 값과 버전을 고정한다.
-5. 연구 종료(후보함 3개), 오류/재시도 UI, 구버전 체크포인트의 새 세션 시작 또는 이관 정책, 최종 LUMI 프로필의 명시적 선택 방법.
+공통 계약 PR(`study-contract-1`)에서 아래로 고정했다. 코드는 순수 함수와 fixture이며, 엔진·화면 연결은 L1/L2 구현 PR이 한다. 값에 '파일럿 가정'이 붙은 것은 파일럿 뒤 버전을 올려 바꾼다.
 
-이 항목이 정해지기 전에는 팀별 스모크 테스트는 가능하지만 조건별 독립 설계를 합친 유저스터디를 시작하지 않는다. 최종 프로필 이름이나 새 CLI 옵션은 현재 실행 명령인 것처럼 문서화하지 않는다.
+| # | 항목 | 고정한 내용 | 코드·검증 |
+|---|---|---|---|
+| 1 | DTO·전이 | 다섯 묶음, 항목 `kind`(pi/price/feeling/visual)·`scope`·`quote`·`evidence_refs`·`origin`·`source`·`fea_ref`·`status`·`replaced_by`. 전이는 `say`·`say_price`·`say_feeling`·`suppose`·`observe`·`confirm`·`reject`·`correct`·`release`만 쓴다. 사용자 항목은 원문 또는 답 참조가 필요하고, 가설은 사용자가 정한 축을 채우지 않으며, 거부는 그 연결(느낌→축·값)만 막는다. 구버전 체크포인트는 이관하지 않고 빈 상태로 새로 시작한다 | [preferences.py](../../src/stylemate_memory/graph/preferences.py), [test_preferences.py](../../tests/test_preferences.py), [fixture](../../tests/fixtures/study/scenario.json) |
+| 2 | 후보 정렬(3→4) | **규칙 정렬, 점수 없음.** ① 필수 위반 제외(필수 예산의 가격 미상도 제외), 필수 PI 미상은 남기되 뒤로 ② 확인된 선호: 위반 적은 순 → 일치 많은 순 → 미상 적은 순 ③ 미확인 가설은 필터가 아니며 화면 4장 중 1장을 가설에 맞는 옷(나머지가 안 맞을 때) 또는 반대 옷(나머지가 다 맞을 때)으로 채운다 ④ 같은 단계 안: 같은 PI 조합을 피하는 seed 고정 분산(L1), L2는 SigLIP 가까움으로 정렬 ⑤ 비슷한 옷: 필수 단계 바로 다음에 참조와의 가까움(L1 PI 겹침, L2 SigLIP) | `grid.plan_from_state`·`judge`·`pi_overlap`, [test_study_contract.py](../../tests/test_study_contract.py) |
+| 3 | 질문 정책 | 코드가 후보를 만든다: `reason`(고른 옷들이 공유하는 값 2개 이상, 칩마다 꼭 있어야 해요/있으면 좋아요) → `check`(활성 가설 + 후보군이 그 축으로 갈림) → `combo`(이미 두 축 이상 읽혔을 때 빈 두 축을 실제 상품 사진으로) → `open`(빈 축, 갈림이 고른 순, 최대 3). 읽힌 축이 두 개 미만이면 조합하지 않는다. 방식은 채팅 화면에 이미 있는 네 가지만 쓴다(#52): reason=`reason_chips`, check·open=`photo_chips` 또는 `text_options`, combo=`explain_images`. 사진으로 못 보는 축(Fabric·Weight)은 칩만. LLM은 후보 ID·방식만 고르고 코드가 검증한다. 한 화면 한 질문, 질문 다음 화면에는 질문 없음. 답: reason 칩은 그 값만 확인(꼭=필수, 있으면 좋아요=확인된 선호, 안 고른 값은 가설 유지), check는 그 가설만 확인/좁힘/교체, open은 그 축만 확인, combo 사진 선택은 두 축의 가설만 만든다. 건너뛰기/모르겠음은 상태를 바꾸지 않고 그 축을 이 범위에서 다시 묻지 않는다 | `questions.study_candidates`·`study_pace`·`study_choose`·`study_answer` |
+| 4 | 예산·L2 결합 | B는 [baseline.py](../../src/stylemate_memory/graph/baseline.py)의 `MAX_STEPS = 6`·`MAX_PHOTOS = 8`. L2의 SigLIP은 선호 점수에 더하지 않고 같은 단계 안의 순서·부족한 단계 채우기·PI 밖 외형 판정에만 쓴다. 외형 판정은 차이가 `condition_margin` 0.02 미만이면 미상(파일럿 가정), 사진 기반 Style 가설은 같은 품목 2벌 이상 선택에서만. 경로 이름은 `similar`·`no_common_pi`·`feeling`·`visual_condition` | `conditions.VISUAL` (`visual-pilot-1`) |
+| 5 | 종료·준비·프로필 | 후보함에 서로 다른 상품 3개면 연구 과제 완료. L2(와 최종 LUMI)는 카탈로그 전 이미지 버전의 임베딩과 텍스트 인코더가 없으면 시작 전 실패. 연구 B/L1/L2는 서버에서도 패널 명령을 받지 않는다. 조건 없는 실행(`?condition` 없음)이 최종 LUMI 프로필이다 | `conditions.PROFILES`·`readiness`·`study_done`, `intent.panel` |
+
+오류/재시도 화면은 기존 접수·해석·추천 실패 구분을 유지하며 이 PR에서 바꾸지 않는다. 엔진이 아직 이 모듈을 쓰지 않으므로 L1/L2 연결 전까지 현재 실행 동작은 그대로다. 위 규칙을 바꾸려면 이 표와 `CONTRACT_VERSION`을 함께 올린다.
 
 ## 검증과 완료 기준
 

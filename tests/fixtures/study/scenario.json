@@ -1,0 +1,35 @@
+{
+  "note": "Synthetic study-contract fixture (docs/specs/agent-scenario.md T1-T7). Products A-F are not real listings.",
+  "contract": "study-contract-1",
+  "target_id": "t",
+  "scope": {"occasion": "소개팅"},
+  "products": [
+    {"product_id": "A", "target_id": "t", "image_id": "img-A", "price": 89000,
+     "facts": {"Type": ["Knit"], "Color": ["Beige"], "Fit": ["Relaxed"], "Style": ["Minimal"]}},
+    {"product_id": "B", "target_id": "t", "image_id": "img-B", "price": 95000,
+     "facts": {"Type": ["Knit"], "Color": ["Beige"], "Fit": ["Regular"], "Style": ["Classic"]}},
+    {"product_id": "C", "target_id": "t", "image_id": "img-C", "price": 120000,
+     "facts": {"Type": ["Knit"], "Color": ["Ivory"], "Fit": ["Oversized"], "Style": ["Casual"]}},
+    {"product_id": "D", "target_id": "t", "image_id": "img-D", "price": null,
+     "facts": {"Type": ["Cardigan"], "Color": ["Beige"], "Fit": ["Relaxed"], "Style": ["Minimal"]}},
+    {"product_id": "E", "target_id": "t", "image_id": "img-E", "price": 79000,
+     "facts": {"Type": ["Knit"], "Color": ["Navy"], "Fit": ["Relaxed"], "Style": ["Classic"]}},
+    {"product_id": "F", "target_id": "t", "image_id": "img-F", "price": 99000,
+     "facts": {"Type": ["Knit"], "Color": ["Beige"], "Fit": ["Relaxed"], "Style": ["Casual"]}},
+    {"product_id": "G", "target_id": "t", "image_id": "img-G", "price": 69000,
+     "facts": {"Type": ["Knit"], "Color": ["Beige"], "Fit": [], "Style": ["Minimal"]}}
+  ],
+  "turns": {
+    "T1": {"text": "소개팅에 입을 베이지 니트. 10만 원 이하로, 단정하지만 딱딱하지 않게",
+           "say": [{"axis": "Type", "values": ["Knit"]}, {"axis": "Color", "values": ["Beige"]}],
+           "price": {"op": "lte", "min_krw": null, "max_krw": 100000, "required": true},
+           "feeling": "단정하지만 딱딱하지 않게",
+           "suppose": [{"axis": "Style", "values": ["Minimal"]}, {"axis": "Fit", "values": ["Regular"]}]},
+    "T2": {"picked": ["A", "B"], "shown": ["A", "B", "F", "G"]},
+    "T3": {"text": "색보다 핏이 좋아서 골랐어. 여유 있는 핏이 좋아", "say": {"axis": "Fit", "values": ["Relaxed"]}},
+    "T4": {"text": "오버핏은 말고, 적당히 여유 있는 쪽", "correct": {"axis": "Fit", "values": ["Relaxed"]}},
+    "T5": {"answer": "skip"},
+    "T6": {"reference": "A"},
+    "T7": {"shortlist": ["A", "B", "F"]}
+  }
+}

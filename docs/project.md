@@ -49,8 +49,8 @@
 | 항목 | 현재 main 실행 코드 | 새 목표·구현 필요 |
 |---|---|---|
 | B | [baseline.py](../src/stylemate_memory/graph/baseline.py)의 일반 LLM 원문 검색·사진 확인·비교·추천·일반 질문. FEA/PI/SigLIP 없음 | 공통 프로필·입출력·후보함 3개 종료/지표 계약 적용, 파일럿 품질 점검 |
-| L1/L2 | 둘 다 구조화·SigLIP 경로가 있고 패널로 구분 | L1=FEA·PI, L2=L1+시각 보완. 연구 패널은 둘 다 없음 |
-| 선호 | Beta 값별 점수·샘플링·가점·미선택 누적 제외 | 값·상태·근거·적용 범위. 관찰만으로 선호 확정하지 않음 |
+| L1/L2 | 둘 다 구조화·SigLIP 경로가 있음. 패널은 둘 다 없음([conditions.py](../src/stylemate_memory/graph/conditions.py), 서버에서도 패널 명령 무시) | L1=FEA·PI, L2=L1+시각 보완 |
+| 선호 | Beta 값별 점수·샘플링·가점·미선택 누적 제외. 공통 상태·정렬·질문 모듈([preferences.py](../src/stylemate_memory/graph/preferences.py)·`grid.plan_from_state`·`questions.study_*`)은 있으나 엔진 미연결 | 값·상태·근거·적용 범위. 관찰만으로 선호 확정하지 않음. L1/L2 PR에서 엔진에 연결 |
 | 질문 | 현재 점수/불확실성·강도 단계 기반 | 같은 상태/질문 코어. 후보·가능 모드는 코드, 선택은 허용 범위의 LLM |
 | 느낌 | 별도 느낌 층이 일반 모드에서만 활성 | L2 시각 보완에 원문 느낌 연결. L1에는 잔존 호출 없음 |
 | 최종 LUMI | 일반 모드와 연구 L2의 정책이 다름 | L2와 같은 코어에 이해 패널만 추가 |
@@ -428,8 +428,8 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 
 | 질문 | 초점 |
 |---|---|
-| RQ1 · 구조화 (B↔L1) | 일반 LLM 쇼핑과 비교해, FEA·PI 구조화와 피드백에 따른 가설 갱신이 선호/의도 구체화와 추천의 의도 적합성에 어떤 영향을 미치는가? |
-| RQ2 · 시각 보완 (L1↔L2) | PI 기반 탐색에 시각 임베딩 보완을 더하면, 조건 준수를 유지하면서 말로 표현하기 어려운 시각적 선호를 구체화하고 그에 맞는 추천을 제공하는 데 도움이 되는가? |
+| RQ1 · 구조화 (B↔L1) | LUMI의 시스템은 사용자의 의도 구체화를 원활하게 수행하고, 그 의도에 맞는 추천을 더 잘 지원하는가? |
+| RQ2 · 시각 보완 (L1↔L2) | 구조화된 PI 추론에 시각 임베딩 기반 보완을 추가하면, PI로 표현되지 않았던 감각적·추상적 선호를 반영할 수 있어, 사용자의 모호한 취향을 구체화하고 그에 부합하는 추천을 받는 데 도움이 되는가? |
 
 목표 속성의 구조 검증이나 이해받는 느낌을 실제 상품 선호 판단의 정확도로 바꿔 보고하지 않는다.
 
@@ -502,6 +502,6 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 
 ### 지금 할 일 (2026-12-02 기준)
 
-현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. [study-systems.md](specs/study-systems.md)를 읽고, 공통 선호 상태·조건 경계·입출력·질문/후보 정책을 공통 PR에서 고정한다. 게시된 B 프로토타입도 이 계약에 연결하며, L1/L2 담당별 구현 뒤 [시나리오](specs/agent-scenario.md)로 교차 점검한다.
+현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. 공통 선호 상태·조건 경계·질문/후보 정책은 [study-systems.md](specs/study-systems.md#공통-pr에서-고정할-세부-사항)의 표로 고정했다. 다음은 이 모듈을 엔진에 연결하는 L1(#81)·L2(#82) PR이다. 게시된 B 프로토타입도 이 계약에 연결하며, L1/L2 담당별 구현 뒤 [시나리오](specs/agent-scenario.md)로 교차 점검한다.
 
 새 조건 구현은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79)·[B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80)·[L1/공통 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81)·[L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82), 연구 과제·설문 운영은 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)·[PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 실제 시각 판단·추천 품질 확인은 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56)과 연결한다. 참가자 자료·실행 DB·키는 저장소 밖에 둔다. 새 조건 구현/파일럿 검증 뒤에 연구용 버전을 고정한다.

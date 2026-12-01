@@ -828,3 +828,178 @@ def public(question: dict[str, Any] | None) -> dict[str, Any] | None:
         "base_choices": [dict(c) for c in question.get("base_choices") or []],
         "options": [{k: o[k] for k in ("id", "label", "axis", "product_id", "image_id", "image_version") if k in o}
                     for o in question["options"]]}
+
+
+# --- ADR 0030 study core: questions from the evidence state (shared by L1 and L2) ----------------------------------
+# Code builds the possible questions from the state and the real candidate pool; the LLM may pick one of them (or
+# none) and a mode the candidate allows; code validates the pick and applies the answer as state transitions.
+# There is no 1-max(mean), Beta sample, gain or exposure count here. Uncertainty is a state fact: an unconfirmed
+# hypothesis, or an axis with no reading that the current pool still splits.
+#
+#   reason  values the picked products share (hypotheses from the picks)                        -> reason_chips
+#   check   an active hypothesis whose axis the pool splits (its values and other known values) -> text / photo chips
+#   combo   two open axes shown together on real products, only once two axes are already read  -> explain_images
+#   open    one open axis the pool splits (also the sparse case, fewer than two axes read)      -> text / photo chips
+#
+# The modes are the four question screens the chat already has (#52); no new screen is added.
+# Answers: a reason chip confirms that shared value ("꼭 있어야 해요" = required, "있으면 좋아요" = confirmed) and
+# leaves the unpicked ones as hypotheses; a check answer confirms or replaces that one hypothesis; an open answer
+# confirms that axis; a combo pick mixes two axes, so it only proposes hypotheses (a photo choice is an
+# observation, not a confirmation). Skip / unsure keeps everything unconfirmed and that axis is not asked again
+# in this scope.
+
+STUDY_MODES = ("reason_chips", "text_options", "photo_chips", "explain_images")
+STUDY_OPEN_LIMIT = 3
+COMBO_MIN_KNOWN = 2
+REASON_MIN_SHARED = 2
+REASON_STRENGTHS = {"only": True, "more": False}  # chip strength -> required?
+
+
+def _value_counts(pool: list[dict[str, Any]], axis: str) -> Counter:
+    counts: Counter = Counter()
+    for product in pool:
+        for value in product["facts"].get(axis) or []:
+            counts[value] += 1
+    return counts
+
+
+def _first_with(pool: list[dict[str, Any]], axis: str, value: str) -> str | None:
+    return next((p["product_id"] for p in pool if value in (p["facts"].get(axis) or [])), None)
+
+
+def _modes(axis: str, values: list[str], pool: list[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
+    images = {v: pid for v in values if (pid := _first_with(pool, axis, v))}
+    modes = ["text_options"]
+    if axis not in TEXT_ONLY_AXES and len(images) == len(values) and len(set(images.values())) == len(values):
+        modes.insert(0, "photo_chips")  # a look is easier to answer from photos; chips stay as the other way
+    return modes, images
+
+
+def study_candidates(state: dict[str, Any], pool: list[dict[str, Any]], target_id: str,
+                     scope: dict[str, str] | None, asked_axes: tuple[str, ...] | list[str] = (),
+                     reason_ids: tuple[str, ...] | list[str] = ()) -> list[dict[str, Any]]:
+    """Possible questions now, in the default order (reason -> check -> combo -> open). The pool is the eligible,
+    ordered candidate list of this target (grid.plan_from_state's order), so every image option is a real product.
+    reason_ids = hypotheses proposed from this turn's picks (values the picked products share)."""
+    from . import preferences as prefs
+    pool = [p for p in pool if p["target_id"] == target_id]
+    skipped = {o["axis"] for o in prefs.active(state, "observations", target_id, scope) if o["kind"] == "skip" and o["axis"]}
+    blocked = set(asked_axes) | skipped | set(SKIP_AXES)
+    out: list[dict[str, Any]] = []
+    hyps = sorted(prefs.active(state, "hypotheses", target_id, scope, kind="pi"), key=lambda h: (h["turn"], h["id"]))
+    shared = [h for h in hyps if h["id"] in set(reason_ids)]
+    if len(shared) >= REASON_MIN_SHARED:
+        shared = shared[:MAX_CHIPS]
+        out.append({"id": f"reason:{target_id}:{'+'.join(h['id'] for h in shared)}", "kind": "reason",
+                    "target_id": target_id, "axes": [h["axis"] for h in shared], "hypothesis_id": None,
+                    "values": [h["id"] for h in shared], "modes": ["reason_chips"], "image_options": {}})
+    for hyp in hyps:
+        counts = _value_counts(pool, hyp["axis"])
+        own = [v for v in hyp["values"] if counts[v]]
+        others = [v for v, _ in counts.most_common() if v not in hyp["values"]][:MAX_OPTIONS - len(own)]
+        if not own or not others or hyp["axis"] in skipped:
+            continue  # the pool cannot tell this reading apart; asking would not change the candidates
+        values = own + others
+        modes, images = _modes(hyp["axis"], values, pool)
+        out.append({"id": f"check:{target_id}:{hyp['id']}", "kind": "check", "target_id": target_id,
+                    "axes": [hyp["axis"]], "hypothesis_id": hyp["id"], "values": values, "modes": modes,
+                    "image_options": images})
+    known = prefs.known_axes(state, target_id, scope)
+    open_axes = []
+    for axis in sorted({a for p in pool for a, v in p["facts"].items() if v} - known - blocked):
+        counts = _value_counts(pool, axis)
+        if len([v for v in counts if counts[v]]) < 2:
+            continue
+        balance = max(counts.values()) / sum(counts.values())  # product information only: how evenly it splits
+        open_axes.append((balance, -len(counts), axis, [v for v, _ in counts.most_common(MAX_OPTIONS)]))
+    open_axes.sort()
+    if len(known) >= COMBO_MIN_KNOWN and len(open_axes) >= 2:
+        a, b = open_axes[0][2], open_axes[1][2]
+        pairs: dict[tuple[str, str], str] = {}
+        for product in pool:
+            for va in product["facts"].get(a) or []:
+                for vb in product["facts"].get(b) or []:
+                    pairs.setdefault((va, vb), product["product_id"])
+        picks: list[tuple[tuple[str, str], str]] = []
+        for pair, pid in pairs.items():
+            if len(picks) < MAX_OPTIONS and pid not in {p for _, p in picks} and pair[0] not in {x[0][0] for x in picks}:
+                picks.append((pair, pid))
+        if len(picks) >= 2 and a not in TEXT_ONLY_AXES and b not in TEXT_ONLY_AXES:
+            out.append({"id": f"combo:{target_id}:{a}+{b}", "kind": "combo", "target_id": target_id, "axes": [a, b],
+                        "hypothesis_id": None, "values": [f"{va}|{vb}" for (va, vb), _ in picks],
+                        "modes": ["explain_images"], "image_options": {f"{va}|{vb}": pid for (va, vb), pid in picks}})
+    for _, _, axis, values in open_axes[:STUDY_OPEN_LIMIT]:
+        modes, images = _modes(axis, values, pool)
+        out.append({"id": f"open:{target_id}:{axis}", "kind": "open", "target_id": target_id, "axes": [axis],
+                    "hypothesis_id": None, "values": values, "modes": modes, "image_options": images})
+    return out
+
+
+def study_pace(turns: list[dict[str, Any]]) -> dict[str, bool]:
+    """One question per screen and no question right after a question. turns = earlier screens, newest last,
+    each {"question": bool, "cards": int}. ask_only = a screen with a question and no products."""
+    last = turns[-1] if turns else None
+    if last is None:
+        return {"ask": True, "ask_only": True}
+    return {"ask": not last.get("question"), "ask_only": not last.get("question") and bool(last.get("cards"))}
+
+
+def study_choose(candidates: list[dict[str, Any]], proposal: dict[str, Any] | None,
+                 pace: dict[str, bool], with_cards: bool) -> dict[str, Any] | None:
+    """Validate the LLM's pick {"candidate_id", "mode"} (or none). Anything outside the offer is dropped."""
+    if not proposal or not proposal.get("candidate_id") or not pace["ask"] or (not with_cards and not pace["ask_only"]):
+        return None
+    candidate = next((c for c in candidates if c["id"] == proposal["candidate_id"]), None)
+    if candidate is None or proposal.get("mode") not in candidate["modes"]:
+        return None
+    return candidate | {"mode": proposal["mode"]}
+
+
+def study_answer(state: dict[str, Any], question: dict[str, Any], answer: dict[str, Any], *,
+                 scope: dict[str, str] | None, turn: int) -> list[str]:
+    """Apply an answer {"choice": "options"|"skip"|"unsure", "values": [...], "strengths"?: {value: "only"|"more"}}
+    to the state; return the changed ids."""
+    from . import preferences as prefs
+    target_id, axes = question["target_id"], question["axes"]
+    picked = [v for v in answer.get("values") or [] if v in question["values"]]
+    if answer.get("choice") != "options" or not picked:
+        prefs.observe(state, "skip", target_id=target_id, question_id=question["id"], axis=axes[0] if len(axes) == 1 else None,
+                      quote=answer.get("quote", ""), turn=turn)
+        return []  # skip / unsure: nothing becomes a dislike, nothing is released
+    quote = answer.get("quote", "")
+    if question["kind"] == "reason":
+        obs = prefs.observe(state, "answer", target_id=target_id, question_id=question["id"], quote=quote, turn=turn)
+        changed = []
+        for hyp_id in picked:  # the unpicked shared values stay hypotheses: not picking is not a dislike
+            found = prefs.find(state, hyp_id)
+            if found and found[0] == "hypotheses" and found[1]["status"] == "active":
+                required = REASON_STRENGTHS.get((answer.get("strengths") or {}).get(hyp_id, "more"), False)
+                changed.append(prefs.confirm(state, hyp_id, quote=quote, evidence=[obs], required=required, turn=turn))
+        return changed
+    obs = prefs.observe(state, "answer", target_id=target_id, question_id=question["id"],
+                        axis=axes[0] if len(axes) == 1 else None, values=picked,
+                        product_ids=[question["image_options"][v] for v in picked if v in question.get("image_options", {})],
+                        quote=quote, turn=turn)
+    if question["kind"] == "combo":
+        changed = []
+        for i, axis in enumerate(axes):
+            values = sorted({v.split("|")[i] for v in picked})
+            hyp = prefs.suppose(state, target_id=target_id, axis=axis, values=values, source="answer", evidence=[obs],
+                                scope=scope, turn=turn)
+            changed += [hyp] if hyp else []
+        return changed
+    if question["kind"] == "check":
+        found = prefs.find(state, question["hypothesis_id"])
+        if not found or found[1]["status"] != "active":
+            return []  # the reading changed since the question was built; the answer stays an observation
+        hyp = found[1]
+        if set(picked) <= set(hyp["values"]):
+            if set(picked) != set(hyp["values"]):  # one of several readings ("깔끔한" = 미니멀, not 포멀): narrowed
+                return [prefs.say(state, target_id=target_id, axis=axes[0], values=picked, quote=quote,
+                                  evidence=[obs, hyp["id"]], scope=scope, turn=turn)]
+            return [prefs.confirm(state, hyp["id"], quote=quote, evidence=[obs], turn=turn)]
+        rejected = prefs.reject(state, hyp["id"], quote=quote, evidence=[obs], turn=turn)
+        return [rejected, prefs.say(state, target_id=target_id, axis=axes[0], values=picked, quote=quote,
+                                    evidence=[obs], scope=scope, turn=turn)]
+    return [prefs.say(state, target_id=target_id, axis=axes[0], values=picked, quote=quote, evidence=[obs],
+                      scope=scope, turn=turn)]
