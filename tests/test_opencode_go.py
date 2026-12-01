@@ -34,7 +34,8 @@ class FakeTransport:
 
 
 def gateway(transport, **options):
-    return OpenCodeGoChatGateway(endpoint=ENDPOINT, model="deepseek-test", api_key=KEY, transport=transport, **options)
+    return OpenCodeGoChatGateway(endpoint=options.pop("endpoint", ENDPOINT), model="deepseek-test", api_key=KEY,
+                                 transport=transport, **options)
 
 
 class OpenCodeGoChatTests(unittest.TestCase):
@@ -49,10 +50,16 @@ class OpenCodeGoChatTests(unittest.TestCase):
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertEqual(payload["model"], "deepseek-test")
         self.assertFalse(payload["stream"])
-        self.assertEqual(payload["thinking"], {"type": "disabled"})
+        self.assertNotIn("thinking", payload)  # not an OpenCode host
+        go = FakeTransport()
+        gateway(go, endpoint="https://opencode.ai/inference/go/openai/v1/chat/completions").complete("", {}, SCHEMA)
+        self.assertEqual(go.calls[0][2]["thinking"], {"type": "disabled"})
         on = FakeTransport()
         gateway(on, thinking=True).complete("", {}, SCHEMA)
         self.assertNotIn("thinking", on.calls[0][2])
+        proxy = FakeTransport()  # an OpenAI-compatible proxy rejects the OpenCode-only field (2026-12-01)
+        gateway(proxy, endpoint="https://llm.example.invalid/v1/chat/completions").complete("", {}, SCHEMA)
+        self.assertNotIn("thinking", proxy.calls[0][2])
         system, user = payload["messages"]
         self.assertEqual((system["role"], user["role"]), ("system", "user"))
         self.assertIn("JSON", system["content"])
