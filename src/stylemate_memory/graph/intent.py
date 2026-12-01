@@ -39,7 +39,8 @@ def new_intent(request_id: str, targets: list[dict[str, Any]]) -> dict[str, Any]
 
 
 
-# ADR 0025: B = plain conversational recommender, L1 = + hypothesis questions, L2 = + the understanding panel.
+# ADR 0025: B = plain conversational recommender (text -> PI directly), L1 = + the FEA layer, its hypotheses and
+# questions, L2 = + the understanding panel.
 # Every study condition runs without memory (no warm start, no end-summary proposals).
 CONDITIONS = ("B", "L1", "L2")
 
@@ -50,6 +51,12 @@ def condition(intent: dict[str, Any]) -> str | None:
 
 def asks(intent: dict[str, Any]) -> bool:
     """Hypothesis questions, image-contrast credit and photo-style hypotheses (off in B)."""
+    return condition(intent) != "B"
+
+
+def infers(intent: dict[str, Any]) -> bool:
+    """LUMI's FEA layer: impressions kept as FEA needs and FEA->PI hypotheses (off in B, where the model maps
+    the words to PI directly; ADR 0025 2026-12-01 revision)."""
     return condition(intent) != "B"
 
 

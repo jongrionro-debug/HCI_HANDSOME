@@ -29,7 +29,7 @@ class ChatScriptGateway(FakeModelGateway):
     agent = True
 
     def complete(self, instructions, payload, schema):
-        if instructions == ag.AGENT_INSTRUCTIONS:
+        if instructions in (ag.AGENT_INSTRUCTIONS, ag.BASELINE_INSTRUCTIONS):  # B offers update_pi only (ADR 0025)
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
             if "니트" in text:

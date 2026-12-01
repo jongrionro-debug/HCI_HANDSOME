@@ -1,6 +1,6 @@
 # 0025 · RQ를 가설 질문과 이해 패널로 다시 잡고, 기능을 하나씩 더하는 3조건으로 평가한다
 
-- Status: Accepted (RQ·3조건 설계). 문항·시간·인원은 파일럿 전에 정한다. 결정 5(심어 둔 오해)는 2026-12-01 사용자 결정으로 쓰지 않는다
+- Status: Accepted (RQ·3조건 설계). 문항·시간·인원은 파일럿 전에 정한다. 결정 5(심어 둔 오해)는 2026-12-01 사용자 결정으로 쓰지 않는다. 결정 1의 RQ1과 결정 2의 조건 B는 2026-12-01 개정(B = LLM이 글을 PI로 바로 바꾸는 기준선)
 - Date: 2026-11-30 (main 반영 2026-12-01)
 - Related Work: 2026-11-30 사용자 요청(포스터·CHI 제출을 위한 RQ 재설정과 실험 설계), [#53](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/53), [ADR 0024](0024-chat-single-session.md)
 - Approval: 2026-11-30 사용자가 채팅에서 RQ1(FEA→PI 가설 질문)·RQ2(이해 패널)와 B·L1·L2 3조건 설계로 진행하기로 했고, 2026-12-01 "RQ를 이미 다시 잡았다"며 이 두 RQ로 간다고 확정했다
@@ -17,13 +17,15 @@ LUMI의 핵심 주장은 두 가지다. ① 에이전트가 추상적인 말(FEA
 1. **RQ를 둘로 다시 잡는다.**
    - **RQ1.** How does hypothesis-driven elicitation — translating users' abstract expressions (FEA) into tentative product-attribute hypotheses (PI) and verifying them through image contrasts and questions — help users specify their intent and receive recommendations that match it?
      (추상적인 표현을 PI 가설로 바꾸고 이미지 대조·질문으로 확인하는 방식이 원하는 것을 구체화하고 의도에 맞는 추천을 받는 데 어떻게 돕는가)
+     (2026-12-01 개정, 사용자 결정: RQ1이 묻는 것은 가설 확인 여부가 아니라 추론 구조다. "사용자의 글을 FEA 중간 표현으로 구조화하고 FEA→PI 가설을 피드백에 따라 고치며 추론하는 방식은, LLM이 글에서 PI를 바로 정하는 방식보다 의도에 맞는 PI 추론과 추천을 만드는가". 처치는 FEA 층·가설·가설 질문·이미지 대조 귀속을 묶은 LUMI 추론 루프 전체이고, 그 안에서 FEA 구조와 질문의 몫은 나누지 않는다. 영어 문장은 파일럿 전에 다듬는다.)
    - **RQ2.** How do users inspect and steer the agent's understanding through an editable intent panel (must / confirmed / inferred), and does it help them detect and correct misinterpretations with a sense of control?
      (에이전트가 이해한 것을 패널에서 보고 직접 고칠 수 있을 때 오해를 발견·수정하고 통제감을 느끼는가)
+     (2026-12-01 사용자 방향: 패널을 오해 교정 도구보다 "AI가 해석한 의도를 보며 자기 스타일을 탐색·구체화하는 단계"로 보는 쪽으로 다시 잡는 중이다. 문장·주 지표 미정.)
 2. **외부 Baseline 대신 같은 LUMI에서 기능을 하나씩 더하는 3조건 참가자 내 설계로 비교한다.** 세 조건은 LLM(DeepSeek)·카탈로그(`lumi-pi-v5.1`)·이미지 임베딩([ADR 0026](0026-siglip2-vision.md))·채팅 화면 틀·추천 4장·후보함·과제 시간이 같다.
 
    | 조건 | 구성 | 비교 |
    |---|---|---|
-   | **B** 기본 대화형 추천 | 글을 PI로 바꿔 바로 반영한다. FEA→PI 가설은 묻거나 보여 주지 않고 "원함" 강도로 바로 반영한다. 글로만 다시 요청한다. 질문·이미지 대조 귀속·이해 패널 없음 | — |
+   | **B** 기본 대화형 추천 | 글을 PI로 바꿔 바로 반영한다. FEA→PI 가설은 묻거나 보여 주지 않고 "원함" 강도로 바로 반영한다. 글로만 다시 요청한다. 질문·이미지 대조 귀속·이해 패널 없음. (2026-12-01 개정: FEA 층과 가설을 쓰지 않는다. LLM이 느낌 표현까지 사전 PI 값으로 바로 정한다(`update_pi`만 제공). 사진 선택은 후보함에만 들어간다) | — |
    | **L1** 가설 질문 | B + 가설 질문(이미지 대조·사진 선택지·글 선택지)과 이미지 선택의 대조 귀속. 이해 패널은 숨긴다 | RQ1: B ↔ L1 |
    | **L2** LUMI 전체 | L1 + 우측 이해 패널(꼭·확인함·추정, 빼기·고정·추정 확인) | RQ2: L1 ↔ L2 |
 
@@ -42,10 +44,12 @@ LUMI의 핵심 주장은 두 가지다. ① 에이전트가 추상적인 말(FEA
 - **2조건(B ↔ L2)**: 가볍지만 RQ1과 RQ2를 나눌 수 없다.
 - **2×2 요인(질문 유무 × 패널 유무)**: 두 기능의 상호작용까지 보지만 조건이 4개라 포스터 규모에 무겁다.
 - **B에서 가설을 "꼭"으로 확정**: 비교 대상을 지나치게 약하게 만든다. "원함"으로 반영한다.
+- **B에 FEA→PI 가설을 "원함"으로 남기는 원안(2026-11-30)**: B와 L1이 같은 FEA 추론을 써서 RQ1이 "가설을 확인하느냐"만 묻게 된다. 2026-12-01 RQ1을 추론 구조의 효과로 다시 잡으면서 B를 "LLM이 글에서 PI를 바로 정하는" 가장 단순한 기준선으로 바꿨다.
 
 ## 영향
 
 - 보고서의 RQ·Baseline·과제(자유·상황 요청 2회, 평소 취향 등록)·측정 대응 문항은 이 ADR로 대체된다. [project.md](../project.md) 연구 절과 [AGENTS.md](../../AGENTS.md)의 기준 문장을 함께 고친다.
 - 구현이 필요하다: 조건 B·L1을 켜는 실험 조건 설정, 오해 주입, 결정 로그에서 RQ별 지표를 뽑는 추출 스크립트, 조건별 브라우저 검사. 화면·계약의 기본값(L2)은 바뀌지 않는다. (2026-12-01 정정: 조건 설정은 #49, 지표 추출은 #66으로 main에 구현했다. 오해 주입(#65)은 넣었다가 사용자 결정으로 제거했다. `feat/agent-v2` 브랜치의 이전 구현은 합치지 않았다. 현재 상태는 [project.md](../project.md) 연구 절.)
+- 2026-12-01 개정 구현: B에서 에이전트에 `update_pi`만 주는 기준선 지시를 쓰고, FEA→PI 가설을 만들지 않는다([intent.py](../../src/stylemate_memory/graph/intent.py) `infers`, [agent.py](../../src/stylemate_memory/graph/agent.py) `BASELINE_INSTRUCTIONS`).
 - 연구 준비가 필요하다: 시나리오·의도 카드·설문 문항 확정, 동의서·디브리핑, 파일럿. 참여자 자료는 저장소 밖에 둔다.
 - 위험: 조건 순서 학습 효과(교차 균형화로 줄임), 심어 둔 오해의 윤리(디브리핑), 실제 DeepSeek 가설 품질이 낮으면 L1·L2 효과가 가려질 수 있다(파일럿에서 확인).
