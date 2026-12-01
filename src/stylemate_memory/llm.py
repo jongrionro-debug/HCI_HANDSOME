@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
+from urllib.parse import urlparse
 from typing import Any
 
 from .errors import StyleMateError
@@ -885,9 +886,11 @@ class OpenCodeGoChatGateway(OpenAIResponsesGateway):
             "max_tokens": self.max_output_tokens,
             "stream": False,
         }
-        if not self.thinking:
+        if not self.thinking and urlparse(self.endpoint).hostname == "opencode.ai":
             # Measured 2026-11-12: with reasoning on, ~37% of replies were cut off
             # mid-body by the gateway and took 20-60 s; disabled took ~7 s, 0 cuts.
+            # Only OpenCode accepts this field; an OpenAI-compatible proxy (LiteLLM -> OpenRouter, 2026-12-01)
+            # rejects the whole request with 400 UnsupportedParamsError, so other hosts never get it.
             payload["thinking"] = {"type": "disabled"}
         return payload
 

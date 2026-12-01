@@ -23,6 +23,9 @@ Axes a group does not use (top/outer Silhouette, skirt Fit) are left out.
     python3 scripts/build_lumi_pi_unified.py --data data --pending   # only count raw products still needing a model call
     python3 scripts/build_lumi_pi_unified.py --data data --export-runtime   # runtime dictionary + import file from the
         # existing lumi-pi-unified.jsonl (no rebuild): output/feature-map/lumi-pi-v5.1.json, data/catalog/lumi-pi-v5.1-import-NN.jsonl
+    python3 scripts/build_lumi_pi_unified.py --data data --add-men-outer <package dir> --package men_outer_crawling_1000_2
+        # appends a later men outer crawl (same package format as source 3) to the existing lumi-pi-unified.jsonl;
+        # products already in the catalog are skipped, images are copied, no model calls
 """
 from __future__ import annotations
 
@@ -191,13 +194,13 @@ def v4x_records(base: Path, prefix: str, origin: str, version: str) -> list[dict
     return out
 
 
-def men_outer_records(base: Path) -> list[dict[str, Any]]:
+def men_outer_records(base: Path, package: str = "men_outer_crawling_1000") -> list[dict[str, Any]]:
     out = []
     for p in json.loads((base / "products.json").read_text(encoding="utf-8"))["products"]:
         pid = p["source_id"].removeprefix("29cm-")
         price = {"amount": p["price"].get("amount"), "currency": p["price"].get("currency", "KRW")}
         rec = base_record(pid, "outer", "men", p["name"], p.get("brand"), price, base / p["image"],
-                          "men_outer_crawling_1000", "lumi-pi-v4")
+                          package, "lumi-pi-v4")
         for axis, raw in p["pi"].items():
             if axis not in AXES:
                 continue
@@ -494,6 +497,43 @@ def write_outputs(records: list[dict[str, Any]], meta: dict[str, Any], data: Pat
     return report
 
 
+def add_men_outer(data: Path, base: Path, package: str) -> dict[str, Any]:
+    """Append a later men outer package to the existing unified catalog (the Drive sources are not needed)."""
+    out_dir = data / "catalog"
+    path = out_dir / f"{OUT_NAME}.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    have = {r["id"] for r in records}
+    problems: list[str] = []
+    candidates = men_outer_records(base, package)
+    new = [finish(r, problems) for r in candidates if r["id"] not in have]
+    image_dir = data / "images" / OUT_NAME
+    image_dir.mkdir(parents=True, exist_ok=True)
+    for r in new:
+        src = Path(r.pop("image_source"))
+        r["image"] = f"{r['id']}{src.suffix.lower()}"
+        if not (image_dir / r["image"]).exists():
+            shutil.copy2(src, image_dir / r["image"])
+    records += new
+    records.sort(key=lambda r: (GROUPS.index(r["group"]), r["gender"] or "", r["id"]))
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
+    report_path = out_dir / f"{OUT_NAME}-report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {"version": VERSION}
+    fill = {}
+    for group in GROUPS:
+        rows = [r for r in records if r["group"] == group]
+        fill[group] = {a: {"filled": sum(bool(r["pi"][a]["values"]) for r in rows),
+                           "by_status": dict(Counter(r["pi"][a]["status"] for r in rows))} for a in applicable(group)}
+    report.update({"products": len(records),
+                   "by_group_gender": dict(Counter(f"{r['group']}/{r['gender']}" for r in records)),
+                   "by_origin": dict(Counter(r["origin"]["package"] for r in records)), "fill": fill})
+    report.setdefault("added_packages", []).append({"package": package, "added": len(new),
+                                                    "skipped_duplicate": len(candidates) - len(new),
+                                                    "dropped_out_of_schema": problems})
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"added": len(new), "skipped_duplicate": len(candidates) - len(new), "products": len(records),
+            "dropped_out_of_schema": len(problems)}
+
+
 # ---- runtime export (graph engine) ----------------------------------------------------------
 RUNTIME_GARMENTS = {"top": ("Top", "상의"), "bottom": ("Bottom", "하의"), "outer": ("Outer", "아우터"),
                     "skirt": ("Skirt", "스커트")}
@@ -628,7 +668,13 @@ def main() -> int:
     parser.add_argument("--export-runtime", action="store_true",
                         help="read the existing lumi-pi-unified.jsonl and write output/feature-map/lumi-pi-v5.1.json "
                              "and data/catalog/lumi-pi-v5.1-import-NN.jsonl parts (no rebuild, no model calls)")
+    parser.add_argument("--add-men-outer", type=Path, default=None,
+                        help="append a later men outer package (products.json + images) to the existing catalog")
+    parser.add_argument("--package", default="men_outer_crawling_1000_2", help="origin package name for --add-men-outer")
     args = parser.parse_args()
+    if args.add_men_outer:
+        print(json.dumps(add_men_outer(args.data, args.add_men_outer, args.package), ensure_ascii=False))
+        return 0
     if args.export_runtime:
         source = args.data / "catalog" / f"{OUT_NAME}.jsonl"
         records = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
