@@ -518,7 +518,7 @@ class FakeModelGateway(ModelOperations):
         if {'action', 'product_ids', 'recommendations', 'summary'} <= set(properties):  # offline B wiring only
             results = payload.get('tool_results') or []
             action = {'action': 'search', 'summary': payload.get('text') or payload.get('previous_summary') or '옷을 찾아요.',
-                      'query': '', 'min_price': None, 'max_price': None, 'offset': 0,
+                      'query': '', 'budget_update': None, 'min_price': None, 'max_price': None, 'offset': 0,
                       'product_ids': [], 'recommendations': [], 'message': None, 'question': None}
             inspected = payload.get('inspected_ids') or []
             if inspected:

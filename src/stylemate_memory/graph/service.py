@@ -256,6 +256,8 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
     labels = _labels(service)
     question = intent.get("route_question") or (intent["questions"][0]["text"] if intent["questions"] else None)
     last = intent["last_grid"] or {"set_id": None, "cards": []}
+    if it.condition(intent) == "B" and intent.get("outcome") == "question" and not intent.get("pending_error"):
+        last = {"set_id": None, "cards": []}  # Earlier cards remain history, not the active recommendation.
     prompt = intent["reason_prompt"]
     chips = [chip | {"value_label_ko": value_label(chip["feature"], chip["value"]), "evidence": _chip_evidence(intent, chip)}
              for chip in scoring.chips(intent, scope, labels)]

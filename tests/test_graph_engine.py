@@ -751,6 +751,9 @@ class StudyConditionTests(unittest.TestCase):
             if condition == "L2":
                 self.answer_skip()
             pair = self.pick_pair()
+            if condition == "B":
+                # B's next recommendations are new products; final selection uses the explicit tray comparison.
+                self.send({"op": "adjust_intent", "action": "shortlist_compare", "key": None, "feature": None})
             snapshot = self.service.inspect_request(self.service.state()["request"]["id"])["snapshot"]
             active = next(r for r in snapshot["rounds"] if r["status"] == "active")
             final = next(c for c in self.intent()["last_grid"]["cards"] if c["product_id"] == pair[0]["product_id"])
