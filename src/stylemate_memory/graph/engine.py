@@ -70,6 +70,7 @@ class GraphEngine:
         # Phase 4 (ADR 0026): SigLIP2 image vectors (STYLEMATE_IMAGE_EMBEDDINGS); None = PI facts only.
         # Loaded on first use, and only for a request whose condition may use SigLIP (ADR 0030: B and L1 never do).
         self._vision: Any = _UNSET
+        self._hooks: tuple[Any, dict[str, Any]] = (None, {})
         # Only turns serialize on this lock. Reads and deletes go through the
         # saver's own lock: they run on the DB thread, which a running turn
         # may be waiting on (bridge calls), so they must never wait for a turn.
@@ -382,6 +383,8 @@ class GraphEngine:
             structured.note_feedback(intent, cards, fresh, bool(signal["all_bad"]),
                                      [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id],
                                      signal.get("liked") or {})
+            if not signal["all_bad"]:
+                self._guess_style(intent, fresh)  # L2 only
         self._note_similar(intent, signal, by_id)
         if intent["anchor"]:
             from . import preferences
@@ -667,6 +670,7 @@ class GraphEngine:
         if start.get("condition") in it.CONDITIONS:
             intent["condition"] = start["condition"]
             intent["lt_memories"] = []  # ADR 0025: study conditions never read consented memories
+            self._check_ready(intent)
             return
         if grid_plan.ui_mode() == "chat":
             # ADR 0024: every chat conversation stands alone. No long-term memory is read (no priors, memory chips,
@@ -1060,11 +1064,15 @@ class GraphEngine:
     @staticmethod
     def _route_core(intent: dict[str, Any]) -> str:
         if structured.on(intent):  # a later word replaces an earlier one in the state, so required items cannot clash
-            return "retrieve" if intent["targets"] else "ask_clarify"
+            return "retrieve" if intent["targets"] and not intent.get("not_ready") else "ask_clarify"
         return it.route(intent)
 
     def _ask_clarify(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
+        if intent.get("not_ready"):  # ADR 0030 L2: fail loudly instead of running without the visual complement
+            intent["route_question"] = structured.NOT_READY
+            intent["outcome"] = "question"
+            return {"intent": intent}
         intent["route_question"] = it.hard_conflict(intent) or "어떤 옷을 찾고 있는지 알려주세요."
         intent["outcome"] = "question"
         return {"intent": intent}
@@ -1111,7 +1119,12 @@ class GraphEngine:
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
         if structured.on(intent):  # ADR 0030 L1/L2: the screen comes straight from the evidence state
-            plan = structured.plan(intent, products, turn, f"{intent['request_id']}:{turn}", self._visual_hooks(intent, products))
+            self._read_feelings(intent, products)  # L2 only
+            hooks = self._visual_hooks(intent, products)
+            plan = structured.plan(intent, products, turn, f"{intent['request_id']}:{turn}", hooks)
+            if hooks:
+                intent["study_visual"] = hooks["notes"]
+                self._note_siglip(intent, hooks["used"], model=hooks["model"])
             intent["planned"] = plan
             intent["anchor"] = None
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
@@ -1129,8 +1142,99 @@ class GraphEngine:
         return {"intent": intent}
 
     def _visual_hooks(self, intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
-        """L2's visual complement for the structured core (vision.py). L1 has none: SigLIP is not loaded or called."""
-        return {}
+        """L2's visual complement for the structured core (vision.py). L1 has none: SigLIP is not loaded or called.
+        Built once per state version, so the screen and its question read the same verdicts."""
+        vision = self.vision_for(intent) if structured.on(intent) else None
+        if vision is None:
+            return {}
+        from . import vision as vision_mod
+        key = (intent["request_id"], intent["turn"], (intent.get("preferences") or {}).get("seq"),
+               len(intent.get("shortlist", [])), bool(intent.get("anchor")))
+        if self._hooks[0] != key:
+            self._hooks = (key, vision_mod.complement(vision, intent, products))
+        return self._hooks[1]
+
+    def _note_siglip(self, intent: dict[str, Any], paths: list[str], **detail: Any) -> None:
+        """Which SigLIP paths really ran this turn (ADR 0030: the L2 treatment is this bundle, logged per path)."""
+        if not paths:
+            return
+        counts = intent.setdefault("siglip_paths", {})
+        for path in sorted(set(paths)):
+            counts[path] = counts.get(path, 0) + 1
+        questions.log(intent, {"turn": intent["turn"], "event": "siglip", "paths": sorted(set(paths)), **detail})
+        study.log(intent, {"event": "siglip", "paths": sorted(set(paths))})
+
+    def _check_ready(self, intent: dict[str, Any]) -> None:
+        """L2 start check: every catalog photo of the request needs its vector and the text encoder must be there.
+        A missing one stops the task; it is never run as an L1-like session recorded as L2."""
+        if it.condition(intent) not in conditions.PROFILES or not conditions.profile(it.condition(intent)).vision \
+                or not structured.on(intent):
+            return
+        from . import vision as vision_mod
+        catalog, embedded, encoder = vision_mod.coverage(self.vision_for(intent), self._products(intent))
+        problems = conditions.readiness(it.condition(intent), catalog=catalog, embedded=embedded, text_encoder=encoder)
+        intent["not_ready"] = problems
+        if problems:
+            questions.log(intent, {"turn": intent["turn"], "event": "not_ready", "problems": problems})
+            study.log(intent, {"event": "not_ready", "problems": problems})
+
+    def _read_feelings(self, intent: dict[str, Any], products: list[dict[str, Any]]) -> None:
+        """L2 "feeling" path: a said feeling is read once from the PI of the photos that look most like it. The
+        reading is an unconfirmed hypothesis (source siglip_feeling); the question loop may ask about it."""
+        vision = self.vision_for(intent)
+        if vision is None:
+            return
+        from . import preferences
+        from . import vision as vision_mod
+        state, sc = preferences.ensure(intent), structured.scope(intent)
+        done = intent.setdefault("siglip_read", [])
+        for target in intent["targets"]:
+            tid = target["target_id"]
+            pool = None
+            for bucket in structured.SETTLED:
+                for item in preferences.active(state, bucket, tid, sc, kind="feeling"):
+                    if item["id"] in done or not item.get("en"):
+                        continue
+                    done.append(item["id"])
+                    pool = pool if pool is not None else structured.eligible(intent, products, tid)
+                    skip = set(NON_HYPOTHESIS_AXES) | set(questions.TEXT_ONLY_AXES) | preferences.known_axes(state, tid, sc)
+                    readings = vision_mod.feeling_readings(vision, pool, item["en"], skip, conditions.VISUAL)
+                    new = [preferences.suppose(state, target_id=tid, axis=r["axis"], values=[r["value"]],
+                                               source="siglip_feeling", evidence=[item["id"]], fea_ref=item["id"],
+                                               quote=item["quote"], scope=item.get("scope") or {}, turn=intent["turn"])
+                           for r in readings]
+                    if readings:
+                        self._note_siglip(intent, ["feeling"], model=vision.model, feeling=item["id"], readings=readings,
+                                          hypotheses=[n for n in new if n])
+
+    def _guess_style(self, intent: dict[str, Any], fresh: list[dict[str, Any]]) -> None:
+        """L2 "no_common_pi" path: two or more picks of one item that share no PI value get the Style word closest
+        to their photos as an unconfirmed hypothesis (source siglip_style). It is not the reason they were picked."""
+        vision = self.vision_for(intent)
+        if vision is None or not fresh:
+            return
+        from . import preferences
+        from . import vision as vision_mod
+        target = fresh[0]["target_id"]
+        same = [c for c in fresh if c["target_id"] == target]
+        if len(same) < conditions.VISUAL["style_min_picks"]:
+            return
+        if set.intersection(*[{(a, v) for a, vals in (c.get("facts") or {}).items() for v in vals} for c in same]):
+            return
+        state, sc = preferences.ensure(intent), structured.scope(intent)
+        if "Style" in preferences.known_axes(state, target, sc):
+            return
+        views = {(p["product_id"], p["target_id"]): p for p in self._products(intent)}
+        styles = sorted({v for p in views.values() if p["target_id"] == target for v in p["facts"].get("Style") or []})
+        value = vision_mod.style_guess(vision, [views[(c["product_id"], target)] for c in same
+                                                if (c["product_id"], target) in views], styles)
+        if value is None:
+            return  # no clear winner: the selection stays an observation
+        selection = next((o["id"] for o in reversed(state["observations"]) if o["kind"] == "selection"), None)
+        new = preferences.suppose(state, target_id=target, axis="Style", values=[value], source="siglip_style",
+                                  evidence=[selection] if selection else [], scope=sc, turn=intent["turn"])
+        self._note_siglip(intent, ["no_common_pi"], model=vision.model, value=value, hypothesis=new,
+                          products=[c["product_id"] for c in same])
 
     # Weights of the image terms in the converge score (가정, ADR 0026): a "비슷한 옷 보기" anchor dominates, the
     # picks' look nudges, a visual condition the image contradicts pushes down (unsure: a little).
@@ -1497,8 +1601,9 @@ class GraphEngine:
             intent["ask"] = None
         preset = intent.pop("agent_ask", None)
         if not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():  # look-alikes are shown, not hidden
-            intent["ask"] = structured.plan_question(intent, self._products(intent), self._labels(), preset,
-                                                     self._visual_hooks(intent, []).get("visual"))
+            products = self._products(intent)
+            intent["ask"] = structured.plan_question(intent, products, self._labels(), preset,
+                                                     self._visual_hooks(intent, products).get("visual"))
         intent.pop("study_reason", None)
         intent["show_hint"] = False
         structured.note_screen(intent, len(intent["last_grid"]["cards"]))

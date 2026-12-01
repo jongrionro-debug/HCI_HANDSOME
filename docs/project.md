@@ -44,15 +44,15 @@
 
 ### 현재 구현과 새 설계의 차이
 
-**B의 일반 LLM 쇼핑 에이전트와 L1의 근거 기반 FEA·PI 코어는 게시했고, L2의 시각 보완 연결과 최종 LUMI 이관은 구현 전이다.** B는 아래 [전용 실행 안내](#b-쇼핑-에이전트-써-보기)로 점검할 수 있다. 연구 조건 L1/L2(`?condition=L1|L2`)는 [structured.py](../src/stylemate_memory/graph/structured.py)의 공통 코어로 돌고, 위의 점수·가설 흐름과 아래 기존 구조화 경로 설명은 조건 없는 일반 LUMI에만 해당한다.
+**B의 일반 LLM 쇼핑 에이전트, L1의 근거 기반 FEA·PI 코어, L2의 SigLIP 시각 보완은 게시했고, 최종 LUMI를 같은 코어로 옮기는 일과 실제 모델·카탈로그 점검은 구현 전이다.** B는 아래 [전용 실행 안내](#b-쇼핑-에이전트-써-보기)로 점검할 수 있다. 연구 조건 L1/L2(`?condition=L1|L2`)는 [structured.py](../src/stylemate_memory/graph/structured.py)의 공통 코어로 돌고, 위의 점수·가설 흐름과 아래 기존 구조화 경로 설명은 조건 없는 일반 LUMI에만 해당한다. L2는 `STYLEMATE_IMAGE_EMBEDDINGS`에 카탈로그 전 사진의 벡터와 텍스트 인코더가 없으면 시작하지 않는다.
 
 | 항목 | 현재 main 실행 코드 | 새 목표·구현 필요 |
 |---|---|---|
 | B | [baseline.py](../src/stylemate_memory/graph/baseline.py)의 일반 LLM 원문 검색·사진 확인·비교·추천·일반 질문. FEA/PI/SigLIP 없음 | 공통 프로필·입출력·후보함 3개 종료/지표 계약 적용, 파일럿 품질 점검 |
-| L1/L2 | 같은 구조화 코어([structured.py](../src/stylemate_memory/graph/structured.py)): 글·사진 선택·질문 답을 근거 상태로 옮기고, 상태에서 바로 후보와 질문을 만든다. SigLIP은 둘 다 아직 쓰지 않는다(L1은 로드·호출 0을 테스트로 확인). 패널은 둘 다 없음([conditions.py](../src/stylemate_memory/graph/conditions.py), 서버에서도 패널 명령 무시) | L2에 시각 보완 네 경로 연결(#82) |
+| L1/L2 | 같은 구조화 코어([structured.py](../src/stylemate_memory/graph/structured.py)): 글·사진 선택·질문 답을 근거 상태로 옮기고, 상태에서 바로 후보와 질문을 만든다. L1은 SigLIP 로드·호출 0. L2는 그 위에 [vision.py](../src/stylemate_memory/graph/vision.py)의 네 경로(비슷한 옷·고른 사진 유사도, 느낌 → 사진 순서와 PI 가설, 공통점 없는 선택의 Style 가설, PI 밖 외형 판정)를 붙이고 경로별 작동을 로그에 남긴다. 패널은 둘 다 없음 | 실제 SigLIP·카탈로그로 파일럿 값 점검 |
 | 선호 | 연구 L1/L2: 값·상태·근거·적용 범위([preferences.py](../src/stylemate_memory/graph/preferences.py)), 점수표를 읽지 않음. 일반 LUMI: Beta 값별 점수·샘플링·가점·미선택 누적 제외 | 일반(최종) LUMI도 같은 상태로 이관 |
 | 질문 | 연구 L1/L2: 상태에서 만든 후보(reason·check·combo·open)를 기존 네 화면으로 묻고, 글 있는 턴은 에이전트가 후보 안에서 고름. 일반 LUMI: 점수/불확실성·강도 단계 기반 | 일반(최종) LUMI 이관 |
-| 느낌 | 별도 느낌 층이 일반 모드에서만 활성 | L2 시각 보완에 원문 느낌 연결. L1에는 잔존 호출 없음 |
+| 느낌 | 연구 L2: 원문 느낌의 영어 시각 묘사를 사진과 비교해 같은 단계 안의 순서를 정하고, 가장 닮은 사진들의 PI에서 미확인 가설을 읽는다(확정은 질문으로만). L1에는 호출 없음. 일반 LUMI: 별도 느낌 층(점수 가산) | 일반(최종) LUMI 이관 |
 | 최종 LUMI | 일반 모드와 연구 L2의 정책이 다름 | L2와 같은 코어에 이해 패널만 추가 |
 | 연구 종료/지표 | 후보함 3개가 되면 화면에 한 번 알리고 `study_done`을 낸다(B·L1·L2). 최종 1개 결정 게이트는 L1/L2에서 뺌. 지표 추출은 이전 질문/패널 지표가 남아 있음 | 근거 상태 전이·SigLIP 경로별 실제 작동 기록(#83) |
 
@@ -500,6 +500,6 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 
 ### 지금 할 일 (2026-12-02 기준)
 
-현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. 공통 선호 상태·조건 경계·질문/후보 정책은 [study-systems.md](specs/study-systems.md#공통-pr에서-고정할-세부-사항)의 표로 고정했다. L1(#81)은 이 모듈을 엔진에 연결했다. 다음은 L2(#82)의 시각 보완 연결, 로그(#83), 일반(최종) LUMI의 같은 코어 이관이다. 게시된 B 프로토타입도 이 계약에 연결하며, L1/L2 담당별 구현 뒤 [시나리오](specs/agent-scenario.md)로 교차 점검한다.
+현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. 공통 선호 상태·조건 경계·질문/후보 정책은 [study-systems.md](specs/study-systems.md#공통-pr에서-고정할-세부-사항)의 표로 고정했다. L1(#81)은 이 모듈을 엔진에 연결했고 L2(#82)는 시각 보완 네 경로를 붙였다. 다음은 로그·지표(#83), 실제 모델·SigLIP·카탈로그 파일럿 점검, 일반(최종) LUMI의 같은 코어 이관이다. 게시된 B 프로토타입도 이 계약에 연결하며, L1/L2 담당별 구현 뒤 [시나리오](specs/agent-scenario.md)로 교차 점검한다.
 
 새 조건 구현은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79)·[B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80)·[L1/공통 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81)·[L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82), 연구 과제·설문 운영은 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)·[PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 실제 시각 판단·추천 품질 확인은 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56)과 연결한다. 참가자 자료·실행 DB·키는 저장소 밖에 둔다. 새 조건 구현/파일럿 검증 뒤에 연구용 버전을 고정한다.

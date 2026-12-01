@@ -411,8 +411,14 @@ try {
       assert.ok(await page.locator(".c-tray li").count() >= 2, "B: picks fill the shortlist");
     }
     await snap(page, `condition-${condition}`);
-    if (condition !== "B") {
-      // ADR 0030 L1/L2: an open axis is asked on real photos; the answer is followed by a screen without a question
+    if (condition === "L2") {
+      // ADR 0030 C10: this fixture has no SigLIP vectors, so L2 must say so instead of recommending like L1
+      // (the visual paths themselves run with fake vectors in tests/test_hybrid.py)
+      assert.ok((await page.locator(".c-thread").textContent()).includes("사진 임베딩이 준비되지 않았어요"), "L2: not-ready message");
+      assert.equal(await page.locator(".c-cards button.c-card-img").count(), 0, "L2: no recommendations without vectors");
+      assert.equal(await page.locator(".c-ask.is-live").count(), 0, "L2: no question without vectors");
+    } else if (condition === "L1") {
+      // ADR 0030 L1: an open axis is asked on real photos; the answer is followed by a screen without a question
       const ask = page.locator(".c-ask.is-live");
       assert.equal(await ask.count(), 1, `${condition}: one open question on the first screen`);
       assert.equal(await ask.getAttribute("data-mode"), "photo_chips", `${condition}: photo chips`);

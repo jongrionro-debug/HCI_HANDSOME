@@ -747,7 +747,7 @@ class StudyConditionTests(unittest.TestCase):
         """ADR 0030: B has no FEA layer and L1/L2 keep an unconfirmed reading unconfirmed; neither gates the end of a
         task. The normal LUMI still asks first (the earlier score loop)."""
         from unittest import mock
-        for condition, ok in (("B", True), ("L1", True), ("L2", True), (None, False)):
+        for condition, ok in (("B", True), ("L1", True), (None, False)):  # L2 shares L1's core (tests/test_hybrid.py)
             self.start(condition)
             if condition != "B":
                 self.answer_skip()
@@ -774,15 +774,21 @@ class StudyConditionTests(unittest.TestCase):
         self.pin()
         self.assertEqual(self.intent()["pinned"], [])
 
-    def test_l2_asks_but_has_no_panel(self):
-        """ADR 0030: the research L2 has no panel; a panel edit sent anyway changes nothing on the server."""
+    def test_l2_without_embeddings_stops_instead_of_running_like_l1(self):
+        """ADR 0030 C10: L2 needs the SigLIP vectors of every catalog photo and the text encoder. Without them the
+        task does not start, and it is logged as not ready (never a normal L2 session). No panel either."""
+        from stylemate_memory.graph import structured
         self.start("L2")
         g = self.service.state()["graph"]
         self.assertEqual((g["condition"], g["panel"]), ("L2", False))
-        self.assertIsNotNone(g["ask"])
-        _, set_id = self.pin()
+        self.assertEqual((g["outcome"], g["question"]), ("question", structured.NOT_READY))
+        self.assertEqual(self.service.state()["cards"], [])
+        self.assertIsNone(g["ask"])
+        intent = self.intent()
+        self.assertTrue(intent["not_ready"])
+        self.assertIn("not_ready", [e["event"] for e in intent["study_log"]])
+        self.pin()
         self.assertEqual(self.intent()["pinned"], [])
-        self.assertEqual(self.service.state()["graph"]["set_id"], set_id)
 
     def test_normal_lumi_env_default_and_invalid_condition(self):
         import os
@@ -811,11 +817,11 @@ class StudyConditionTests(unittest.TestCase):
         import io
         import importlib.util
         from contextlib import redirect_stdout
-        self.start("L2")
+        self.start("L1")
         while self.service.state()["graph"]["ask"]:
             self.answer_skip()
         self.send(self.grid())
-        key, _ = self.pin()
+        key, _ = self.pin()  # logged as an input; it changes nothing (no research condition has the panel)
         rid = self.service.state()["request"]["id"]
         self.send({"op": "end_request"})
         self.start(None)  # the normal LUMI is not a study row and logs nothing
@@ -834,7 +840,7 @@ class StudyConditionTests(unittest.TestCase):
         rows = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([r["request_id"] for r in rows], [rid])
         row = rows[0]
-        self.assertEqual(row["condition"], "L2")
+        self.assertEqual(row["condition"], "L1")
         self.assertEqual(row["panel_edits_by_action"], {"pin": 1})
         self.assertGreaterEqual(row["questions_asked"], 1)
         self.assertGreaterEqual(row["inputs"], 3)

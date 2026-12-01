@@ -53,9 +53,12 @@ class StructuredHarness(AgentHarness):
     ui = "chat"
     condition = "L1"
 
+    def make_vision(self):
+        return Bomb()  # L1 must not touch it; the L2 tests (tests/test_hybrid.py) return fake vectors
+
     def begin(self, text=None, *answers):
         self.service(StudyGateway(list(answers)))
-        self.svc._graph.vision = Bomb()  # L1 must not touch it; L2 tests replace it
+        self.svc._graph.vision = self.make_vision()
         return self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul", "condition": self.condition,
                           "targets": [{"target_id": "top", "garment_type": "Top"}], "text": text, "gender": "women",
                           "situation": None})
