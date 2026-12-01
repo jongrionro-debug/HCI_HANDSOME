@@ -222,3 +222,169 @@ class VisualPathTests(HybridHarness):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailureTests(HybridHarness):
+    """#82: a missing or broken visual input shows up as an explicit failure and is tried again, never as a silent
+    L1-like turn or as a pass."""
+
+    def test_a_photo_that_changed_after_the_embeddings_counts_as_missing(self):
+        from stylemate_memory.graph.vision import Vision
+
+        def versioned():  # the real index: vectors keyed by image id AND version
+            bridge = self.svc._graph_bridge
+            bridge._targets = [{"target_id": "top", "garment_type": "Top"}]
+            views = bridge.products()
+            keys = [f"{p['image_id']}@{p['image_version']}" + ("-old" if p["product_id"] == "t04" else "") for p in views]
+            return Vision(keys, [vector_of(p) for p in views], "fake-siglip2", encode)
+        self.make_vision = versioned
+        self.begin()
+        problems = self.intent()["not_ready"]
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1 catalog images have no embedding (image-t04@", problems[0])
+        self.assertEqual(self.svc.state()["cards"], [])
+
+    def test_a_text_encoder_that_fails_at_start_is_not_ready(self):
+        def broken(phrases):
+            raise RuntimeError("tower")
+        self.make_vision = lambda: fake_vision(encoder=broken)
+        self.begin()
+        self.assertTrue(any("text encoder" in p for p in self.intent()["not_ready"]))
+
+    def test_the_not_ready_message_is_said_once(self):
+        self.make_vision = lambda: None
+        self.begin("니트", turn(named("Type", ["Sweater"], "니트")), turn())
+        self.say("아무거나 보여 주세요")
+        said = [e for e in self.graph()["chat"] if e.get("text") == structured.NOT_READY]
+        self.assertEqual(len(said), 1)
+        self.assertEqual(self.graph()["question"], structured.NOT_READY)  # still not running
+
+    def test_a_failure_during_the_task_is_logged_kept_unknown_and_tried_again(self):
+        broken = {"on": True}
+
+        def flaky(phrases):
+            if broken["on"] and any("logo" in p for p in phrases):
+                raise TimeoutError("tower")
+            return encode(phrases)
+        self.make_vision = lambda: fake_vision(encoder=flaky)
+        self.begin("큰 로고 없는 옷", turn(tool("add_visual_condition", target_id="top", target="큰 로고", direction="absent",
+                                           strength="must", quote="큰 로고 없는", en="a large logo")))
+        intent = self.intent()
+        turn_log = [e for e in intent["question_log"] if e["event"] == "siglip_turn"]
+        self.assertEqual(turn_log[-1]["failed"], ["TimeoutError"])
+        self.assertEqual(intent["siglip_errors"], 1)
+        self.assertIn("siglip_error", [e["event"] for e in intent["study_log"]])
+        self.assertNotIn("visual_condition", intent.get("siglip_paths", {}))
+        plan = [e for e in intent["question_log"] if e["event"] == "study_plan"][-1]
+        self.assertTrue(all(c.get("required_unknown") == 1 for c in plan["cards"]))  # unknown, not a pass
+        broken["on"] = False
+        self.clear_question()
+        self.feedback()  # the next turn tries again
+        intent = self.intent()
+        self.assertEqual(intent["siglip_paths"].get("visual_condition"), 1)
+        checked = [e for e in intent["question_log"] if e["event"] == "siglip" and e.get("checked")][-1]["checked"][0]
+        self.assertEqual((checked["target"], checked["yes"] >= 2), ("큰 로고", True))
+        self.assertFalse(set(LOGO) & {c["product_id"] for c in self.cards()})
+        cost = [e for e in intent["question_log"] if e["event"] == "siglip_turn"][-1]
+        self.assertGreaterEqual(cost["encoded"], 1)
+        self.assertNotIn("failed", cost)
+
+    def test_a_feeling_whose_reading_failed_is_read_on_a_later_turn(self):
+        broken = {"on": True}
+
+        def flaky(phrases):
+            if broken["on"] and any("soft" in p for p in phrases):
+                raise TimeoutError("tower")
+            return encode(phrases)
+        self.make_vision = lambda: fake_vision(encoder=flaky)
+        self.begin("포근한 느낌", turn(feeling("포근한", [], en="a soft fluffy knit")))
+        self.assertEqual(self.active("hypotheses"), [])
+        broken["on"] = False
+        self.clear_question()
+        self.feedback()
+        self.assertEqual({h["source"] for h in self.active("hypotheses")}, {"siglip_feeling"})
+
+
+class CounterExampleTests(HybridHarness):
+    def test_one_pick_never_gets_a_photo_style(self):
+        self.begin()
+        self.clear_question()
+        self.pick(self.cards()[0])
+        self.assertEqual([h for h in self.active("hypotheses") if h["source"] == "siglip_style"], [])
+        self.assertNotIn("no_common_pi", self.intent().get("siglip_paths", {}))
+
+    def test_a_vague_or_split_feeling_proposes_nothing(self):
+        from stylemate_memory.graph import conditions, vision as vision_mod
+        vision = fake_vision()
+        pool = [{"product_id": f"p{i}", "target_id": "top", "image_id": f"i{i}", "image_version": 1,
+                 "facts": {"Color": ["Navy" if i % 2 else "Beige"], "Fabric": ["Wool"] if i < 20 else ["Cotton"]}}
+                for i in range(40)]
+        # every photo is as close to "a plain top" as any other: the nearest ones split on every axis
+        self.assertEqual(vision_mod.feeling_readings(vision, pool, "a plain top", {"Fabric"}, conditions.VISUAL), [])
+
+    def test_fabric_and_other_text_only_axes_are_never_read_from_photos(self):
+        from stylemate_memory.graph import conditions, vision as vision_mod
+        pool = [{"product_id": f"t{i:02}", "target_id": "top", "image_id": f"i{i}", "image_version": 1,
+                 "facts": {"Color": ["Beige" if i < 20 else "Navy"], "Fabric": ["Wool" if i < 20 else "Cotton"]}}
+                for i in range(40)]
+        readings = vision_mod.feeling_readings(fake_vision(), pool, "a soft knit", {"Fabric", "Weight"}, conditions.VISUAL)
+        self.assertEqual([(r["axis"], r["value"]) for r in readings], [("Color", "Beige")])  # Fabric skipped
+
+    def test_a_multicolour_product_is_judged_by_its_pi_not_by_its_photo(self):
+        from stylemate_memory.graph import grid
+        state = prefs.new_state()
+        prefs.say(state, target_id="top", axis="Color", values=["Beige"], quote="꼭 베이지", required=True)
+        pool = [{"product_id": "two", "target_id": "top", "image_id": "a", "facts": {"Color": ["Navy", "Beige"]}},
+                {"product_id": "navy", "target_id": "top", "image_id": "b", "facts": {"Color": ["Navy"]}}]
+        cards = grid.plan_from_state(pool, state, "top", {}, seed="s", turn=0, size=4,
+                                     within=lambda p: 1.0 if p["product_id"] == "navy" else 0.0)["cards"]
+        self.assertEqual([c["product_id"] for c in cards], ["two"])  # the photo looks navy; the listing has beige
+
+
+@unittest.skipUnless(NUMPY and graph_available(), "numpy or the optional graph dependency is missing")
+class CheckScriptTests(StructuredHarness):
+    """scripts/check_study_vision.py over a real catalog SQLite and a real .npz file (fake text tower)."""
+
+    def run_script(self, skip=()):
+        import contextlib
+        import importlib.util
+        import io
+        from pathlib import Path
+        import numpy as np
+        self.service(__import__("tests.test_agent", fromlist=["AgentGateway"]).AgentGateway())
+        bridge = self.svc._graph_bridge
+        bridge._targets = [{"target_id": "Top", "garment_type": "Top"}]
+        views = [v for v in bridge.products() if v["product_id"] not in skip]
+        npz = self.root / "vectors.npz"
+        np.savez(npz, keys=np.array([f"{v['image_id']}@{v['image_version']}" for v in views]),
+                 vectors=np.stack([vector_of(v) for v in views]).astype(np.float16), model=np.array("fake-siglip2"))
+        catalog = next(Path(self.root).glob("catalog-*.sqlite3"))
+        spec = importlib.util.spec_from_file_location("check_study_vision",
+                                                      Path(__file__).resolve().parents[1] / "scripts" / "check_study_vision.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = script.main(["--catalog-db", str(catalog), "--embeddings", str(npz), "--garment", "Top",
+                                "--feeling", "a soft fluffy knit", "--look", "a large logo", "--samples", "2"],
+                               text_encoder=encode)
+        return code, json.loads(out.getvalue())
+
+    def test_a_full_index_is_ready_and_every_path_reports(self):
+        code, report = self.run_script()
+        self.assertEqual((code, report["ready"], report["text_encoder"]["ok"]), (0, True, True))
+        top = report["garments"]["Top"]
+        self.assertEqual((top["catalog"], top["embedded"], top["missing"], top["problems"]), (12, 12, 0, []))
+        self.assertEqual(len(top["similar"]), 2)
+        self.assertTrue(all(len(s["nearest"]) == 4 for s in top["similar"]))
+        self.assertTrue(all(sum(s["shared_pi_nearest"]) >= sum(s["shared_pi_random"]) for s in top["similar"]))
+        self.assertEqual(top["feeling"]["nearest"][:1] and top["feeling"]["readings"][0]["value"], "Beige")
+        self.assertGreaterEqual(top["visual_condition"]["yes"], 2)
+        self.assertTrue(set(top["visual_condition"]["yes_sample"]) >= set(LOGO))
+        self.assertIn("no_common_pi", top)
+
+    def test_a_missing_photo_vector_fails_the_check(self):
+        code, report = self.run_script(skip=("t07",))
+        self.assertEqual((code, report["ready"]), (1, False))
+        top = report["garments"]["Top"]
+        self.assertEqual((top["missing"], top["missing_sample"][0].startswith("image-t07@")), (1, True))

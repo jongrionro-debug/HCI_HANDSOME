@@ -39,6 +39,9 @@ class Vision:
         self.vectors = np.asarray(vectors, dtype=np.float32)
         self._encode = text_encoder
         self._text: dict[str, Any] = {}
+        # ADR 0030 L2 log: phrases sent to the text tower and failed encodes, read by the engine once per turn
+        self.encoded = 0
+        self.failures: list[str] = []
         self.scale = scale  # SigLIP logit scale: turns a cosine gap into a probability between the two prompts
 
     @staticmethod
@@ -68,10 +71,12 @@ class Vision:
         missing = [p for p in phrases if p not in self._text]
         if missing:
             try:
+                self.encoded += len(missing)
                 for phrase, vec in zip(missing, self._encode(missing)):
                     v = self.np.asarray(vec, dtype=self.np.float32)
                     self._text[phrase] = v / (self.np.linalg.norm(v) or 1.0)
-            except Exception:
+            except Exception as error:  # nothing is cached, so the next call tries again
+                self.failures.append(type(error).__name__)
                 return None
         return [self._text[p] for p in phrases]
 
@@ -129,13 +134,20 @@ def style_prompt(value: str) -> str:
 # SigLIP never adds to a preference score. It orders products inside one state tier, judges looks with an explicit
 # "unsure", and proposes hypotheses that stay unconfirmed until the user answers.
 
+PROBE = "a photo of clothing"
+
+
 def coverage(vision: "Vision | None", products: list[dict[str, Any]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], bool]:
-    """(catalog image versions, the ones with a vector, text encoder present) for conditions.readiness."""
+    """(catalog image versions, the ones with a vector, text encoder works) for conditions.readiness.
+
+    A vector is keyed by image id AND version, so a photo that changed after the embeddings were built counts as
+    missing. The text encoder is tried on one phrase: a tower that is installed but fails is not ready either.
+    """
     catalog = [(p["image_id"], str(p["image_version"])) for p in products if p.get("image_id")]
     if vision is None:
         return catalog, [], False
     embedded = [(p["image_id"], str(p["image_version"])) for p in products if p.get("image_id") and vision.vector(p) is not None]
-    return catalog, embedded, vision._encode is not None
+    return catalog, embedded, vision._encode is not None and vision.text([PROBE]) is not None
 
 
 def style_guess(vision: "Vision", picks: list[dict[str, Any]], styles: list[str]) -> str | None:
@@ -144,14 +156,17 @@ def style_guess(vision: "Vision", picks: list[dict[str, Any]], styles: list[str]
 
 
 def feeling_readings(vision: "Vision", pool: list[dict[str, Any]], english: str, skip_axes: set[str],
-                     policy: dict[str, Any]) -> list[dict[str, Any]]:
+                     policy: dict[str, Any]) -> list[dict[str, Any]] | None:
     """feeling: which PI value the products that look most like the feeling share far more than the rest do.
 
     The photos nearest to the description are read through their catalog PI ("깔끔한" -> mostly Regular fit), so
-    the reading is a product fact about look-alikes, never a text-to-text guess. Returns [{axis, value, share, base}].
+    the reading is a product fact about look-alikes, never a text-to-text guess. Returns [{axis, value, share, base}]
+    ([] = no value stands out among them), or None when the text tower failed (the caller tries again later).
     """
     vecs = vision.text([f"a photo of {english}"])
-    scored = [(vision.cosine(p, vecs[0]), p) for p in pool] if vecs else []
+    if vecs is None:
+        return None
+    scored = [(vision.cosine(p, vecs[0]), p) for p in pool]
     scored = sorted(((c, p["product_id"], p) for c, p in scored if c is not None), reverse=True)
     top_n = max(3, min(policy["feeling_top"], len(scored) // 4))
     if len(scored) < 2 * top_n:
@@ -201,6 +216,7 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             top = sorted(fits[tid], key=lambda pid: (-fits[tid][pid], pid))[:vibe.TOP_WHY]
             notes[tid] = {"top": top, "lead": parts["lead"], "quote": said[-1]["quote"] if parts["text"] else None}
     verdicts: dict[str, dict[str, str] | None] = {}
+    checked: dict[str, dict[str, Any]] = {}  # per visual condition: yes / no / unsure counts (or the failure)
     anchor = intent.get("anchor")
     members = [by_key[(m["product_id"], m["target_id"])] for m in ((anchor.get("group") or [anchor]) if anchor else [])
                if (m["product_id"], m["target_id"]) in by_key]
@@ -213,9 +229,14 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             return "unknown"  # an abstract feeling orders candidates (within); it is never a yes/no fact
         if item["id"] not in verdicts:
             present, absent = visual_prompts({"en": item.get("en"), "target": item.get("text")})
-            verdicts[item["id"]] = vision.verdicts(pools.get(product["target_id"], []), present, absent)
-            if verdicts[item["id"]] is not None:
+            found = vision.verdicts(pools.get(product["target_id"], []), present, absent)
+            verdicts[item["id"]] = found
+            if found is None:  # the text tower failed: every product stays unknown (never a pass), logged as such
+                checked[item["id"]] = {"target": item.get("text"), "failed": True}
+            else:
                 used.append("visual_condition")
+                checked[item["id"]] = {"target": item.get("text"),
+                                       **{k: sum(1 for v in found.values() if v == k) for k in (YES, NO, UNSURE)}}
         verdict = (verdicts[item["id"]] or {}).get(product["product_id"], UNSURE)
         if verdict == UNSURE:
             return "unknown"  # unsure is not a pass
@@ -228,7 +249,8 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
         return vision.cosine(product, centre) or 0.0
 
     return {"visual": visual, "within": within if any(fits.values()) else None,
-            "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model}
+            "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model,
+            "checked": checked}
 
 
 def load(path: str | os.PathLike[str] | None = None, text_encoder: Callable[[list[str]], Any] | None = None) -> Vision | None:
