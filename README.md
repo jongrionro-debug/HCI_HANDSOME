@@ -13,6 +13,8 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 3. [동일 점검 시나리오](docs/specs/agent-scenario.md): 한 대화와 반례를 세 조건에서 교차 확인
 4. [현재 코드와 목표의 차이](docs/project.md#현재-구현과-새-설계의-차이) · [결정 이유, ADR 0030](docs/adr/0030-study-conditions.md)
 
+구현 작업은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79) 아래 [B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80) · [L1/공통 코어 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81) · [L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82)로 나눴다. 담당 계정은 아직 미배정이다.
+
 공통 계약 PR을 먼저 합친 뒤 같은 기준 SHA에서 `feat/study-b`, `feat/study-l1`, `feat/study-l2`로 나눠 작업한다. L1/L2는 같은 구조화 코어를 공유한다. 모델·카탈로그·UI는 공통이며 연구 조건에는 이해 패널과 장기 기억이 없다. 최종 LUMI에만 패널을 추가한다.
 
 ## 시작하기

@@ -2,7 +2,7 @@
 
 - Status: Accepted (조건 구성·점수 대체·문서/협업 구조). 후보 정렬 세부안과 실행 예산은 공통 구현 PR·파일럿에서 고정
 - Date: 2026-12-02
-- Related Work: 현재 사용자 요청 "그렇게 올려줘", 연구 설계 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74), [PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 조건 재정의 [#77](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/77)
+- Related Work: 현재 사용자 요청 "그렇게 올려줘", 팀 구현 [#79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79), 연구 설계 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74), [PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 조건 재정의 [#77](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/77)
 - Approval: 사용자가 FEA·PI 구조의 효과와 SigLIP 보완 효과를 분리하고, 연구용 L1·L2에서는 패널을 숨기며 최종 시스템에만 넣기로 했다. 누적 선호 점수를 값·상태·근거로 대체하고, 팀원별 B·L1·L2 구현 전에 공통 명세를 GitHub에 공유하도록 승인했다
 - Supersedes: [ADR 0025](0025-rq-and-three-condition-study.md)의 조건 정의와 패널 효과 RQ2, B를 상품 텍스트에만 한정하고 일반 질문을 금지하는 설명, [ADR 0013](0013-langgraph-intent-loop.md)·[ADR 0020](0020-question-loop-v1.md)의 새 연구 경로에 적용되는 누적 Beta 선호 점수·Thompson sampling·강도별 가점·미선택 누적 제외. 과거 본문·legacy와 저장/삭제 계약·참여자/과제/설문 운영 결정은 보존한다
 

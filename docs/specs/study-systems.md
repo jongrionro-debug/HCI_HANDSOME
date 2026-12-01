@@ -157,6 +157,8 @@ L1의 동일한 상태·질문·PI 후보 코어 → 다음 보완을 연결한�
 
 ## 코드 책임과 브랜치
 
+상위 [#79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79)에서 통합을 추적한다. 조건별 작업은 [B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80), [L1/공통 코어 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81), [L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82)다. 과거 [#77](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/77)의 종료 상태는 새 계약 구현 완료를 뜻하지 않는다.
+
 아래 새 파일명은 **구현 예정 경계**이며, 파일이 이미 존재하거나 완성됐다는 뜻이 아니다. 실제 파일은 기능과 테스트를 함께 추가한다.
 
 ```text
