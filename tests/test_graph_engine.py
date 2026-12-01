@@ -789,65 +789,20 @@ class StudyConditionTests(unittest.TestCase):
         ask = self.service.state()["graph"]["ask"]
         self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [], "switch_to": None})
 
-    def seeded(self, condition):
-        self.start(condition)
-        while self.service.state()["graph"]["ask"]:
-            self.answer_skip()
-        self.send(self.grid())  # turn 2
-        self.send(self.grid())  # the third set carries the seed
-        return self.intent()
-
-    def test_seed_enters_after_the_second_set_in_every_condition(self):
-        """ADR 0025 decision 5: the same seeded 꼭 value at the same point in B, L1 and L2; a sentence names it."""
-        for condition in ("B", "L1", "L2"):
-            intent = self.seeded(condition)
-            seed = intent["study_seed"]
-            self.assertEqual((seed["status"], seed["turn"], seed["axis"]), ("active", 3, "Color"), condition)
-            self.assertTrue(any(h["feature"] == "Color" and h["values"] == [seed["value"]] for h in intent["hard"]))
-            cards = [c for c in intent["last_grid"]["cards"] if c["slot"] != "kept"]
-            self.assertTrue(cards and all(seed["value"] in c["facts"].get("Color", []) for c in cards), condition)
-            g = self.service.state()["graph"]
-            self.assertTrue(any("꼭 원하시는 걸로" in n["text"] for n in g["notices"]), condition)
-            said = [s for s in g["said"] if s["key"] == seed["key"]]
-            self.assertEqual(len(said), 1)  # L2 shows it in the panel; B/L1 hide the panel on the page
-            self.assertNotIn("seed", json.dumps(g, ensure_ascii=False))  # nothing on the page names the manipulation
-            events = [e["event"] for e in intent["study_log"]]
-            self.assertIn("seed", events)
-            self.assertGreaterEqual(events.count("input"), 3)
-            self.send({"op": "end_request"})
-
-    def test_seed_correction_in_the_panel_and_in_words(self):
-        intent = self.seeded("L2")
-        key = intent["study_seed"]["key"]
-        self.send({"op": "adjust_intent", "action": "said_remove", "key": key, "feature": None})
-        seed = self.intent()["study_seed"]
-        self.assertEqual((seed["status"], seed["how"]), ("corrected", "panel_remove"))
-        self.assertFalse(any(h.get("feature") == "Color" for h in self.intent()["hard"]))
-        self.send({"op": "end_request"})
-        intent = self.seeded("B")
-        self.send({"op": "adjust_intent", "action": "said_remove", "key": intent["study_seed"]["key"], "feature": None})
-        self.assertEqual(self.intent()["study_seed"]["status"], "active")  # B has no panel to edit
-        # In words: a later wish on the same axis replaces the seeded value (any condition)
-        intent = self.intent()
-        intent["wishes"].append({"key": "t9-w1", "target_id": "t", "content": "색", "quote": "아무 색", "origin": "explicit",
-                                 "polarity": "indifferent", "strength": "soft", "applies": {"mode": "request", "situation_ids": []},
-                                 "pi": [{"feature": "Color", "values": ["Black"], "match": "any"}], "fea": [], "price": None,
-                                 "source_ids": [], "evidence_ids": []})
-        from stylemate_memory.graph import study
-        study.track(intent)
-        self.assertEqual((intent["study_seed"]["status"], intent["study_seed"]["how"]), ("corrected", "text"))
-        self.assertFalse(any(w["key"] == intent["study_seed"]["key"] for w in intent["wishes"]))
-        self.send({"op": "end_request"})
-
     def test_metrics_script_reads_the_study_requests(self):
+        """ADR 0025: one row per study request from the study log, the decision log and the final pick."""
         import io
         import importlib.util
         from contextlib import redirect_stdout
-        intent = self.seeded("L2")
-        self.send({"op": "adjust_intent", "action": "said_remove", "key": intent["study_seed"]["key"], "feature": None})
+        self.start("L2")
+        while self.service.state()["graph"]["ask"]:
+            self.answer_skip()
+        self.send(self.grid())
+        key, _ = self.pin()
         rid = self.service.state()["request"]["id"]
         self.send({"op": "end_request"})
-        self.start(None)  # the normal LUMI is not a study row
+        self.start(None)  # the normal LUMI is not a study row and logs nothing
+        self.assertEqual(self.intent().get("study_log", []), [])
         self.send({"op": "end_request"})
         spec = importlib.util.spec_from_file_location("extract_study_metrics",
                                                       Path(__file__).resolve().parents[1] / "scripts" / "extract_study_metrics.py")
@@ -862,31 +817,16 @@ class StudyConditionTests(unittest.TestCase):
         rows = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([r["request_id"] for r in rows], [rid])
         row = rows[0]
-        self.assertEqual((row["condition"], row["seed_status"], row["seed_how"], row["seed_turns_to_fix"]),
-                         ("L2", "corrected", "panel_remove", 0))
-        self.assertEqual(row["panel_edits_by_action"], {"said_remove": 1})
+        self.assertEqual(row["condition"], "L2")
+        self.assertEqual(row["panel_edits_by_action"], {"pin": 1})
         self.assertGreaterEqual(row["questions_asked"], 1)
+        self.assertGreaterEqual(row["inputs"], 3)
+        self.assertNotIn("seed_status", row)  # no seeded misinterpretation (2026-12-01 decision)
         self.assertIsNone(row["final_product_id"])  # ended without a final pick
         from stylemate_memory.graph import study
         last = self.service._graph.intent(rid)
         card = last["last_grid"]["cards"][0]
         done = study.summarize(last, {"candidate_id": card["candidate_id"]}, {"must": {"Type": ["Shirt", "T-shirt"]}})
         self.assertEqual((done["final_product_id"], done["must_fit"]), (card["product_id"], 1.0))
-
-    def test_seed_off_and_normal_lumi(self):
-        import os
-        from unittest import mock
-        with mock.patch.dict(os.environ, {"LUMI_STUDY_SEED_TURN": "0"}):
-            self.assertNotIn("study_seed", self.seeded("L2"))
-            self.send({"op": "end_request"})
-        self.start(None)
-        while self.service.state()["graph"]["ask"]:
-            self.answer_skip()
-        self.send(self.grid())
-        self.send(self.grid())
-        self.assertNotIn("study_seed", self.intent())
-        self.assertEqual(self.intent().get("study_log", []), [])
-
-
 if __name__ == "__main__":
     unittest.main()
