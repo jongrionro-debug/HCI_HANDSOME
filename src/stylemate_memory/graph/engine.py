@@ -30,6 +30,7 @@ from . import intent as it
 from . import memory as mem
 from . import questions
 from . import scoring
+from . import study
 from . import vibe
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
 from .hypotheses import (HYPOTHESIS_INSTRUCTIONS, NON_HYPOTHESIS_AXES, build_hypothesis_payload, hypothesis_schema,
@@ -329,7 +330,7 @@ class GraphEngine:
         return {"intent": intent}
 
     # Kept across a rewind: counters that must keep growing (round numbers, command dedupe) and research logs.
-    REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products")
+    REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products", "study_log", "study_seed")
 
     def _rewind(self, intent: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         """Go back to just before a user bubble: everything the user did from there on is dropped, and the
@@ -845,6 +846,8 @@ class GraphEngine:
     def _update_intent(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
         it.derive(intent)
+        study.note_input(intent, state["event"] or {})  # ADR 0025 study log (study conditions only)
+        study.track(intent)
         mem.refresh_priors(intent, it.fixed_axes(intent))
         return {"intent": intent}
 
@@ -922,6 +925,9 @@ class GraphEngine:
 
     def _retrieve(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
+        products = self.bridge.products()
+        # ADR 0025: the seeded misinterpretation enters right before the set that follows turn LUMI_STUDY_SEED_TURN.
+        study.maybe_seed(intent, lambda target_id: grid_plan.eligible(products, target_id, intent, it.scope_of(intent))[0])
         intent["pool_sizes"] = {t["target_id"]: len(grid_plan.eligible(self.bridge.products(), t["target_id"], intent,
                                                                        it.scope_of(intent))[0]) for t in intent["targets"]}
         return {"intent": intent}
