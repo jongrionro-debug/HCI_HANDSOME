@@ -464,6 +464,7 @@ class GraphEngine:
             known.add(key)
             shortlist.append({"product_id": card["product_id"], "target_id": card["target_id"], "turn": intent["turn"],
                               "image_id": view["image_id"], "image_version": view["image_version"]})
+            study.log(intent, {"event": "shortlist_add", "product_id": card["product_id"], "slot": card["slot"]})
         intent["shortlist"] = shortlist[-grid_plan.MAX_SHORTLIST:]
         intent["pick_history"] = history[-grid_plan.MAX_PICK_HISTORY:]
 
@@ -784,11 +785,14 @@ class GraphEngine:
         except StyleMateError as failure:
             intent["pending_error"], intent["outcome"] = failure.code, "stale"
             return
-        if not sources:
+        study = structured.on(intent)
+        if not sources or (study and not any(src["kind"] == "user_text" for src in sources)):
+            # ADR 0030 L1/L2: one model call per turn WITH text; a screen of picks alone is an observation (code)
             record({"candidates": [], "questions": []}, None)
+            if sources:
+                intent["agent_turn"] = False
             return
         # Question candidates as they stand BEFORE this text is applied (5-3: recomputed after).
-        study = structured.on(intent)
         if study:  # ADR 0030: question candidates come from the evidence state, not from score uncertainty
             scope = it.scope_of(intent)
             found = structured.candidates(intent, self._products(intent))

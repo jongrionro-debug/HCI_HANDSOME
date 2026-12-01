@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""ADR 0025: one row of RQ metrics per study request, from the graph checkpoints and the memory store.
+"""ADR 0025 / 0030: one row of RQ metrics per study request, from the graph checkpoints.
 
 Run with the graph venv (the checkpoints are LangGraph's):
   PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py \
-      --db "$STYLEMATE_DB" [--cards cards.json] [--format csv|jsonl] > metrics.csv
+      --db "$STYLEMATE_DB" [--format csv|jsonl] > metrics.csv
 
 --db is the memory SQLite the consumer ran with; its graph checkpoints are next to it (<stem>.graph.sqlite3).
---cards maps request_id to the participant's intent card {"must": {axis: [values]}, "want": {axis: [values]}}.
-Participant files and the output stay outside the repository.
+B, L1 and L2 share the columns (graph/study.py summarize). The output stays outside the repository.
 """
 
 from __future__ import annotations
@@ -38,30 +37,17 @@ def intents(graph_db: Path):
         conn.close()
 
 
-def finals(memory_db: Path) -> dict[str, dict]:
-    conn = sqlite3.connect(f"file:{memory_db}?mode=ro", uri=True)
-    try:
-        rows = conn.execute("SELECT id, final_selection_json FROM requests WHERE final_selection_json IS NOT NULL")
-        return {rid: json.loads(raw) for rid, raw in rows}
-    finally:
-        conn.close()
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--db", required=True, type=Path, help="memory SQLite (STYLEMATE_DB)")
     parser.add_argument("--graph-db", type=Path, help="graph checkpoints (default: <db stem>.graph.sqlite3)")
-    parser.add_argument("--cards", type=Path, help="intent cards JSON: {request_id: {must, want}}")
     parser.add_argument("--format", choices=("csv", "jsonl"), default="csv")
     args = parser.parse_args(argv)
     graph_db = args.graph_db or args.db.with_name(args.db.stem + ".graph.sqlite3")
     for path in (args.db, graph_db):
         if not path.exists():
             parser.error(f"not found: {path}")
-    cards = json.loads(args.cards.read_text(encoding="utf-8")) if args.cards else {}
-    chosen = finals(args.db)
-    rows = [row for intent in intents(graph_db)
-            if (row := study.summarize(intent, chosen.get(intent["request_id"]), cards.get(intent["request_id"])))]
+    rows = [row for intent in intents(graph_db) if (row := study.summarize(intent))]
     if args.format == "jsonl":
         for row in rows:
             print(json.dumps(row, ensure_ascii=False, sort_keys=True))
@@ -70,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
         writer.writeheader()
         for row in rows:
-            writer.writerow(row | {"panel_edits_by_action": json.dumps(row["panel_edits_by_action"], sort_keys=True)})
+            writer.writerow(row | {k: json.dumps(row[k], ensure_ascii=False, sort_keys=True) for k in study.JSON_COLUMNS})
     return 0
 
 
