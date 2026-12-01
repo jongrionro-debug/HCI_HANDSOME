@@ -364,7 +364,7 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 | 질문 | 초점 |
 |---|---|
 | RQ1 · Hypothesis-driven elicitation | 글을 FEA 중간 표현으로 구조화하고 FEA→PI 가설을 피드백으로 고치며 추론하는 방식이, LLM이 글에서 PI를 바로 정하는 방식보다 의도에 맞는 추천을 만드는가 (B ↔ L1, 2026-12-01 개정) |
-| RQ2 · Inspectable and editable understanding | 우측 이해 패널(꼭·확인함·추정)에서 에이전트의 이해를 보고 고칠 때 오해를 발견·수정하고 통제감을 느끼는가 (L1 ↔ L2). 패널이 자기 스타일을 탐색하는 단계가 되는가로 다시 잡는 중(문장·주 지표 미정) |
+| RQ2 · Inspectable and editable understanding | 우측 이해 패널(꼭·확인함·추정)에서 에이전트의 이해를 보고 고칠 때 오해를 발견·수정하고 통제감을 느끼는가 (L1 ↔ L2). 2026-12-01 개정: 패널이 사용자가 자기 스타일 선호를 탐색·구체화하는 단계가 되는가 (영어 문장은 파일럿 전에 다듬음) |
 
 목표 속성의 구조 검증이나 이해받는 느낌을 실제 상품 선호 판단의 정확도로 바꿔 보고하지 않는다.
 
@@ -382,8 +382,8 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 - **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 에이전트에 `update_pi`만 주고 FEA→PI 가설을 만들지 않으며, 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
 - **심어 둔 오해:** 쓰지 않는다(2026-12-01 사용자 결정, ADR 0025 결정 5 정정). 시스템은 사용자가 말하지 않은 값을 일부러 넣지 않는다.
 - **지표 추출:** 요청마다 입력·패널 조작을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
-- **측정:** RQ1은 최종 상품의 의도 적합도(참가자 평정, 의도 카드 PI 만족 비율)·구체화·이해받는 느낌·Raw NASA-TLX와 가설 확인·기각 비율·턴 수. RQ2는 통제감·투명성·신뢰와 L2 패널 조작 로그. 오해 발견률·수정 시간을 대신할 RQ2 주 지표는 다시 정해야 한다(미정). 공통으로 SUS와 짧은 인터뷰.
-- **분석:** 계획한 비교 B↔L1, L1↔L2. Wilcoxon 부호 순위(발견률은 McNemar)·효과크기·측정 묶음별 Holm 보정, 인터뷰 주제 분석.
+- **측정:** 두 RQ 모두 주 지표는 조건마다 과제 직후 받는 설문이다. RQ1은 원하는 것의 구체화·추천의 의도 적합(참가자 평정)·이해받는 느낌·표현 부담(Raw NASA-TLX), RQ2는 자기 스타일 탐색·파악에 도움·통제감·투명성. 보조 지표는 의도 카드 PI 만족 비율, 가설 확인·기각 비율·턴 수, L2 패널 조작 로그, 과제 전후 의도 카드 변화(과제 뒤 같은 형식으로 다시 써 비교, RQ2). 공통으로 SUS와 짧은 인터뷰. 문항 원문은 파일럿 전에 정한다.
+- **분석:** 계획한 비교 B↔L1, L1↔L2. Wilcoxon 부호 순위·효과크기·측정 묶음별 Holm 보정, 인터뷰 주제 분석.
 
 보고서 원문(2장·4~5장)의 RQ·ChatGPT+Musinsa Baseline·과제·측정 계획은 보존된 원문으로만 읽는다. 메모리 기능과 동의·삭제 계약은 시스템에 남고 이번 연구에서 평가하지 않는다.
 
@@ -438,11 +438,11 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
-| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. RQ2 주 지표 재정의, 실제 DeepSeek로 조건별 대화 확인, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
+| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. 설문 문항·과제 뒤 의도 카드 다시 쓰기 절차 확정, 전후 카드 비교 계산(미구현), 실제 DeepSeek로 조건별 대화 확인, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
 | Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022·0023이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
 ### 지금 할 일 (2026-12-01 기준)
 
-RQ와 3조건 설계([ADR 0025](adr/0025-rq-and-three-condition-study.md))에 맞춰 실험 조건([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))과 지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))이 들어갔다. 심어 둔 오해는 쓰지 않기로 해 RQ2 주 지표를 다시 정해야 한다. 다음은 추천 품질 확인(SigLIP2 검수·실제 모델 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56), 가상 사용자 오프라인 평가 [#51](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/51))과 연구 준비(시나리오·의도 카드·설문·동의서, 실제 DeepSeek 파일럿)다. 기능 개선 [#57](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/57)과 팀 논의 [#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)·[#58](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/58)은 함께 진행한다.
+RQ와 3조건 설계([ADR 0025](adr/0025-rq-and-three-condition-study.md))에 맞춰 실험 조건([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))과 지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))이 들어갔다. 2026-12-01 RQ1은 추론 구조(B = LLM 직접 PI 기준선), RQ2는 패널을 통한 자기 스타일 탐색으로 다시 잡았고, 두 RQ 모두 주 지표는 설문, 나머지는 보조 지표다. 다음은 추천 품질 확인(SigLIP2 검수·실제 모델 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56), 가상 사용자 오프라인 평가 [#51](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/51))과 연구 준비(시나리오·의도 카드·설문·동의서, 실제 DeepSeek 파일럿)다. 기능 개선 [#57](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/57)과 팀 논의 [#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)·[#58](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/58)은 함께 진행한다.
 
 미결정: 실행 사전에 아우터 포함 여부, 참가자(18 또는 24명) 모집 시점.
