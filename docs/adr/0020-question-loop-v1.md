@@ -1,5 +1,7 @@
 # 0020 · 질문 루프 v1: 방식 6개, 강도 단계 반영, 규칙+LLM 방식 선택을 기본으로 켠다
 
+- Superseded in part by: [ADR 0030](0030-study-conditions.md) (2026-12-02). 새 연구 질문의 점수 기반 불확실성·강도별 누적 반영. 질문/입출력의 공통 경계는 이어간다. 아래 본문은 당시 결정/제안으로 보존한다.
+
 - Status: Proposed
 - Date: 2026-11-28
 - Related Work: Issue [#26](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/26)·[#27](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/27)·[#28](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/28)·[#29](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/29)·[#30](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/30)·[#38](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/38), 결정 문서 PR #31·#32·#40
