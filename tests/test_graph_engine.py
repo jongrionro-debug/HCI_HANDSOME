@@ -118,6 +118,15 @@ class GraphEngineTests(unittest.TestCase):
         return {"op": "grid_feedback", "round_id": active["id"], "candidate_set_id": s["graph"]["set_id"],
                 "selections": [], "dislikes": [], "similar": None, "all_bad": False, "text": None, "question_id": None} | kw
 
+    def test_condition_b_never_proposes_fea_hypotheses(self):
+        """ADR 0025 revision: B has no FEA->PI hypotheses even when the parse keeps a FEA wish (fake parse path)."""
+        self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul", "condition": "B",
+                   "targets": [{"target_id": "pants", "garment_type": "Pants"}], "text": "출근할 때 입을 편한 바지"})
+        s = self.service.state()
+        self.assertEqual(s["graph"]["outcome"], "grid")
+        self.assertEqual(s["graph"]["hypotheses"], [])
+        self.assertNotIn("hypotheses", self.gateway.calls)
+
     def test_turn_loop_grid_feedback_adjust_final_and_checkpoint(self):
         self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
                    "targets": [{"target_id": "pants", "garment_type": "Pants"}], "text": "출근할 때 입을 편한 바지"})
@@ -683,7 +692,8 @@ class PIV3RuntimeTests(unittest.TestCase):
 
 @unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
 class StudyConditionTests(unittest.TestCase):
-    """ADR 0025: B (no questions, no contrast credit, no panel), L1 (+ questions), L2 (+ panel); all without memory."""
+    """ADR 0025: B (words -> PI directly: no FEA hypotheses, questions, contrast credit or panel), L1 (+ FEA layer and
+    questions), L2 (+ panel); all without memory."""
 
     setUp = PIV3RuntimeTests.setUp
     send = GraphEngineTests.send

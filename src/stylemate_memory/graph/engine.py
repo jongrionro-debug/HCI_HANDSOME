@@ -690,15 +690,16 @@ class GraphEngine:
         error: StyleMateError | None = None
         out = parsed = result = None
         warnings: list[str] = []
+        names = ag.TOOL_NAMES if it.infers(intent) else ag.BASELINE_TOOLS  # ADR 0025 B: words -> PI directly
         for attempt in range(self.AGENT_ATTEMPTS):
             try:
                 payload, registry = ag.build_agent_payload(
                     sources, intent["targets"], bridge.registry, intent["situations"], open_view,
                     questions.option_view(options), questions.facts(intent, [o["candidate"] for o in options]),
                     self._screen(intent, open_question))
-                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.AGENT_INSTRUCTIONS, payload,
-                                 ag.agent_schema())
-                out = ag.convert(raw, payload, registry)
+                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.instructions(names), payload,
+                                 ag.agent_schema(names))
+                out = ag.convert(raw, payload, registry, names)
                 parsed = validate_parse_v2(out["parse"], payload, registry, intent["situations"])
                 result, warnings = to_v1_extraction(parsed, payload, registry, intent["situations"])
                 error = None
@@ -854,6 +855,9 @@ class GraphEngine:
         intent = deepcopy(state["intent"])
         signature = it.fea_signature(intent)
         if intent["pending_error"]:
+            return {"intent": intent}
+        if not it.infers(intent):  # ADR 0025 B: no FEA->PI hypotheses
+            intent["hypotheses"] = []
             return {"intent": intent}
         selection = None
         if signature == intent["fea_signature"]:

@@ -363,8 +363,8 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 
 | 질문 | 초점 |
 |---|---|
-| RQ1 · Hypothesis-driven elicitation | FEA→PI 가설을 이미지 대조·질문으로 확인하는 방식이 원하는 것의 구체화와 의도에 맞는 추천을 돕는가 (B ↔ L1) |
-| RQ2 · Inspectable and editable understanding | 우측 이해 패널(꼭·확인함·추정)에서 에이전트의 이해를 보고 고칠 때 오해를 발견·수정하고 통제감을 느끼는가 (L1 ↔ L2) |
+| RQ1 · Hypothesis-driven elicitation | 글을 FEA 중간 표현으로 구조화하고 FEA→PI 가설을 피드백으로 고치며 추론하는 방식이, LLM이 글에서 PI를 바로 정하는 방식보다 의도에 맞는 추천을 만드는가 (B ↔ L1, 2026-12-01 개정) |
+| RQ2 · Inspectable and editable understanding | 우측 이해 패널(꼭·확인함·추정)에서 에이전트의 이해를 보고 고칠 때 오해를 발견·수정하고 통제감을 느끼는가 (L1 ↔ L2). 패널이 자기 스타일을 탐색하는 단계가 되는가로 다시 잡는 중(문장·주 지표 미정) |
 
 목표 속성의 구조 검증이나 이해받는 느낌을 실제 상품 선호 판단의 정확도로 바꿔 보고하지 않는다.
 
@@ -375,11 +375,11 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 
   | 조건 | 구성 |
   |---|---|
-  | B 기본 대화형 추천 | 글을 PI로 바로 반영, FEA→PI 가설은 묻지 않고 "원함"으로 반영, 글로만 재요청. 질문·대조 귀속·패널 없음 |
-  | L1 가설 질문 | B + 가설 질문(이미지 대조·사진·글 선택지)과 이미지 선택의 대조 귀속. 패널 숨김 |
+  | B 기본 대화형 추천 | LLM이 느낌 표현까지 글을 PI로 바로 정한다(FEA 층·가설 없음), 글로만 재요청. 질문·대조 귀속·패널 없음 |
+  | L1 가설 질문 | FEA 층(느낌을 FEA로 저장, FEA→PI 가설) + 가설 질문(이미지 대조·사진·글 선택지)과 이미지 선택의 대조 귀속. 패널 숨김 |
   | L2 LUMI 전체 | L1 + 우측 이해 패널(빼기·고정·추정 확인). 지금 채팅 화면이 L2다 |
 
-- **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
+- **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 에이전트에 `update_pi`만 주고 FEA→PI 가설을 만들지 않으며, 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
 - **심어 둔 오해:** 쓰지 않는다(2026-12-01 사용자 결정, ADR 0025 결정 5 정정). 시스템은 사용자가 말하지 않은 값을 일부러 넣지 않는다.
 - **지표 추출:** 요청마다 입력·패널 조작을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
 - **측정:** RQ1은 최종 상품의 의도 적합도(참가자 평정, 의도 카드 PI 만족 비율)·구체화·이해받는 느낌·Raw NASA-TLX와 가설 확인·기각 비율·턴 수. RQ2는 통제감·투명성·신뢰와 L2 패널 조작 로그. 오해 발견률·수정 시간을 대신할 RQ2 주 지표는 다시 정해야 한다(미정). 공통으로 SUS와 짧은 인터뷰.
