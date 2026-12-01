@@ -429,7 +429,7 @@ class GraphEngine:
                                'product_ids': [r['product_id'] for r in result['recommendations']]})
 
     # Kept across a rewind: counters that must keep growing (round numbers, command dedupe) and research logs.
-    REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products", "study_log")
+    REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products", "study_log", "browse_seen")
 
     def _rewind(self, intent: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
         """Go back to just before a user bubble: everything the user did from there on is dropped, and the
@@ -501,6 +501,7 @@ class GraphEngine:
             intent["answer_changed"] = structured.answer(intent, question, answer, self._products(intent), self._labels())
             if not intent["answer_changed"] and not intent.get("ask") and intent.get("last_grid"):
                 # skip / unsure: the cards that waited under the question are the screen now (a screen without a question)
+                intent["outcome"] = "grid"
                 structured.note_screen(intent, len(intent["last_grid"]["cards"]))
             return
         if answer["choice"] == "switch":
@@ -561,6 +562,8 @@ class GraphEngine:
         questions.log(intent, {"turn": intent["turn"], "event": "text_answer", "question_id": question["question_id"],
                                "mode": question["mode"], "unknown_term": unknown})
         self._chat_mark(intent, question["question_id"], {"choice": "text"})
+        if unknown and question.get("axis") and structured.on(intent) and question.get("study"):
+            intent["study_requeue"] = deepcopy(question)
         if unknown and question.get("axis") and question["kind"] == "gap":
             terms = intent.setdefault("term_unknown", [])
             if question["axis"] not in terms:
@@ -1118,6 +1121,16 @@ class GraphEngine:
             intent["all_bad"] = False
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
+        if structured.on(intent) and intent.get("study_requeue"):
+            hooks = self._visual_hooks(intent, products)
+            question = structured.rephrase_unknown(intent, products, self._labels(), hooks.get("visual"))
+            if question:
+                if hooks:
+                    intent["study_visual"] = hooks["notes"]
+                    self._note_siglip(intent, hooks["used"], model=hooks["model"])
+                intent["ask"], intent["planned"], intent["outcome"] = question, None, "question"
+                structured.note_screen(intent, 0)
+                return {"intent": intent}
         if structured.on(intent):  # ADR 0030 L1/L2: the screen comes straight from the evidence state
             self._read_feelings(intent, products)  # L2 only
             hooks = self._visual_hooks(intent, products)
@@ -1128,6 +1141,14 @@ class GraphEngine:
             intent["planned"] = plan
             intent["anchor"] = None
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
+            intent["shortage"] = plan["shortage"]
+            if plan["shortage"]:
+                notice = (f"현재 조건에서 새로 볼 수 있는 상품이 {len(plan['cards'])}벌 남았어요." if plan["cards"]
+                          else "현재 조건에서 아직 보지 않은 상품이 없어요. 후보함을 비교하거나 조건을 바꿔 볼 수 있어요.")
+                intent["notices"].append({"kind": "say", "text": notice})
+            if plan["status"] != "results" and intent.get("ask"):
+                self._chat_mark(intent, intent["ask"]["question_id"], {"choice": "closed"})
+                intent["ask"] = None
             return {"intent": intent}
         image_score = None
         if self.vision is not None and grid_plan.ui_mode() == "chat":
@@ -1559,6 +1580,9 @@ class GraphEngine:
                 intent.pop("rewind", None)
                 return {"intent": intent}
             if not plan.get("compare"):  # products already shown are not recommended again (chat: picks live in the tray)
+                if it.condition(intent):
+                    intent["browse_seen"] = list(dict.fromkeys((intent.get("browse_seen") or [])
+                        + intent.get("seen_products", []) + [c["product_id"] for c in published["cards"]]))
                 seen = [p for p in intent.get("seen_products", []) if p not in {c["product_id"] for c in published["cards"]}]
                 intent["seen_products"] = (seen + [c["product_id"] for c in published["cards"]])[-600:]
             if plan.get("compare"):

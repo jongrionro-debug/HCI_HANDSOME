@@ -267,9 +267,7 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
     hooks = hooks or {}
     state, sc = _state(intent), scope(intent)
     targets = intent["targets"]
-    kept = [{"slot": "kept", **p} for p in grid_plan.kept_products(products, intent)]  # grid screen only (chat: 0)
-    kept_ids = {c["product_id"] for c in kept}
-    size = grid_plan.grid_size() - len(kept)
+    size = grid_plan.grid_size()  # Earlier picks live in the tray/comparison, not a new recommendation screen.
     quotas = {t["target_id"]: size // len(targets) for t in targets}
     for t in targets[:size % len(targets)]:
         quotas[t["target_id"]] += 1
@@ -283,11 +281,11 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
         members = (anchor.get("group") or [anchor]) if anchor and anchor["target_id"] == tid else []
         member_ids = {m["product_id"] for m in members}
         passing = [p for p in eligible(intent, products, tid, hooks.get("visual"))
-                   if p["product_id"] not in member_ids and p["product_id"] not in kept_ids]
+                   if p["product_id"] not in member_ids]
         pool_sizes[tid] = len(passing)
         if not passing or quotas[tid] <= 0:
             continue
-        candidates = grid_plan._unseen_first(passing, intent, quotas[tid])
+        candidates = grid_plan.fresh_products(passing, intent)
         reference = dict(members[0]) if members else None
         similar = hooks.get("similar") or (lambda p, _ref: max(grid_plan.pi_overlap(p, m) for m in members))
         result = grid_plan.plan_from_state(candidates, state, tid, sc, seed=f"{seed}:{tid}", turn=turn, size=quotas[tid],
@@ -303,8 +301,8 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
                               for verdict, ids in verdicts.items() if ids}})
         _log(intent, "study_plan", target_id=tid, pool=len(passing), dropped=result["dropped"],
              hypothesis=result["hypothesis"], similar=sorted(member_ids), cards=logged[-len(result["cards"]):])
-    return {"status": "results" if kept or cards else "no_results", "cards": kept + cards, "exposures": exposures,
-            "pool_sizes": pool_sizes, "shortage": any(n < quotas[t] for t, n in pool_sizes.items())}
+    return {"status": "results" if cards else "no_results", "cards": cards, "exposures": exposures,
+            "pool_sizes": pool_sizes, "shortage": len(cards) < grid_plan.grid_size()}
 
 
 def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | None:
@@ -432,6 +430,51 @@ def build_question(intent: dict[str, Any], candidate: dict[str, Any], mode: str,
             "strengths": strengths, "switch_to": [m for m in candidate["modes"] if m != mode], "term": term,
             "study": {k: candidate[k] for k in ("id", "kind", "target_id", "axes", "hypothesis_id", "values", "modes",
                                                 "image_options")}}
+
+
+def rephrase_unknown(intent: dict[str, Any], products: list[dict[str, Any]], labels: dict[str, str],
+                     visual: Callable[..., str] | None = None) -> dict[str, Any] | None:
+    """A user-requested clarification of the SAME axis, without confirming/skipping a preference or consuming
+    fresh recommendation cards. Rebuild photos from currently eligible real products, not old image mappings.
+    User-requested clarification is an exception to automatic question pacing, not a new proactive question.
+    """
+    previous = intent.pop('study_requeue', None)
+    if not previous or not previous.get('study') or not previous.get('axis'):
+        return None
+    candidate = dict(previous['study'])
+    axis, tid = previous['axis'], previous['target_id']
+    state, sc = _state(intent), scope(intent)
+    if axis in prefs.fixed_axes(state, tid, sc):
+        return None  # a mixed text reply also settled this axis; do not ask it again
+    if candidate.get('hypothesis_id'):
+        found = prefs.find(state, candidate['hypothesis_id'])
+        if not found or found[1]['status'] != 'active':
+            return None
+    pool = eligible(intent, products, tid, visual)
+    modes, images = questions._modes(axis, candidate['values'], pool)
+    if not pool or len(candidate['values']) < 2:
+        return None
+    candidate |= {'modes': modes, 'image_options': images}
+    mode = 'photo_chips' if 'photo_chips' in modes else 'text_options'
+    question = build_question(intent, candidate, mode, {p['product_id']: p for p in pool}, labels)
+    if question is None:
+        return None
+    explanation = {'Fit': '핏은 옷이 몸에 맞는 여유 정도예요.', 'Length': '기장은 옷의 길이예요.',
+                   'Tone': '톤은 색의 밝고 어두운 정도예요.', 'Type': '종류는 옷의 형태를 뜻해요.',
+                   'Fabric': '소재는 옷을 만든 재료예요.'}.get(axis, '')
+    if mode == 'photo_chips':
+        prompt = explanation + ' 용어 대신 사진으로 볼게요. 마음에 드는 쪽을 골라 주세요.'
+    else:
+        prompt = explanation + ' 사진만으로 구분하기 어려워 상품 표기를 기준으로 볼게요. 선택하거나 건너뛰어도 돼요.'
+    question['prompt'] = prompt.strip()
+    intent['study_term_seq'] = intent.get('study_term_seq', 0) + 1
+    question['question_id'] += f"-term{intent['study_term_seq']}"
+    _log(intent, 'question_rephrased', previous_question_id=previous['question_id'],
+         question_id=question['question_id'], axis=axis, mode=mode)
+    _log(intent, 'ask', question_id=question['question_id'], mode=mode,
+         candidate={k: candidate[k] for k in ('id', 'kind', 'target_id', 'axes', 'hypothesis_id')},
+         decision={'decided_by': 'rule', 'reason': 'term_unknown'})
+    return question
 
 
 def plan_question(intent: dict[str, Any], products: list[dict[str, Any]], labels: dict[str, str],

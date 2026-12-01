@@ -95,7 +95,7 @@ class AgentHarness(unittest.TestCase):
         root = Path(self.temp.name)
         images = root / "images"
         images.mkdir()
-        records = [top(i) for i in range(12)]
+        records = [top(i) for i in range(getattr(self, "catalog_size", 12))]
         for record in records:
             (images / record["images"][0]["location"]).write_bytes(PNG)
         (root / "catalog.json").write_text(json.dumps(records), encoding="utf-8")

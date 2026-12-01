@@ -2,7 +2,7 @@
 
 팀원은 이 문서를 먼저 읽고 [공통 파이프라인](agent-pipeline.md)과 [동일 시나리오](agent-scenario.md)를 확인한다. 결정 이유는 [ADR 0030](../adr/0030-study-conditions.md), 현재 실행 코드 상태는 [project.md](../project.md#현재-구현과-새-설계의-차이)에 있다.
 
-**상태: 목표 계약 v0.4, 2026-12-02. 공통 계약 모듈(`study-contract-1`), L1 엔진 연결, L2 시각 보완 연결을 게시했다. 실제 모델·SigLIP·카탈로그 점검과 최종 LUMI 이관은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 [아래 표](#공통-pr에서-고정할-세부-사항)로 정했고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
+**상태: 목표 계약 v0.5, 2026-12-02. 공통 계약 모듈(`study-contract-2`), L1 엔진 연결, L2 시각 보완 연결을 게시했다. 실제 모델·SigLIP·카탈로그 점검과 최종 LUMI 이관은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 [아래 표](#공통-pr에서-고정할-세부-사항)로 정했고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
 
 ## 읽는 순서와 용어
 
@@ -46,6 +46,7 @@ B의 사진 입력은 일반 멀티모달 LLM의 기능이다. SigLIP 미사용�
 | 상품 | 같은 카탈로그 스냅샷·상품 ID·원문·가격·이미지 버전. B에는 추론 PI를 자연어 설명으로 풀어 제공하지 않는다 |
 | 원문 정보 | 상품명·브랜드·원문 설명·가격·판매 링크의 명시적 허용 목록. 현재 설명이 비었다면 빈 값 그대로 둔다 |
 | 화면 | 같은 시작·채팅·사진 카드·후보함·담기·더 보기·비슷한 옷·종료. 회당 추천 최대 4개, 질문만 하는 턴은 가능 |
+| 재노출 | B·L1·L2의 새 탐색은 이번 요청에서 이미 추천한 상품·후보함·현재 선택/비슷한 옷 참조·숨긴 상품을 제외한다. 4벌보다 적게 남으면 남은 상품만 보이고, 없으면 소진 안내를 한다. 후보함 비교·명시적 되돌리기는 이전 상품을 다시 볼 수 있다. 질문의 예시 사진은 추천 카드 노출과 구분한다 |
 | 범위 | 요청한 한 품목·성별·현재 상황 안에서 탐색. 선택 이유·수정의 적용 범위를 보존 |
 | 저장 | 요청별 상태와 로그. B/L1/L2 실행 DB 분리, 다른 조건이나 다음 요청의 선호를 읽지 않는다 |
 | 보안·최신성 | 기존 ConsumerCommand/ConsumerState·버전·명령 중복 방지·삭제·늦은 응답 방지 계약을 유지 |
@@ -186,13 +187,13 @@ src/stylemate_memory/graph/
 
 ## 공통 PR에서 고정할 세부 사항
 
-공통 계약 PR(`study-contract-1`)에서 아래로 고정했다. 코드는 순수 함수와 fixture이며, 엔진·화면 연결은 L1/L2 구현 PR이 한다. 값에 '파일럿 가정'이 붙은 것은 파일럿 뒤 버전을 올려 바꾼다.
+공통 계약은 `study-contract-2`이며 아래 표를 따른다. L1/L2 엔진·화면 연결과 B 공통 재노출 경계를 포함한다. 값에 '파일럿 가정'이 붙은 것은 파일럿 뒤 버전을 올려 바꾼다.
 
 | # | 항목 | 고정한 내용 | 코드·검증 |
 |---|---|---|---|
 | 1 | DTO·전이 | 다섯 묶음, 항목 `kind`(pi/price/feeling/visual)·`scope`·`quote`·`evidence_refs`·`origin`·`source`·`fea_ref`·`status`·`replaced_by`. 전이는 `say`·`say_price`·`say_feeling`·`suppose`·`observe`·`confirm`·`reject`·`correct`·`extend`·`release`만 쓴다. 같은 축의 추가 발언(“네이비도”)은 `extend`로 값을 넓히고, 정정(에이전트 `update_pi.replaces`)이나 반대 발언은 `correct`로 그 축만 교체한다. 사용자 항목은 원문 또는 답 참조가 필요하고, 가설은 사용자가 정한 축을 채우지 않으며, 거부는 그 연결(느낌→축·값)만 막는다. 구버전 체크포인트는 이관하지 않고 빈 상태로 새로 시작한다 | [preferences.py](../../src/stylemate_memory/graph/preferences.py), [test_preferences.py](../../tests/test_preferences.py), [fixture](../../tests/fixtures/study/scenario.json) |
-| 2 | 후보 정렬(3→4) | **규칙 정렬, 점수 없음.** ① 필수 위반 제외(필수 예산의 가격 미상도 제외), 필수 PI 미상은 남기되 뒤로 ② 확인된 선호: 위반 적은 순 → 일치 많은 순 → 미상 적은 순 ③ 미확인 가설은 필터가 아니며 화면 4장 중 1장을 가설에 맞는 옷(나머지가 안 맞을 때) 또는 반대 옷(나머지가 다 맞을 때)으로 채운다 ④ 같은 단계 안: 같은 PI 조합을 피하는 seed 고정 분산(L1), L2는 SigLIP 가까움으로 정렬 ⑤ 비슷한 옷: 필수 단계 바로 다음에 참조와의 가까움(L1 PI 겹침, L2 SigLIP) | `grid.plan_from_state`·`judge`·`pi_overlap`, [test_study_contract.py](../../tests/test_study_contract.py) |
-| 3 | 질문 정책 | 코드가 후보를 만든다: `reason`(고른 옷들이 공유하는 값 2개 이상, 칩마다 꼭 있어야 해요/있으면 좋아요) → `check`(활성 가설 + 후보군이 그 축으로 갈림) → `combo`(이미 두 축 이상 읽혔을 때 빈 두 축을 실제 상품 사진으로) → `open`(빈 축, 축 중요도 표 × 후보군이 고르게 갈리는 정도 순, 최대 3. 중요도 표는 기존 `IMPORTANCE` 파일럿 가정이며 선호 점수가 아니다). 읽힌 축이 두 개 미만이면 조합하지 않는다. 방식은 채팅 화면에 이미 있는 네 가지만 쓴다(#52): reason=`reason_chips`, check·open=`photo_chips` 또는 `text_options`, combo=`explain_images`. 사진으로 못 보는 축(Fabric·Weight)은 칩만. LLM은 후보 ID·방식만 고르고 코드가 검증한다. 한 화면 한 질문, 질문 다음 화면에는 질문 없음, `open`·`combo`는 요청당 4번까지(`PROACTIVE_LIMIT`), “그냥 보여 주세요”가 오면 그 화면은 묻지 않는다. 답: reason 칩은 그 값만 확인(꼭=필수, 있으면 좋아요=확인된 선호, 안 고른 값은 가설 유지), check는 그 가설만 확인/좁힘/교체, open은 그 축만 확인, combo 사진 선택은 두 축의 가설만 만든다. 건너뛰기/모르겠음은 상태를 바꾸지 않고 그 축을 이 범위에서 다시 묻지 않는다 | `questions.study_candidates`·`study_pace`·`study_choose`·`study_answer` |
+| 2 | 후보 정렬(3→4) | **규칙 정렬, 점수 없음.** ① 필수 위반 제외(필수 예산의 가격 미상도 제외), 필수 PI 미상은 남기되 뒤로 ② 확인된 선호: 위반 적은 순 → 일치 많은 순 → 미상 적은 순 ③ 미확인 가설은 필터가 아니며 화면 4장 중 1장을 가설에 맞는 옷(나머지가 안 맞을 때) 또는 반대 옷(나머지가 다 맞을 때)으로 채운다 ④ **동일한 필수/확인 선호 적합도 단계 안에서만** 같은 PI 조합을 피한다. 다양성 때문에 위반·미상이 더 많은 단계의 상품을 올리지 않는다. L1은 seed 고정 분산, L2는 같은 단계의 SigLIP 가까움. 가설 확인용 1칸은 별도 탐색 슬롯이다 ⑤ 비슷한 옷: 필수 단계 바로 다음에 참조와의 가까움(L1 PI 겹침, L2 SigLIP) | `grid.plan_from_state`·`judge`·`pi_overlap`, [test_study_contract.py](../../tests/test_study_contract.py) |
+| 3 | 질문 정책 | 코드가 후보를 만든다: `reason`(고른 옷들이 공유하는 값 2개 이상, 칩마다 꼭 있어야 해요/있으면 좋아요) → `check`(활성 가설 + 후보군이 그 축으로 갈림) → `combo`(이미 두 축 이상 읽혔을 때 빈 두 축을 실제 상품 사진으로) → `open`(빈 축, 축 중요도 표 × 후보군이 고르게 갈리는 정도 순, 최대 3. 중요도 표는 기존 `IMPORTANCE` 파일럿 가정이며 선호 점수가 아니다). 읽힌 축이 두 개 미만이면 조합하지 않는다. 방식은 채팅 화면에 이미 있는 네 가지만 쓴다(#52): reason=`reason_chips`, check·open=`photo_chips` 또는 `text_options`, combo=`explain_images`. 사진으로 못 보는 축(Fabric·Weight)은 칩만. LLM은 후보 ID·방식만 고르고 코드가 검증한다. 한 화면 한 질문, 질문 다음 화면에는 질문 없음, `open`·`combo`는 요청당 4번까지(`PROACTIVE_LIMIT`), “그냥 보여 주세요”가 오면 그 화면은 묻지 않는다. 답: reason 칩은 그 값만 확인(꼭=필수, 있으면 좋아요=확인된 선호, 안 고른 값은 가설 유지), check는 그 가설만 확인/좁힘/교체, open은 그 축만 확인, combo 사진 선택은 두 축의 가설만 만든다. 건너뛰기/모르겠음 버튼은 상태를 바꾸지 않고 그 축을 이 범위에서 다시 묻지 않는다. 반면 “릴랙스핏이 뭐야?” 같은 용어 질문은 선호·건너뛰기가 아니다. 새 추천 카드를 소모하지 않고 같은 축을 설명+실제 사진으로 다시 묻는다(Fabric·Weight 등은 설명+텍스트 유지). 이 사용자 요청 보완은 자동 질문 간격·횟수와 구분한다. 같은 글에서 축을 명시적으로 정했다면 재질문하지 않는다 | `questions.study_candidates`·`study_pace`·`study_choose`·`study_answer`, `structured.rephrase_unknown` |
 | 4 | 예산·L2 결합 | B는 [baseline.py](../../src/stylemate_memory/graph/baseline.py)의 `MAX_STEPS = 6`·`MAX_PHOTOS = 8`. L2의 SigLIP은 선호 점수에 더하지 않는다. ① `similar`: 비슷한 옷 참조 사진, 또는 지금까지 고른 사진(최근 4장)과의 가까움으로 **같은 단계 안에서만** 정렬 ② `feeling`: 느낌의 영어 시각 묘사와 사진의 가까움으로 같은 단계 안 정렬 + 가장 닮은 사진 30장(후보군의 1/4 이하)의 PI에서 절반 이상이 갖고 전체보다 0.25 이상 흔한 값을 미확인 가설로 읽음(느낌당 최대 2축, 한 번만) ③ `no_common_pi`: 같은 품목 2벌 이상 선택에 공통 PI가 없을 때 사진 중심에 가장 가까운 Style 단어를 미확인 가설로(뚜렷한 1위가 없으면 만들지 않음) ④ `visual_condition`: PI 밖 외형은 기존 보정값(`vision.YES_Z`·`NO_Z`, ADR 0026)으로 맞음/아님/불확실 판정, 불확실은 미상으로 남김. 미선택 사진을 닮은 옷을 낮추는 항은 쓰지 않는다. 수치는 모두 파일럿 가정 | `conditions.VISUAL` (`visual-pilot-1`), `vision.complement`·`feeling_readings`·`style_guess`, `vibe.blend`, [test_hybrid.py](../../tests/test_hybrid.py) |
 | 5 | 종료·준비·프로필 | 후보함에 서로 다른 상품 3개면 연구 과제 완료. L2(와 최종 LUMI)는 카탈로그 전 이미지 버전의 임베딩과 텍스트 인코더가 없으면 시작 전 실패(화면에 준비 안 됨을 알리고 추천하지 않으며 `not_ready`로 기록, L1처럼 돌지 않음). 연구 B/L1/L2는 서버에서도 패널 명령을 받지 않는다. 조건 없는 실행(`?condition` 없음)이 최종 LUMI 프로필이다 | `conditions.PROFILES`·`readiness`·`study_done`, `intent.panel` |
 

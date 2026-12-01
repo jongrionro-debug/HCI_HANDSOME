@@ -752,8 +752,8 @@ class StudyConditionTests(unittest.TestCase):
             if condition != "B":
                 self.answer_skip()
             pair = self.pick_pair()
-            if condition == "B":
-                # B's next recommendations are new products; final selection uses the explicit tray comparison.
+            if condition in ("B", "L1"):
+                # Study recommendations are new products; select a prior pick through the tray comparison.
                 self.send({"op": "adjust_intent", "action": "shortlist_compare", "key": None, "feature": None})
             snapshot = self.service.inspect_request(self.service.state()["request"]["id"])["snapshot"]
             active = next(r for r in snapshot["rounds"] if r["status"] == "active")
