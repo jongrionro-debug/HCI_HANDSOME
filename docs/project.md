@@ -9,6 +9,7 @@
 - [Feature Map](#feature-map)
 - [상품과 이미지](#상품과-이미지)
 - [로컬 실행](#로컬-실행)
+- [B 쇼핑 에이전트 써 보기](#b-쇼핑-에이전트-써-보기)
 - [호환 경로](#호환-경로)
 - [연구와 평가](#연구와-평가)
 - [오프라인 실행과 검증](#오프라인-실행과-검증)
@@ -43,11 +44,11 @@
 
 ### 현재 구현과 새 설계의 차이
 
-**2026-12-02 새 설계는 문서로 확정했으며, 코드 전환은 구현 전이다.** 아래 현재 코드는 게시 준비 때 확인한 main `1a5f3c4`의 실행 경로를 기준으로 한다. 이번 문서 게시가 실행 코드를 바꾸지는 않는다. 대화 중 작성한 로컬 B 프로토타입도 GitHub main에 구현된 것으로 간주하지 않는다.
+**B의 일반 LLM 쇼핑 에이전트 프로토타입은 게시했으며, L1/L2와 공통 연구 계약의 전환은 구현 전이다.** B는 아래 [전용 실행 안내](#b-쇼핑-에이전트-써-보기)로 점검할 수 있다. 위의 점수·가설 흐름과 아래 기존 구조화 경로 설명은 L1/L2·일반 LUMI에 해당한다.
 
 | 항목 | 현재 main 실행 코드 | 새 목표·구현 필요 |
 |---|---|---|
-| B | LLM의 직접 PI 갱신 기준선 | 일반 LLM이 원문 검색·사진 확인·비교·추천·일반 질문. FEA/PI/SigLIP 없음 |
+| B | [baseline.py](../src/stylemate_memory/graph/baseline.py)의 일반 LLM 원문 검색·사진 확인·비교·추천·일반 질문. FEA/PI/SigLIP 없음 | 공통 프로필·입출력·후보함 3개 종료/지표 계약 적용, 파일럿 품질 점검 |
 | L1/L2 | 둘 다 구조화·SigLIP 경로가 있고 패널로 구분 | L1=FEA·PI, L2=L1+시각 보완. 연구 패널은 둘 다 없음 |
 | 선호 | Beta 값별 점수·샘플링·가점·미선택 누적 제외 | 값·상태·근거·적용 범위. 관찰만으로 선호 확정하지 않음 |
 | 질문 | 현재 점수/불확실성·강도 단계 기반 | 같은 상태/질문 코어. 후보·가능 모드는 코드, 선택은 허용 범위의 LLM |
@@ -55,7 +56,7 @@
 | 최종 LUMI | 일반 모드와 연구 L2의 정책이 다름 | L2와 같은 코어에 이해 패널만 추가 |
 | 연구 종료/지표 | 최종 1개·이전 질문/패널 지표가 남아 있음 | 후보함 3개 완료·근거 상태 전이·SigLIP 경로별 실제 작동 기록 |
 
-팀별 구현 계약과 기능표는 [study-systems.md](specs/study-systems.md)에 한 번만 정의한다. 공통 상태/조건 계약을 먼저 합친 뒤 B·L1·L2를 담당별로 구현하고 [동일 시나리오](specs/agent-scenario.md)로 교차 점검한다. 아래 구현 상태·기존 점수·패널 설명은 전환 전 코드 설명이며 새 명세의 완료 표시가 아니다.
+팀별 구현 계약과 기능표는 [study-systems.md](specs/study-systems.md)에 한 번만 정의한다. 공통 상태/조건 계약을 먼저 합친 뒤 B 프로토타입 연결·L1/L2 구현을 담당별로 진행하고 [동일 시나리오](specs/agent-scenario.md)로 교차 점검한다. 아래 구조화 경로의 기존 점수·패널 설명은 전환 전 코드 설명이며 새 명세의 완료 표시가 아니다.
 
 ### 구현 상태
 
@@ -281,6 +282,49 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 
 **써 보기([ADR 0015](adr/0015-top-memory-warm-start.md)).** 실행 DB를 지우지 않으면 앞 요청에서 동의한 기억이 다음 요청에 이어진다. 한 세션에서 상황을 바꿔 가며 요청 3~4회(예: 출근 → 데이트 → 나의 상황 "팀 회식" → 비슷한 나의 상황)를 해 보고, 매 요청 끝의 [평소에도]/[이 상황만]으로 저장한다.
 
+### B 쇼핑 에이전트 써 보기
+
+팀원이 각자 실행하는 **로컬 단일 테스터 프로토타입**이다. 공용 웹 호스팅은 제공하지 않는다. 이미 clone한 팀원은 작업을 보존하고 최신 `main`을 받는다. 아래 명령은 저장소 루트의 macOS/Linux 셸 기준이다.
+
+준비물은 Python 3.11+, 팀에서 사용하는 **상품 카탈로그 SQLite와 해당 로컬 이미지**, 사진 입력을 지원하는 모델 API 키다. 실행 DB와 이미지는 저장소 밖에 둔다. 상품 DB가 없으면 위 [로컬 실행](#로컬-실행)의 팀 드라이브 `lumi-pi-unified.zip` 가져오기 절차를 먼저 따른다. 다른 사람이 사용 중인 DB를 복사할 때는 그 서버를 중지한 일관된 상품 스냅샷을 받는다. 이미지 root 아래 상대 경로는 상품 DB의 이미지 ref와 같아야 한다. B에는 SigLIP 임베딩 파일이나 `vision` 의존성이 필요 없다.
+
+```sh
+python3 -m venv ~/.venvs/lumi-b
+~/.venvs/lumi-b/bin/python -m pip install -e '.[graph,shopping]'
+
+# 기존 .env가 있으면 덮어쓰지 않고 OPENCODE_* / STYLEMATE_* 항목을 맞춘다.
+cp -n .env.example .env
+# .env를 편집해 OPENCODE_API_KEY를 로컬에만 입력한다.
+# endpoint/model 예시는 .env.example에 있으며 .env는 자동으로 읽히지 않는다.
+set -a
+. ./.env
+set +a
+
+# 아래 세 경로는 받은 DB·이미지 위치에 맞춰 바꾼다.
+export STYLEMATE_DB="$HOME/lumi-local/db/b-shopping.sqlite3"
+export STYLEMATE_CATALOG_DB="$HOME/lumi-local/db/catalog.sqlite3"
+export STYLEMATE_IMAGE_ROOT="$HOME/lumi-local/data/images"
+export STYLEMATE_USER_ID=b-local-tester
+export STYLEMATE_UI=chat
+export LUMI_STUDY_CONDITION=B
+unset STYLEMATE_IMAGE_EMBEDDINGS
+
+~/.venvs/lumi-b/bin/lumi-consumer --provider opencode-go --engine graph --port 8767
+```
+
+접속 주소는 **[http://127.0.0.1:8767/?condition=B](http://127.0.0.1:8767/?condition=B)**다. 성별·품목을 정하고 `소개팅에 입을 니트, 10만 원 이하로 찾아줘` → `목을 덮는 건 싫어` → 카드 선택 후 더 보기/담지 않고 비슷한 옷 보기를 점검한다. 후보함·이전 화면·종료도 기존 UI로 사용할 수 있다. B에는 이해 패널·장기 기억이 없다. 다른 사람은 자신의 컴퓨터에서 서버를 실행하고 같은 루프백 주소를 연다. 각자 독립된 실행 DB를 쓰며 한 서버에 여러 사용자를 접속시키는 방식은 지원하지 않는다.
+
+현재 B는 대화/자연어 요약을 바탕으로 LLM이 `search` → `inspect` → `finish`를 선택하는 JSON 도구 루프다. 검색은 상품명·브랜드·원문 설명의 키워드 OR 매칭과 원문 KRW 가격 필터이며 외부 웹 검색이 아니다. 코드가 조회·사진 읽기·결과 검증을 실행하고, 추천 순서·상품별 이유·추가 질문은 LLM이 결정한다. 검색당 16개를 반환하고 offset으로 더 읽으며, 턴당 최대 6단계·사진 8개·채팅 추천 4개다. 추천은 해당 턴에 사진을 확인한 실제 상품 ID만 허용한다. 사진은 JPEG로 축소해 모델에 보내고 체크포인트에 저장하지 않는다. 공통 후보 최신성 검사에는 불투명 Map 버전만 쓰며 PI 내용은 검색·모델·추천에 전달하지 않는다.
+
+실패 시 확인할 항목:
+
+- 빈 상품/사진: 경로와 상품·이미지 스냅샷을 맞춘다. 새 DB를 지정해도 상품이 자동으로 내려받아지지 않는다.
+- API 오류: `.env`를 읽었는지와 모델의 사진 입력 지원을 확인한다. `.../v1/models`는 목록 주소이며 생성 주소가 아니다. OpenCode Go용 생성 주소는 `.env.example`에 있다. 실제 provider 오류를 fake나 PI/SigLIP 추천으로 대체하지 않는다.
+- 인증서 오류: 신뢰할 수 있는 CA 구성을 확인한다. 필요하면 같은 venv에 `certifi`를 설치하고 `export SSL_CERT_FILE="$(~/.venvs/lumi-b/bin/python -m certifi)"`를 설정한 뒤 서버를 다시 실행한다. TLS 검증을 끄지 않는다.
+- `pending`/재시도: 모델 응답 형식·사진 읽기·도구 상한 실패도 원인일 수 있다. 기존 결과를 유지하고 UI에서 재시도한다.
+
+도구·무PI 경계와 사진 전송 검사는 [test_baseline.py](../tests/test_baseline.py)·[test_multimodal.py](../tests/test_multimodal.py)에 있다. 프로토타입은 팀 점검용이며, 추천 이유의 정확도·수정 요구 준수는 파일럿에서 확인해야 한다. 새 공통 프로필·후보함 3개 완료·지표 계약 적용은 [B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80)에 남는다.
+
 ### 설정
 
 | 환경변수 | CLI / 기본값 |
@@ -392,7 +436,7 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 - **설계:** 온라인 패션 구매 경험이 있는 성인 30명의 참가자 내 비교(조건 순서 6가지 × 5명). 품목은 상의·하의·아우터를 10명씩 배정하고, 참가자마다 그 품목으로 상황 과제 3개(데이트·소개팅·면접·발표·친구 모임·여행 중 3개, 계절은 과제마다 다름, 아우터에 여름 없음)를 한다. 품목만 참가자마다 고정하고 상황·계절은 과제마다 무작위로 정한다. 과제 카드에는 계절·상황·품목과 "원하는 분위기를 한 가지 떠올려 보세요"를 적는다(분위기 예시는 주지 않음). 과제 시간 상한은 없다. 참가자에게는 "첫 번째/두 번째/세 번째 시스템"으로만 부른다.
 - **진행:** 사전 설문 → [과제 전 인터뷰 → 과제 → 과제 후 인터뷰 → 조건별 설문] × 3 → 마지막 주관식. 인터뷰는 두 번 모두 "이 상황에서 찾아보고 싶은 아이템을 간단히 설명해 주세요"이고 녹음한다. 과제는 후보함에 서로 다른 옷 3개를 담으면 끝나며(색만 다른 같은 옷은 하나로 친다고 안내), 그 3개가 최종 선택이다. 대면 진행, 파일럿 2명, 설문은 Google Forms, 인터뷰는 녹음 후 사람이 전사하고 팀원 2명이 독립 코딩한다. 설문지·배정표·대본·코딩 기준과 응답은 저장소 밖에 둔다([#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)).
 - **조건 목표:** B=일반 LLM 쇼핑, L1=FEA·PI 구조화, L2=L1+SigLIP 시각 보완. 연구 조건은 모두 패널·장기 기억·누적 선호 점수 없음. 최종 LUMI는 같은 L2 코어에 패널만 추가한다. B에는 실제 사진 확인과 일반 질문을 허용한다. 기능표·입출력·선호 상태·담당 경계는 [공동 명세](specs/study-systems.md)가 정본이다.
-- **현재 실행:** `?condition=B|L1|L2`와 `LUMI_STUDY_CONDITION`은 존재하지만 현재 코드의 뜻은 이전 정의다. 새 프로필/근거 상태/종료·지표는 [현재 차이](#현재-구현과-새-설계의-차이)의 구현 필요 항목이다. 브라우저 주소만 바꿔 새 실험 조건이 구현됐다고 간주하지 않는다. 현재 B·L1은 패널을 숨기고 L2는 보이며, 새 연구에서는 L2도 서버 편집까지 비활성화해야 한다.
+- **현재 실행:** B는 [일반 LLM 쇼핑 에이전트 프로토타입](#b-쇼핑-에이전트-써-보기)으로 전환했다. `?condition=L1|L2`는 이전 패널 구분이다. 새 프로필/근거 상태/종료·지표는 [현재 차이](#현재-구현과-새-설계의-차이)의 구현 필요 항목이다. 브라우저 주소만 바꿔 새 실험 조건이 구현됐다고 간주하지 않는다. 현재 B·L1은 패널을 숨기고 L2는 보이며, 새 연구에서는 L2도 서버 편집까지 비활성화해야 한다.
 - **심어 둔 오해:** 쓰지 않는다(2026-12-01 사용자 결정, ADR 0025 결정 5 정정). 시스템은 사용자가 말하지 않은 값을 일부러 넣지 않는다.
 - **지표 추출:** 요청마다 입력·패널 조작을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
 - **측정:** 두 RQ 모두 주 지표는 조건마다 과제 직후 받는 5점 설문이다. RQ1 = 의도 구체화(Q1~Q3)·의도에 맞는 추천(Q4~Q6)·이해받는 느낌(Q7~Q9)·표현의 수월함(Q10~Q12)의 B↔L1 비교. RQ2 = 말로 표현하기 어려운 취향(Q13~Q18, Q17·Q18 역문항)과 Q1~Q6의 L1↔L2 비교. 조건마다 Raw NASA-TLX, SUS는 L2 과제 직후에 L2만(사용성 보고용). 보조 지표는 Q19 질문 부담, Q20 잘못 이해한 부분, 과제 전후 인터뷰 코딩(구체적 속성·추상 표현 수, 화면 단어를 따로 표시), 근거 기반 가설 확인·기각·턴 수, 과제마다 경로별 실제 SigLIP 작동 횟수([#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)).
@@ -456,6 +500,6 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 
 ### 지금 할 일 (2026-12-02 기준)
 
-현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. [study-systems.md](specs/study-systems.md)를 읽고, 공통 선호 상태·조건 경계·입출력·질문/후보 정책을 공통 PR에서 고정한다. 이후 담당별로 B·L1·L2를 같은 코어에 연결하고 [시나리오](specs/agent-scenario.md)로 교차 점검한다. 실행 코드·빈 테스트 파일은 이번 문서 게시에서 추가하지 않는다.
+현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. [study-systems.md](specs/study-systems.md)를 읽고, 공통 선호 상태·조건 경계·입출력·질문/후보 정책을 공통 PR에서 고정한다. 게시된 B 프로토타입도 이 계약에 연결하며, L1/L2 담당별 구현 뒤 [시나리오](specs/agent-scenario.md)로 교차 점검한다.
 
 새 조건 구현은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79)·[B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80)·[L1/공통 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81)·[L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82), 연구 과제·설문 운영은 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)·[PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 실제 시각 판단·추천 품질 확인은 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56)과 연결한다. 참가자 자료·실행 DB·키는 저장소 밖에 둔다. 새 조건 구현/파일럿 검증 뒤에 연구용 버전을 고정한다.

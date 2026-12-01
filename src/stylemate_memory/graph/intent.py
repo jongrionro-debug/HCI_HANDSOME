@@ -39,8 +39,8 @@ def new_intent(request_id: str, targets: list[dict[str, Any]]) -> dict[str, Any]
 
 
 
-# ADR 0025: B = plain conversational recommender (text -> PI directly), L1 = + the FEA layer, its hypotheses and
-# questions, L2 = + the understanding panel.
+# ADR 0030 B = tool-using shopping agent (no FEA/PI or SigLIP).
+# L1/L2 still use the legacy panel split below; their new study separation is not implemented yet.
 # Every study condition runs without memory (no warm start, no end-summary proposals).
 CONDITIONS = ("B", "L1", "L2")
 
@@ -55,8 +55,7 @@ def asks(intent: dict[str, Any]) -> bool:
 
 
 def infers(intent: dict[str, Any]) -> bool:
-    """LUMI's FEA layer: impressions kept as FEA needs and FEA->PI hypotheses (off in B, where the model maps
-    the words to PI directly; ADR 0025 2026-12-01 revision)."""
+    """LUMI's FEA layer (off in B, whose query stays natural language; ADR 0030)."""
     return condition(intent) != "B"
 
 

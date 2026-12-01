@@ -89,7 +89,7 @@ def summarize(intent: dict[str, Any], final: dict[str, Any] | None = None,
         "picks_inputs": sum(e["type"] == "feedback" and not e["text"] and not e["start"] for e in inputs),
         "converged": bool(intent.get("converged")), "shortlist": len(intent.get("shortlist", [])),
         # RQ1 support: questions asked and how they were answered (decision log)
-        "questions_asked": sum(e.get("event") == "ask" for e in qlog),
+        "questions_asked": sum(e.get("event") in ("ask", "baseline_question") for e in qlog),
         "questions_answered": sum(e["choice"] not in ("skip", "unsure") for e in answers),
         "questions_skipped": sum(e["choice"] in ("skip", "unsure") for e in answers),
         "hypotheses_confirmed": edits.get("confirm", 0), "hypotheses_dropped": edits.get("hyp_drop", 0),

@@ -267,9 +267,17 @@ class Catalog:
     def _versions(self, product_ids: list[str], image_ids: list[str]) -> CatalogVersions:
         products = []
         for product_id in product_ids:
-            product_map = self.get_product_map(product_id)
-            products.append({"product_id": product_id, "raw_version": product_map["raw_version"],
-                             "map_version": product_map["map_version"]})
+            # Freshness needs opaque versions, not PI assertions (also used by the no-PI B path).
+            row = self._db.execute("SELECT raw_version, json_extract(map_json, '$.raw_version') AS map_raw, "
+                                   "json_extract(map_json, '$.map_version') AS map_version "
+                                   "FROM catalog_products WHERE product_id=?", (product_id,)).fetchone()
+            if row is None:
+                fail("product_id", "product not found", "not_found")
+            if row["map_version"] is None:
+                fail("product_map", "product map has not been built", "context_blocked")
+            if row["map_raw"] != row["raw_version"]:
+                fail("product_map", "raw record changed; rebuild the map", "stale_context")
+            products.append({"product_id": product_id, "raw_version": row["raw_version"], "map_version": row["map_version"]})
         images = [{"image_id": image_id, "version": self._image(image_id)["version"]} for image_id in image_ids]
         return {"catalog_version": self._db.execute("SELECT catalog_version FROM catalog_meta WHERE singleton=1").fetchone()[0],
                 "products": products, "images": images}

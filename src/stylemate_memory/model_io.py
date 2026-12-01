@@ -515,6 +515,20 @@ class FakeModelGateway(ModelOperations):
         if self._result is not None:
             return deepcopy(self._result)
         properties = schema.get("properties", {})
+        if {'action', 'product_ids', 'recommendations', 'summary'} <= set(properties):  # offline B wiring only
+            results = payload.get('tool_results') or []
+            action = {'action': 'search', 'summary': payload.get('text') or payload.get('previous_summary') or '옷을 찾아요.',
+                      'query': '', 'min_price': None, 'max_price': None, 'offset': 0,
+                      'product_ids': [], 'recommendations': [], 'message': None, 'question': None}
+            inspected = payload.get('inspected_ids') or []
+            if inspected:
+                action.update(action='finish', query=None, recommendations=[{'product_id': p, 'reason': '테스트 추천'}
+                    for p in inspected[:payload['recommendation_count']]])
+            elif results and results[-1].get('products'):
+                action.update(action='inspect', query=None, product_ids=[p['product_id'] for p in results[-1]['products'][:8]])
+            elif results:
+                action.update(action='finish', query=None, message='조건에 맞는 상품을 찾지 못했어요. 조건을 바꿔 볼까요?')
+            return action
         if "candidates" in properties:
             return {"candidates": [], "questions": []}
         if "suggestions" in properties:
@@ -524,3 +538,7 @@ class FakeModelGateway(ModelOperations):
         if "hypotheses" in properties:
             return {"hypotheses": []}
         raise StyleMateError("invalid_output", "fake JSON 변환에는 명시적 fixture가 필요합니다.")
+
+    def complete_with_images(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any],
+                             images: list[dict[str, str]]) -> dict[str, Any]:
+        return self.complete(instructions, payload, schema)

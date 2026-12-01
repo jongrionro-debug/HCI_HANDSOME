@@ -15,7 +15,7 @@ os.environ["STYLEMATE_UI"] = "chat"
 
 from stylemate_memory.app import ConsumerService  # noqa: E402
 from stylemate_memory.consumer import make_server  # noqa: E402
-from stylemate_memory.graph import agent as ag  # noqa: E402
+from stylemate_memory.graph import agent as ag, baseline  # noqa: E402
 from stylemate_memory.model_io import FakeModelGateway  # noqa: E402
 from stylemate_memory.registry import load_registry  # noqa: E402
 from tests.consumer_browser_fixture import synthetic_image  # noqa: E402
@@ -29,7 +29,9 @@ class ChatScriptGateway(FakeModelGateway):
     agent = True
 
     def complete(self, instructions, payload, schema):
-        if instructions in (ag.AGENT_INSTRUCTIONS, ag.BASELINE_INSTRUCTIONS):  # B offers update_pi only (ADR 0025)
+        if instructions == baseline.INSTRUCTIONS:
+            return super().complete(instructions, payload, schema)
+        if instructions == ag.AGENT_INSTRUCTIONS:
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
             if "니트" in text:

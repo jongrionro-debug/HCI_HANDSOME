@@ -25,6 +25,7 @@ from typing import Any, TypedDict
 from ..errors import StyleMateError
 from ..model_io import FakeModelGateway
 from . import agent as ag
+from . import baseline
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
@@ -183,11 +184,12 @@ class GraphEngine:
         return gateway is not None and not isinstance(gateway, FakeModelGateway)
 
     def _call(self, intent: dict[str, Any], kind: str, instructions: str, payload: dict[str, Any],
-              schema: dict[str, Any]) -> Any:
+              schema: dict[str, Any], images: list[dict[str, str]] | None = None) -> Any:
         started = time.monotonic()
         entry = {"turn": intent["turn"], "event": "llm_call", "kind": kind, "ok": False}
         try:
-            result = self.bridge.complete(instructions, payload, schema)
+            result = (self.bridge.complete(instructions, payload, schema, images) if images
+                      else self.bridge.complete(instructions, payload, schema))
             entry["ok"] = True
             return result
         except StyleMateError as error:
@@ -202,7 +204,7 @@ class GraphEngine:
 
     def _question_inputs(self, intent: dict[str, Any]) -> tuple[dict[str, Any], dict[str, list[str]], list[dict[str, Any]], str]:
         scope = it.scope_of(intent)
-        products = self.bridge.products()
+        products = self._products(intent)
         pools = {t["target_id"]: grid_plan.eligible(products, t["target_id"], intent, scope)[0] for t in intent["targets"]}
         fixed = it.fixed_axes(intent)
         for pin in intent["pinned"]:
@@ -211,6 +213,9 @@ class GraphEngine:
         return pools, fixed, products, scope
 
     # ---- nodes ------------------------------------------------------------
+    def _products(self, intent: dict[str, Any]) -> list[dict[str, Any]]:
+        return self.bridge.products(raw=True) if it.condition(intent) == "B" else self.bridge.products()
+
     def _parse_turn(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
         event = state["event"] or {"type": "explore", "command_id": None}
@@ -318,7 +323,9 @@ class GraphEngine:
             self._text_answer(intent, event)
         else:
             open_question = None
-        if event.get("feedback_ref"):
+        if it.condition(intent) == "B":
+            self._interpret_baseline(intent, event)
+        elif event.get("feedback_ref"):
             if self._agent_on():
                 self._interpret_agent(intent, event, open_question)
             else:
@@ -328,6 +335,38 @@ class GraphEngine:
         if event.get("command_id"):
             intent["processed"] = (intent["processed"] + [event["command_id"]])[-200:]
         return {"intent": intent}
+
+    def _interpret_baseline(self, intent: dict[str, Any], event: dict[str, Any]) -> None:
+        """ADR 0030 B: the model searches, inspects actual photos and selects recommendations."""
+        if intent.get('compare_mode') or event['type'] == 'adjust':
+            return
+        error, result = None, None
+        try:
+            result = baseline.run(intent, event, self._products(intent),
+                lambda instructions, data, schema, images: self._call(intent, 'baseline_agent', instructions, data, schema, images),
+                self.bridge.product_photo, lambda entry: questions.log(intent, {'turn': intent['turn'], **entry}))
+        except StyleMateError as exc:
+            error = exc
+        except Exception:
+            error = StyleMateError('provider_error')
+        if event.get('feedback_ref'):
+            try:
+                self.bridge.record_extraction(intent['request_id'], event['command_id'], event['feedback_ref'],
+                                              {'candidates': [], 'questions': []} if error is None else None, error)
+            except StyleMateError as exc:
+                intent['pending_error'], intent['outcome'] = exc.code, 'stale'
+                return
+        if error is not None:
+            intent['pending_error'] = error.code
+            return
+        intent['baseline'] = result
+        if result['message']:
+            intent['notices'].append({'kind': 'say', 'text': result['message']})
+        if result['question']:
+            intent['notices'].append({'kind': 'say', 'text': result['question']})
+            questions.log(intent, {'turn': intent['turn'], 'event': 'baseline_question', 'text': result['question']})
+        questions.log(intent, {'turn': intent['turn'], 'event': 'baseline_recommend',
+                               'product_ids': [r['product_id'] for r in result['recommendations']]})
 
     # Kept across a rewind: counters that must keep growing (round numbers, command dedupe) and research logs.
     REWIND_KEEP = ("turn", "processed", "question_log", "warnings", "seen_products", "study_log")
@@ -352,7 +391,7 @@ class GraphEngine:
         fresh = [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
         if not fresh:
             return
-        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+        views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)}
         shortlist = intent.setdefault("shortlist", [])
         known = {(s["product_id"], s["target_id"]) for s in shortlist}
         history = intent.setdefault("pick_history", [])
@@ -400,7 +439,7 @@ class GraphEngine:
         self._chat_answer(intent, question, answer)
         if answer["choice"] == "switch":
             target = question["target_id"]
-            pool = grid_plan.eligible(self.bridge.products(), target, intent, scope)[0]
+            pool = grid_plan.eligible(self._products(intent), target, intent, scope)[0]
             candidate = {"id": f"{target}:{question['axis']}", "target_id": target, "axis": question["axis"], "kind": "switch",
                          "values": [o["value"] for o in question["options"] if "value" in o]}
             modes, built = questions.allowed(candidate, pool, self._labels())
@@ -415,7 +454,7 @@ class GraphEngine:
                     "layout": rebuilt.pop("layout", None), **rebuilt, "mode": answer["switch_to"],
                     "switch_to": [m for m in modes if m != answer["switch_to"] and m in questions.SWITCH_MODES]}
             return
-        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+        views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)}
         base = question.get("base")
         base_view = views.get((base["product_id"], question["target_id"])) if base else None
         intent["answer_changed"] = bool(questions.interpret(intent, question, answer, scope, base_view, self._scales()))
@@ -646,7 +685,7 @@ class GraphEngine:
             items += [(o["product_id"], tid, {}) for o in open_question.get("options", []) if o.get("product_id")]
             if open_question.get("base"):
                 items.append((open_question["base"]["product_id"], tid, open_question["base"].get("facts") or {}))
-        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()} if items else {}
+        views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)} if items else {}
         for product_id, target_id, facts in items:
             if (product_id, target_id) in seen:
                 continue
@@ -690,14 +729,14 @@ class GraphEngine:
         error: StyleMateError | None = None
         out = parsed = result = None
         warnings: list[str] = []
-        names = ag.TOOL_NAMES if it.infers(intent) else ag.BASELINE_TOOLS  # ADR 0025 B: words -> PI directly
+        names = ag.TOOL_NAMES  # condition B has its own shopping-agent path (ADR 0030)
         for attempt in range(self.AGENT_ATTEMPTS):
             try:
                 payload, registry = ag.build_agent_payload(
                     sources, intent["targets"], bridge.registry, intent["situations"], open_view,
                     questions.option_view(options), questions.facts(intent, [o["candidate"] for o in options]),
                     self._screen(intent, open_question))
-                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.instructions(names), payload,
+                raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", ag.AGENT_INSTRUCTIONS, payload,
                                  ag.agent_schema(names))
                 out = ag.convert(raw, payload, registry, names)
                 parsed = validate_parse_v2(out["parse"], payload, registry, intent["situations"])
@@ -828,7 +867,7 @@ class GraphEngine:
 
     def _agent_critique(self, intent: dict[str, Any], critique: dict[str, Any], scope: str) -> str | None:
         """"이것보다 ~": the same move as relative_adjust. Returns a rejection reason, or None when applied."""
-        view = next((v for v in self.bridge.products() if v["product_id"] == critique["base_product_id"]), None)
+        view = next((v for v in self._products(intent) if v["product_id"] == critique["base_product_id"]), None)
         if view is None:
             return "base_not_found"
         base = questions.v3_score(view, critique["axis"])
@@ -846,6 +885,10 @@ class GraphEngine:
 
     def _update_intent(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
+        if it.condition(intent) == "B":
+            baseline.clear_attributes(intent)
+            study.note_input(intent, state["event"] or {})
+            return {"intent": intent}
         it.derive(intent)
         study.note_input(intent, state["event"] or {})  # ADR 0025 study log (study conditions only)
         mem.refresh_priors(intent, it.fixed_axes(intent))
@@ -928,7 +971,9 @@ class GraphEngine:
 
     def _retrieve(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
-        intent["pool_sizes"] = {t["target_id"]: len(grid_plan.eligible(self.bridge.products(), t["target_id"], intent,
+        if it.condition(intent) == "B":
+            return {"intent": intent}
+        intent["pool_sizes"] = {t["target_id"]: len(grid_plan.eligible(self._products(intent), t["target_id"], intent,
                                                                        it.scope_of(intent))[0]) for t in intent["targets"]}
         return {"intent": intent}
 
@@ -936,7 +981,7 @@ class GraphEngine:
         intent = deepcopy(state["intent"])
         scope = it.scope_of(intent)
         turn = intent["turn"] + 1
-        products = self.bridge.products()
+        products = self._products(intent)
         if intent.get("rewind"):
             views = {(v["product_id"], v["target_id"]): v for v in products if v["image_id"]}
             last = intent["last_grid"]
@@ -949,6 +994,17 @@ class GraphEngine:
         if intent.get("compare_mode"):
             intent["planned"] = grid_plan.shortlist_grid(products, intent)
             intent["outcome"] = "grid" if intent["planned"]["status"] == "results" else "no_results"
+            return {"intent": intent}
+        if it.condition(intent) == "B":
+            try:
+                plan = baseline.plan(products, intent)
+            except StyleMateError as error:
+                intent["notices"].append({"kind": "say", "text": error.message})
+                plan = {"status": "no_results", "cards": []}
+            intent["planned"] = plan
+            intent["anchor"] = None
+            intent["all_bad"] = False
+            intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
         image_score = None
         if self.vision is not None and grid_plan.ui_mode() == "chat":
@@ -1038,7 +1094,7 @@ class GraphEngine:
         shared = set.intersection(*[{(a, v) for a, vals in (c.get("facts") or {}).items() for v in vals} for c in same])
         if shared:
             return
-        views = {(p["product_id"], p["target_id"]): p for p in self.bridge.products()}
+        views = {(p["product_id"], p["target_id"]): p for p in self._products(intent)}
         centroid = self.vision.centroid([views[(c["product_id"], c["target_id"])] for c in same
                                          if (c["product_id"], c["target_id"]) in views])
         scope = it.scope_of(intent)
@@ -1090,7 +1146,7 @@ class GraphEngine:
         ask = intent.get("ask")
         if not ask or ask["mode"] != "relative_adjust" or product_id not in {c["product_id"] for c in ask.get("base_choices", [])}:
             return
-        view = next((v for v in self.bridge.products() if v["product_id"] == product_id and v["target_id"] == ask["target_id"]), None)
+        view = next((v for v in self._products(intent) if v["product_id"] == product_id and v["target_id"] == ask["target_id"]), None)
         if view is None:
             return
         pools, fixed, _, _ = self._question_inputs(intent)
@@ -1110,7 +1166,7 @@ class GraphEngine:
         chat = intent.setdefault("chat", [])
         said = intent.pop("chat_in", None) or {}
         tag = intent["event"].get("command_id") or f"auto-{intent['turn']}"
-        views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+        views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)}
         by_product = {pid: v for (pid, _), v in views.items()}
         if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad") or said.get("similar"):
             user = {"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
@@ -1174,6 +1230,9 @@ class GraphEngine:
         a word's reading > a "이것보다 ~" move > an answered value > a value most picks share > the similar anchor >
         the vibe score (proposed ADR 0027: a said feeling, or the picked photos).
         """
+        if it.condition(intent) == "B":
+            return next((r['reason'] for r in (intent.get('baseline') or {}).get('recommendations', [])
+                         if r['product_id'] == card['product_id']), None)
         if card.get("slot") == "kept":
             return None
         facts = card.get("facts") or {}
@@ -1231,7 +1290,7 @@ class GraphEngine:
         if note:
             found = False
             if fresh:
-                views = {(v["product_id"], v["target_id"]): v for v in self.bridge.products()}
+                views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)}
                 for card in grid["cards"]:
                     if card["slot"] == "kept" or card["product_id"] == note["base_product_id"] or card["target_id"] != note["target_id"]:
                         continue

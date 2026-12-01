@@ -287,7 +287,7 @@ function compareCards(x, g, entry) {
   return `<div class="c-compare">${entry.cards.map(card => `<article class="c-cmp">
       <div class="c-cmp-img">${card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : ""}</div>
       <strong>${esc(card.title)}</strong>
-      <p class="c-cmp-facts"><span class="c-tag ok">확인된 속성</span>${esc(factLine(x, card.facts) || "확인된 속성이 아직 없어요")}</p>
+      ${g.condition === "B" ? "" : `<p class="c-cmp-facts"><span class="c-tag ok">확인된 속성</span>${esc(factLine(x, card.facts) || "확인된 속성이 아직 없어요")}</p>`}
       ${live ? `<div class="c-cmp-actions">${button("preview-final", "이걸로 결정", `data-card="${esc(card.candidate_id)}" class="c-btn primary"`, !x.canFeedback())}
         ${button("adjust", "빼기", `data-adjust="shortlist_remove" data-key="${esc(card.product_id)}" class="c-btn quiet"`, !x.canFeedback())}</div>` : ""}
     </article>`).join("")}</div>

@@ -6,7 +6,9 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 ## B·L1·L2 팀 구현 시작
 
-**새 설계의 공동 명세를 게시했으며 실행 코드 전환은 구현 전이다.** 현재 `?condition=L1|L2`의 뜻은 이전 패널 구분이므로 새 조건과 같다고 보지 않는다.
+**B 쇼핑 에이전트 프로토타입을 실행할 수 있다.** [B 실행 안내](docs/project.md#b-쇼핑-에이전트-써-보기)에 따라 상품 DB·이미지와 로컬 API 키를 연결한다. B는 원문 검색·사진 확인·LLM 비교/추천을 사용하며 FEA·PI·SigLIP은 사용하지 않는다.
+
+새 설계의 L1/L2 전환과 공통 연구 계약 적용은 구현 전이다. 현재 `?condition=L1|L2`의 뜻은 이전 패널 구분이므로 새 조건과 같다고 보지 않는다.
 
 1. [B·L1·L2 공동 구현 명세](docs/specs/study-systems.md): 조건표·입출력·점수 대신 값/상태/근거·담당/브랜치·완료 기준
 2. [공통 파이프라인](docs/specs/agent-pipeline.md): LLM 제안과 코드 검증·선호 갱신·질문·시각 보완
@@ -15,7 +17,7 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 구현 작업은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79) 아래 [B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80) · [L1/공통 코어 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81) · [L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82)로 나눴다. 담당 계정은 아직 미배정이다.
 
-공통 계약 PR을 먼저 합친 뒤 같은 기준 SHA에서 `feat/study-b`, `feat/study-l1`, `feat/study-l2`로 나눠 작업한다. L1/L2는 같은 구조화 코어를 공유한다. 모델·카탈로그·UI는 공통이며 연구 조건에는 이해 패널과 장기 기억이 없다. 최종 LUMI에만 패널을 추가한다.
+이후 연구용 전환은 공통 계약 PR을 먼저 합친 뒤 같은 기준 SHA에서 `feat/study-b`, `feat/study-l1`, `feat/study-l2`로 나눠 작업한다. B 담당은 게시된 프로토타입을 공통 계약에 연결한다. L1/L2는 같은 구조화 코어를 공유한다. 목표 설계에서 모델·카탈로그·UI는 공통이며 연구 조건에는 이해 패널과 장기 기억이 없다. 최종 LUMI에만 패널을 추가한다.
 
 ## 시작하기
 
