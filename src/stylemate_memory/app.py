@@ -709,7 +709,7 @@ class ConsumerService:
             current = self._fresh(snapshot, catalog=catalog)
             target_map, hypotheses = future.result()  # provider errors never fall back to a rule
             validate_target_map_basis(target_map, self._context(current), registry=self.registry, now=self._store._now())
-            results = [search_products(target_map, t["target_id"], self._catalog, pi_only=True) for t in snapshot["request"]["targets"]]
+            results = [search_products(target_map, t["target_id"], self._catalog, pi_only=True, now=self._store._now()) for t in snapshot["request"]["targets"]]
             from .hypotheses import load_comparison
             previous = [load_comparison(self, row[0]) for row in self._store.connection.execute(
                 "SELECT c.set_id FROM consumer_comparisons c JOIN v1_objects o ON o.id=c.set_id WHERE o.user_id=? AND o.request_id=?",
@@ -717,11 +717,12 @@ class ConsumerService:
             answered = {item["hypothesis_id"] for item in previous if item["answered"]}
             from .hypotheses import comparison_options
             hypothesis = None
-            plan = build_candidate_cards(results, target_map, self._catalog, pi_only=True)
+            plan = build_candidate_cards(results, target_map, self._catalog, pi_only=True, now=self._store._now())
             for candidate in hypotheses:
                 if candidate["id"] in answered:
                     continue
-                trial = build_candidate_cards(results, target_map, self._catalog, pi_only=True, hypothesis=candidate)
+                trial = build_candidate_cards(results, target_map, self._catalog, pi_only=True, hypothesis=candidate,
+                                              now=self._store._now())
                 if comparison_options(self, candidate, trial):
                     plan, hypothesis = trial, candidate
                     break
