@@ -329,3 +329,148 @@ def converged(history: list[list[str]], shortage: bool) -> bool:
     if shortage or len(history) < 3:
         return False
     return set(history[-1]) == set(history[-2]) == set(history[-3]) and bool(history[-1])
+
+
+# --- ADR 0030 study core: candidates straight from the evidence state (3 -> 4, no preference score) ----------------
+# Shared by L1 and L2. Nothing here reads scoring.py, the Beta table, exposures or miss streaks. The order is a
+# tier comparison, not a weighted sum:
+#   1. required constraints: a violation drops the product; a PI value the catalog does not know stays, after the
+#      known matches (a required budget with an unknown price is not satisfied and drops the product)
+#   2. confirmed preferences: fewer violations, then more matches, then fewer unknowns
+#   3. one card of the screen tests an unconfirmed hypothesis (a matching card, or a contrasting one when the
+#      other cards all match), so a pick becomes evidence; a hypothesis is never a filter
+#   4. inside one tier: L1 keeps a seeded, reproducible spread; L2 may order by SigLIP closeness (`within`)
+#   5. "비슷한 옷": closeness to the reference comes right after the required tier (L1 PI overlap, L2 SigLIP)
+
+STUDY_EXPLORE_SLOTS = 1
+JUDGMENTS = ("match", "violate", "unknown")
+
+
+def _amount(product: dict[str, Any]) -> float | None:
+    v3 = product.get("v3") or {}
+    amount = v3.get("price_krw") if "price_krw" in v3 else product.get("price")
+    return amount if type(amount) in (int, float) else None
+
+
+def judge(product: dict[str, Any], item: dict[str, Any],
+          visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None) -> str:
+    """Whether a product meets one state item: match | violate | unknown. Unknown is never turned into a match."""
+    kind = item.get("kind")
+    if kind == "price":
+        if _amount(product) is None:
+            return "unknown"
+        return "match" if price_ok(product, item["price"]) else "violate"
+    if kind in ("feeling", "visual"):
+        verdict = visual(product, item) if visual else "unknown"  # L1 has no way to see a look
+        return verdict if verdict in JUDGMENTS else "unknown"
+    values = set(product["facts"].get(item["axis"]) or [])
+    if not values:
+        return "unknown"
+    hit = bool(values & set(item["values"]))
+    if item.get("polarity") == "avoid":
+        return "violate" if hit else "match"
+    return "match" if hit else "violate"
+
+
+def state_judgments(product: dict[str, Any], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
+                    visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """Per bucket, the item ids the product matches / violates / leaves unknown (also the card's log line)."""
+    from . import preferences as prefs
+    out: dict[str, dict[str, list[str]]] = {}
+    for bucket in ("required_constraints", "confirmed_preferences", "hypotheses"):
+        verdicts: dict[str, list[str]] = {j: [] for j in JUDGMENTS}
+        for item in prefs.active(state, bucket, target_id, scope):
+            verdicts[judge(product, item, visual)].append(item["id"])
+        out[bucket] = verdicts
+    return out
+
+
+def _required_out(judged: dict[str, dict[str, list[str]]], state: dict[str, Any]) -> bool:
+    from . import preferences as prefs
+    if judged["required_constraints"]["violate"]:
+        return True
+    for item_id in judged["required_constraints"]["unknown"]:
+        found = prefs.find(state, item_id)
+        if found and found[1].get("kind") == "price":
+            return True  # a required budget needs a known price
+    return False
+
+
+def pi_overlap(product: dict[str, Any], reference: dict[str, Any]) -> float:
+    """L1 "비슷한 옷": shared catalog PI values with the reference (no image similarity)."""
+    if product["product_id"] == reference["product_id"]:
+        return 0.0
+    return float(sum(len(set(product["facts"].get(a) or []) & set(v or [])) for a, v in reference["facts"].items()))
+
+
+def _spread(seed: str, product: dict[str, Any]) -> str:
+    import hashlib
+    return hashlib.sha256(f"{seed}:{product['product_id']}".encode()).hexdigest()
+
+
+def _signature(product: dict[str, Any]) -> tuple:
+    return tuple(sorted((a, tuple(sorted(v or []))) for a, v in product["facts"].items()))
+
+
+def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
+                    *, seed: str, turn: int, size: int = CHAT_SIZE,
+                    visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
+                    within: Callable[[dict[str, Any]], float] | None = None,
+                    reference: dict[str, Any] | None = None,
+                    similar: Callable[[dict[str, Any], dict[str, Any]], float] | None = None) -> dict[str, Any]:
+    """Return {cards, dropped, hypothesis}. Each card = product + slot + its judgments (for the reason line and logs).
+
+    visual: L2 only, judges feeling / out-of-PI look items. within: L2 only, orders products inside one tier.
+    reference + similar: the "비슷한 옷" request (similar defaults to pi_overlap; L2 passes SigLIP closeness).
+    """
+    from . import preferences as prefs
+    judged_by: dict[str, dict[str, dict[str, list[str]]]] = {}
+    kept, dropped = [], 0
+    for product in pool:
+        if product["target_id"] != target_id or (reference and product["product_id"] == reference["product_id"]):
+            continue
+        judged = state_judgments(product, state, target_id, scope, visual)
+        if _required_out(judged, state):
+            dropped += 1
+            continue
+        judged_by[product["product_id"]] = judged
+        kept.append(product)
+    near = (similar or pi_overlap) if reference else None
+
+    def key(product: dict[str, Any]) -> tuple:
+        j = judged_by[product["product_id"]]
+        conf = j["confirmed_preferences"]
+        closeness = -near(product, reference) if near else 0.0
+        return (len(j["required_constraints"]["unknown"]), closeness, len(conf["violate"]), -len(conf["match"]),
+                len(conf["unknown"]), -(within(product) if within else 0.0), _spread(seed, product))
+
+    ordered = sorted(kept, key=key)
+    chosen: list[dict[str, Any]] = []
+    signatures: set[tuple] = set()
+
+    def take(product: dict[str, Any], slot: str) -> None:
+        chosen.append({"slot": slot, **product, "judged": judged_by[product["product_id"]]})
+        signatures.add(_signature(product))
+
+    def free(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        used = {c["product_id"] for c in chosen}
+        rest = [p for p in products if p["product_id"] not in used]
+        fresh = [p for p in rest if _signature(p) not in signatures]  # spread: an identical PI profile waits
+        return fresh or rest
+
+    hyps = [h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
+            if any(p["facts"].get(h["axis"]) for p in kept)]
+    hyp = sorted(hyps, key=lambda h: (h["turn"], h["id"]))[turn % len(hyps)] if hyps and not reference else None
+    main_n = size - (STUDY_EXPLORE_SLOTS if hyp else 0)
+    while len(chosen) < main_n and free(ordered):
+        take(free(ordered)[0], "similar" if reference else "main")
+    if hyp and len(chosen) < size:
+        verdicts = [judge(c, hyp) for c in chosen]
+        want = "violate" if verdicts and all(v == "match" for v in verdicts) else (
+            "match" if "match" not in verdicts else None)
+        options = [p for p in free(ordered) if want and judge(p, hyp) == want]
+        if options:
+            take(options[0], "contrast" if want == "violate" else "explore")
+    while len(chosen) < size and free(ordered):
+        take(free(ordered)[0], "similar" if reference else "main")
+    return {"cards": chosen, "dropped": dropped, "hypothesis": hyp["id"] if hyp else None}

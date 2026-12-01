@@ -11,6 +11,7 @@ import json
 import os
 from typing import Any
 
+from . import conditions
 from .situations import matchable
 
 
@@ -39,10 +40,9 @@ def new_intent(request_id: str, targets: list[dict[str, Any]]) -> dict[str, Any]
 
 
 
-# ADR 0030 B = tool-using shopping agent (no FEA/PI or SigLIP).
-# L1/L2 still use the legacy panel split below; their new study separation is not implemented yet.
-# Every study condition runs without memory (no warm start, no end-summary proposals).
-CONDITIONS = ("B", "L1", "L2")
+# ADR 0030: the condition table lives in conditions.py. B = tool-using shopping agent (no FEA/PI or SigLIP);
+# L1/L2 share the structured core; no research condition has the panel. Every study condition runs without memory.
+CONDITIONS = conditions.RESEARCH
 
 
 def condition(intent: dict[str, Any]) -> str | None:
@@ -60,8 +60,8 @@ def infers(intent: dict[str, Any]) -> bool:
 
 
 def panel(intent: dict[str, Any]) -> bool:
-    """The "지금까지 이해한 것" panel and its edits (L2 and the normal LUMI only)."""
-    return condition(intent) not in ("B", "L1")
+    """The "지금까지 이해한 것" panel and its edits: the normal / final LUMI only (ADR 0030, server side too)."""
+    return conditions.profile(condition(intent)).panel
 
 
 def scope_of(intent: dict[str, Any]) -> str:

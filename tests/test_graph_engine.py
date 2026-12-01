@@ -694,8 +694,8 @@ class PIV3RuntimeTests(unittest.TestCase):
 
 @unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
 class StudyConditionTests(unittest.TestCase):
-    """ADR 0025: B (natural-language SigLIP2 search: no FEA/PI, contrast credit or panel), L1 (+ FEA layer and
-    questions), L2 (+ panel); all without memory."""
+    """ADR 0025 / 0030: B (no FEA/PI, contrast credit or panel), L1 (+ FEA layer and questions), L2 (+ SigLIP);
+    no research condition has the panel; all without memory."""
 
     def setUp(self):
         PIV3RuntimeTests.setUp(self)
@@ -773,13 +773,15 @@ class StudyConditionTests(unittest.TestCase):
         self.pin()
         self.assertEqual(self.intent()["pinned"], [])
 
-    def test_l2_asks_and_the_panel_edits(self):
+    def test_l2_asks_but_has_no_panel(self):
+        """ADR 0030: the research L2 has no panel; a panel edit sent anyway changes nothing on the server."""
         self.start("L2")
         g = self.service.state()["graph"]
-        self.assertEqual((g["condition"], g["panel"]), ("L2", True))
+        self.assertEqual((g["condition"], g["panel"]), ("L2", False))
         self.assertIsNotNone(g["ask"])
-        key, _ = self.pin()
-        self.assertEqual(self.intent()["pinned"], [{"key": key}])
+        _, set_id = self.pin()
+        self.assertEqual(self.intent()["pinned"], [])
+        self.assertEqual(self.service.state()["graph"]["set_id"], set_id)
 
     def test_normal_lumi_env_default_and_invalid_condition(self):
         import os

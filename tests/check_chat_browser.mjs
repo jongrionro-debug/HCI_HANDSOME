@@ -362,11 +362,11 @@ try {
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
   }
-  // ADR 0025 study conditions (?condition=B|L1|L2): B and L1 hide the understanding panel, B asks nothing
+  // study conditions (?condition=B|L1|L2): no research condition shows the understanding panel (ADR 0030), B asks nothing
   async function finish(condition) {
     await page.click('.c-top [data-action="end"]');
     await page.waitForSelector(".sheet.c-wrap");
-    if (condition === "B" || condition === "L1") {
+    if (condition) {
       const labels = await page.locator(".sheet.c-wrap .c-wrap-label").allTextContents();
       assert.ok(!labels.includes("이해한 것"), `${condition}: no understanding in the recap without the panel`);
     }
@@ -390,7 +390,7 @@ try {
     await page.press("#start-text", "Enter");
     await page.waitForSelector(".c-thread .c-row.user");
     await settle(page);
-    const panel = condition === "L2";
+    const panel = false;  // ADR 0030: the panel belongs to the final LUMI only
     assert.equal(await page.locator("#c-understood").count(), panel ? 1 : 0, `${condition}: understanding panel`);
     assert.equal(await page.locator("#c-tray").count(), 1, `${condition}: shortlist stays`);
     assert.equal(await page.locator('[data-action="preferences"]').count(), 0, `${condition}: no memory menu`);
