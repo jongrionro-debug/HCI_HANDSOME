@@ -1,5 +1,7 @@
 # 0027 · 말로 못 하는 느낌은 사진과 말한 느낌으로 배우고 PI로 번역하지 않는다 (느낌 층)
 
+- Superseded in part by: [ADR 0030](0030-study-conditions.md) (2026-12-02). 새 연구 L2와 최종 LUMI의 느낌 연결 범위·공통 코어. 아래 일반 모드 전용 활성화는 이전 제안이다. 아래 본문은 당시 결정/제안으로 보존한다.
+
 - Status: Proposed. 실험 조건(B·L1·L2) 밖의 일반 LUMI에서만 켠다. 공통 기반에 넣을지는 팀이 정한다
 - Date: 2026-12-01
 - Related Work: 2026-12-01 사용자 요청("간지난다·멋있다는 PI 값이 아니라 느낌적인 느낌이 중요한데 FEA→PI를 무조건 채우면 한계가 명확해진다"), 제안서 `vibe-layer-spec.md`, [ADR 0026](0026-siglip2-vision.md), [ADR 0025](0025-rq-and-three-condition-study.md)

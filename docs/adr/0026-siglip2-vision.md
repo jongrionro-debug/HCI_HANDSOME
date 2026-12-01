@@ -1,5 +1,7 @@
 # 0026 · Phase 4 이미지 판단은 SigLIP2 임베딩으로 하고, 채팅 질문 부담을 줄인다
 
+- Superseded in part by: [ADR 0030](0030-study-conditions.md) (2026-12-02). 새 L1/L2의 SigLIP 활성화 경계와 근거 상태. 당시 가중치/판정 기준을 새 조건의 확정값으로 간주하지 않는다. 아래 본문은 당시 결정/제안으로 보존한다.
+
 - Status: Proposed
 - Date: 2026-12-01
 - Related Work: 2026-12-01 사용자 리뷰 결정(개선안 1·2·5·6·7·8·9·10·11 적용, 3 보류), 구현 지시서 Phase 4, [ADR 0022](0022-agent-single-call.md), [ADR 0023](0023-chat-ui.md)

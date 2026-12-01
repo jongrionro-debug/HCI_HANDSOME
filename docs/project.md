@@ -4,6 +4,7 @@
 
 - [기준과 자료](#기준과-자료)
 - [현재 시스템](#현재-시스템)
+- [현재 구현과 새 설계의 차이](#현재-구현과-새-설계의-차이)
 - [메모리 실행 계약](#메모리-실행-계약)
 - [Feature Map](#feature-map)
 - [상품과 이미지](#상품과-이미지)
@@ -15,7 +16,7 @@
 
 ## 기준과 자료
 
-시스템 이름은 **LUMI**다. **현재 구현 설명은 이 문서**, 시스템·연구 설계의 원문은 **중간보고서**, 설계 변경의 이유와 승인 범위는 **ADR**에서 확인한다. 구현 여부는 연결된 코드와 검증으로 확인하며 미구현 내용을 완료된 동작으로 읽지 않는다. 후속 결정은 보고서 원문에 소급하지 않는다. RQ·평가 계획은 [ADR 0025](adr/0025-rq-and-three-condition-study.md)로 바꿨다.
+시스템 이름은 **LUMI**다. **현재 구현 설명은 이 문서**, 시스템·연구 설계의 원문은 **중간보고서**, 설계 변경의 이유와 승인 범위는 **ADR**에서 확인한다. 구현 여부는 연결된 코드와 검증으로 확인하며 미구현 내용을 완료된 동작으로 읽지 않는다. 후속 결정은 보고서 원문에 소급하지 않는다. 현재 연구용 시스템 목표는 [공동 명세](specs/study-systems.md)·[ADR 0030](adr/0030-study-conditions.md), 과제·설문 운영 결정은 [ADR 0025](adr/0025-rq-and-three-condition-study.md)·[#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)·[PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75)에서 확인한다.
 
 | 자료 | 역할 |
 |---|---|
@@ -39,6 +40,22 @@
 → 후보함에서 최종 선택(선택 사항) → 종료 요약의 제안 문장
 → 내용 확인 → 별도 이후 활용 동의 → 장기 기억
 ```
+
+### 현재 구현과 새 설계의 차이
+
+**2026-12-02 새 설계는 문서로 확정했으며, 코드 전환은 구현 전이다.** 아래 현재 코드는 게시 준비 때 확인한 main `1a5f3c4`의 실행 경로를 기준으로 한다. 이번 문서 게시가 실행 코드를 바꾸지는 않는다. 대화 중 작성한 로컬 B 프로토타입도 GitHub main에 구현된 것으로 간주하지 않는다.
+
+| 항목 | 현재 main 실행 코드 | 새 목표·구현 필요 |
+|---|---|---|
+| B | LLM의 직접 PI 갱신 기준선 | 일반 LLM이 원문 검색·사진 확인·비교·추천·일반 질문. FEA/PI/SigLIP 없음 |
+| L1/L2 | 둘 다 구조화·SigLIP 경로가 있고 패널로 구분 | L1=FEA·PI, L2=L1+시각 보완. 연구 패널은 둘 다 없음 |
+| 선호 | Beta 값별 점수·샘플링·가점·미선택 누적 제외 | 값·상태·근거·적용 범위. 관찰만으로 선호 확정하지 않음 |
+| 질문 | 현재 점수/불확실성·강도 단계 기반 | 같은 상태/질문 코어. 후보·가능 모드는 코드, 선택은 허용 범위의 LLM |
+| 느낌 | 별도 느낌 층이 일반 모드에서만 활성 | L2 시각 보완에 원문 느낌 연결. L1에는 잔존 호출 없음 |
+| 최종 LUMI | 일반 모드와 연구 L2의 정책이 다름 | L2와 같은 코어에 이해 패널만 추가 |
+| 연구 종료/지표 | 최종 1개·이전 질문/패널 지표가 남아 있음 | 후보함 3개 완료·근거 상태 전이·SigLIP 경로별 실제 작동 기록 |
+
+팀별 구현 계약과 기능표는 [study-systems.md](specs/study-systems.md)에 한 번만 정의한다. 공통 상태/조건 계약을 먼저 합친 뒤 B·L1·L2를 담당별로 구현하고 [동일 시나리오](specs/agent-scenario.md)로 교차 점검한다. 아래 구현 상태·기존 점수·패널 설명은 전환 전 코드 설명이며 새 명세의 완료 표시가 아니다.
 
 ### 구현 상태
 
@@ -361,31 +378,25 @@ PYTHONPATH=src python3 -m stylemate_memory.cli infer --help
 
 ### 목표와 연구 질문
 
-[ADR 0025](adr/0025-rq-and-three-condition-study.md)로 보고서의 RQ·Baseline 평가 계획을 대체했다. 에이전트가 추상적인 말(FEA)을 PI 가설로 세워 확인하는 방식(시스템이 먼저 움직임)과, 이해한 것을 패널로 보여 주고 사용자가 고치는 방식(사용자가 먼저 움직임)이 의도에 맞는 추천과 통제감에 주는 효과를 평가한다. 메모리는 연구에서 끈다.
+[ADR 0030](adr/0030-study-conditions.md)·[공동 명세](specs/study-systems.md)로 연구용 시스템 구성을 정했다. 일반 LLM 쇼핑과 비교한 FEA·PI 구조의 효과(RQ1), 구조 위에 더한 시각 임베딩 보완의 효과(RQ2)를 평가한다. 이해 패널은 최종 LUMI에만 제공하며 이번 조건 비교에서는 제외한다. 세 조건은 장기 기억을 사용하지 않는다.
 
 | 질문 | 초점 |
 |---|---|
-| RQ1 · Hypothesis-driven elicitation | 글을 FEA 중간 표현으로 구조화하고 FEA→PI 가설을 피드백으로 고치며 추론하는 방식이, LLM이 글에서 PI를 바로 정하는 방식보다 의도에 맞는 추천을 만드는가 (B ↔ L1, 2026-12-01 개정) |
-| RQ2 · Inspectable and editable understanding | 우측 이해 패널(꼭·확인함·추정)에서 에이전트의 이해를 보고 고칠 때 오해를 발견·수정하고 통제감을 느끼는가 (L1 ↔ L2). 2026-12-01 개정: 패널이 사용자가 자기 스타일 선호를 탐색·구체화하는 단계가 되는가 (영어 문장은 파일럿 전에 다듬음) |
+| RQ1 · 구조화 (B↔L1) | 일반 LLM 쇼핑과 비교해, FEA·PI 구조화와 피드백에 따른 가설 갱신이 선호/의도 구체화와 추천의 의도 적합성에 어떤 영향을 미치는가? |
+| RQ2 · 시각 보완 (L1↔L2) | PI 기반 탐색에 시각 임베딩 보완을 더하면, 조건 준수를 유지하면서 말로 표현하기 어려운 시각적 선호를 구체화하고 그에 맞는 추천을 제공하는 데 도움이 되는가? |
 
 목표 속성의 구조 검증이나 이해받는 느낌을 실제 상품 선호 판단의 정확도로 바꿔 보고하지 않는다.
 
 ### 평가 계획
 
-- **설계:** 온라인 패션 구매 경험이 있는 성인 18 또는 24명의 참가자 내 비교. 조건×시나리오(상의, 상황 3개)는 라틴 방격으로 배정하고 조건 순서를 교차 균형화한다. 과제마다 시작 전에 의도 카드(자유 서술 + 꼭/원함 항목)를 쓴다.
-- **조건:** 세 조건은 LLM·카탈로그·이미지 임베딩·채팅 화면 틀·추천 4장·후보함·과제 시간이 같다.
-
-  | 조건 | 구성 |
-  |---|---|
-  | B 기본 대화형 추천 | LLM이 느낌 표현까지 글을 PI로 바로 정한다(FEA 층·가설 없음), 글로만 재요청. 질문·대조 귀속·패널 없음 |
-  | L1 가설 질문 | FEA 층(느낌을 FEA로 저장, FEA→PI 가설) + 가설 질문(이미지 대조·사진·글 선택지)과 이미지 선택의 대조 귀속. 패널 숨김 |
-  | L2 LUMI 전체 | L1 + 우측 이해 패널(빼기·고정·추정 확인). 지금 채팅 화면이 L2다 |
-
-- **실행:** 조건은 요청 시작 때 정해져 그 요청 동안 유지된다. 페이지 주소 `?condition=B|L1|L2` 또는 `LUMI_STUDY_CONDITION`으로 고른다. 실험 조건에서는 선호 기억을 읽지 않고 종료 요약이 저장 제안을 내지 않는다. B는 에이전트에 `update_pi`만 주고 FEA→PI 가설을 만들지 않으며, 질문·이미지 대조 귀속·사진 스타일 추정이 없고 필수 FEA가 최종 선택을 막지 않는다. B·L1은 이해 패널과 정리 화면의 "이해한 것"을 숨기고 패널 편집 명령을 서버가 무시한다([intent.py](../src/stylemate_memory/graph/intent.py) `CONDITIONS`, [#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49)).
+- **설계:** 온라인 패션 구매 경험이 있는 성인 30명의 참가자 내 비교(조건 순서 6가지 × 5명). 품목은 상의·하의·아우터를 10명씩 배정하고, 참가자마다 그 품목으로 상황 과제 3개(데이트·소개팅·면접·발표·친구 모임·여행 중 3개, 계절은 과제마다 다름, 아우터에 여름 없음)를 한다. 품목만 참가자마다 고정하고 상황·계절은 과제마다 무작위로 정한다. 과제 카드에는 계절·상황·품목과 "원하는 분위기를 한 가지 떠올려 보세요"를 적는다(분위기 예시는 주지 않음). 과제 시간 상한은 없다. 참가자에게는 "첫 번째/두 번째/세 번째 시스템"으로만 부른다.
+- **진행:** 사전 설문 → [과제 전 인터뷰 → 과제 → 과제 후 인터뷰 → 조건별 설문] × 3 → 마지막 주관식. 인터뷰는 두 번 모두 "이 상황에서 찾아보고 싶은 아이템을 간단히 설명해 주세요"이고 녹음한다. 과제는 후보함에 서로 다른 옷 3개를 담으면 끝나며(색만 다른 같은 옷은 하나로 친다고 안내), 그 3개가 최종 선택이다. 대면 진행, 파일럿 2명, 설문은 Google Forms, 인터뷰는 녹음 후 사람이 전사하고 팀원 2명이 독립 코딩한다. 설문지·배정표·대본·코딩 기준과 응답은 저장소 밖에 둔다([#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)).
+- **조건 목표:** B=일반 LLM 쇼핑, L1=FEA·PI 구조화, L2=L1+SigLIP 시각 보완. 연구 조건은 모두 패널·장기 기억·누적 선호 점수 없음. 최종 LUMI는 같은 L2 코어에 패널만 추가한다. B에는 실제 사진 확인과 일반 질문을 허용한다. 기능표·입출력·선호 상태·담당 경계는 [공동 명세](specs/study-systems.md)가 정본이다.
+- **현재 실행:** `?condition=B|L1|L2`와 `LUMI_STUDY_CONDITION`은 존재하지만 현재 코드의 뜻은 이전 정의다. 새 프로필/근거 상태/종료·지표는 [현재 차이](#현재-구현과-새-설계의-차이)의 구현 필요 항목이다. 브라우저 주소만 바꿔 새 실험 조건이 구현됐다고 간주하지 않는다. 현재 B·L1은 패널을 숨기고 L2는 보이며, 새 연구에서는 L2도 서버 편집까지 비활성화해야 한다.
 - **심어 둔 오해:** 쓰지 않는다(2026-12-01 사용자 결정, ADR 0025 결정 5 정정). 시스템은 사용자가 말하지 않은 값을 일부러 넣지 않는다.
 - **지표 추출:** 요청마다 입력·패널 조작을 시각과 함께 study log에 남긴다(기억 아님, 요청 삭제 때 함께 지움). `PYTHONPATH=src ~/.venvs/lumi-graph/bin/python scripts/extract_study_metrics.py --db "$STYLEMATE_DB" [--cards 의도카드.json]`이 실험 요청마다 RQ1·RQ2 지표 한 줄(CSV/JSONL)을 낸다. 의도 카드 파일과 결과는 저장소 밖에 둔다([scripts/extract_study_metrics.py](../scripts/extract_study_metrics.py), [#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66)).
-- **측정:** 두 RQ 모두 주 지표는 조건마다 과제 직후 받는 설문이다. RQ1은 원하는 것의 구체화·추천의 의도 적합(참가자 평정)·이해받는 느낌·표현 부담(Raw NASA-TLX), RQ2는 자기 스타일 탐색·파악에 도움·통제감·투명성. 보조 지표는 의도 카드 PI 만족 비율, 가설 확인·기각 비율·턴 수, L2 패널 조작 로그, 과제 전후 의도 카드 변화(과제 뒤 같은 형식으로 다시 써 비교, RQ2). 공통으로 SUS와 짧은 인터뷰. 문항 원문은 파일럿 전에 정한다.
-- **분석:** 계획한 비교 B↔L1, L1↔L2. Wilcoxon 부호 순위·효과크기·측정 묶음별 Holm 보정, 인터뷰 주제 분석.
+- **측정:** 두 RQ 모두 주 지표는 조건마다 과제 직후 받는 5점 설문이다. RQ1 = 의도 구체화(Q1~Q3)·의도에 맞는 추천(Q4~Q6)·이해받는 느낌(Q7~Q9)·표현의 수월함(Q10~Q12)의 B↔L1 비교. RQ2 = 말로 표현하기 어려운 취향(Q13~Q18, Q17·Q18 역문항)과 Q1~Q6의 L1↔L2 비교. 조건마다 Raw NASA-TLX, SUS는 L2 과제 직후에 L2만(사용성 보고용). 보조 지표는 Q19 질문 부담, Q20 잘못 이해한 부분, 과제 전후 인터뷰 코딩(구체적 속성·추상 표현 수, 화면 단어를 따로 표시), 근거 기반 가설 확인·기각·턴 수, 과제마다 경로별 실제 SigLIP 작동 횟수([#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)).
+- **분석:** 구성 개념별 Cronbach's α, 세 조건 Friedman 뒤 계획 대비 B↔L1(RQ1)·L1↔L2(RQ2) Wilcoxon 부호 순위·효과크기·측정 묶음별 Holm 보정, 패션 표현 능력 하위 집단 분석, L2 과제에서 SigLIP이 작동한 참가자만 뗀 RQ2 하위 분석, 인터뷰 주제 분석.
 
 보고서 원문(2장·4~5장)의 RQ·ChatGPT+Musinsa Baseline·과제·측정 계획은 보존된 원문으로만 읽는다. 메모리 기능과 동의·삭제 계약은 시스템에 남고 이번 연구에서 평가하지 않는다.
 
@@ -440,11 +451,11 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
-| 사용자 연구 | [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. 설문 문항·과제 뒤 의도 카드 다시 쓰기 절차 확정, 전후 카드 비교 계산(미구현), 실제 DeepSeek로 조건별 대화 확인, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
+| 사용자 연구 | 새 코드 전환은 [ADR 0030](adr/0030-study-conditions.md)·[공동 명세](specs/study-systems.md)가 우선이다. 아래 기존 조건/지표 구현은 새 정의의 완료가 아니다. [ADR 0025](adr/0025-rq-and-three-condition-study.md)의 3조건(B·L1·L2) 설정([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))·지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))은 구현. 설문 문항·과제 뒤 의도 카드 다시 쓰기 절차 확정, 전후 카드 비교 계산(미구현), 실제 DeepSeek로 조건별 대화 확인, 시나리오·의도 카드·설문·동의서·파일럿 준비. 참여자 자료는 저장소 밖 관리 |
 | Proposed ADR | 0013·0014·0015·0016·0018·0019·0020·0021·0022·0023이 Proposed다. 구현이 들어간 0013~0016은 써 보기 결과와 함께 승인·수정 여부를 정한다 |
 
-### 지금 할 일 (2026-12-01 기준)
+### 지금 할 일 (2026-12-02 기준)
 
-RQ와 3조건 설계([ADR 0025](adr/0025-rq-and-three-condition-study.md))에 맞춰 실험 조건([#49](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/49))과 지표 추출([#66](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/66))이 들어갔다. 2026-12-01 RQ1은 추론 구조(B = LLM 직접 PI 기준선), RQ2는 패널을 통한 자기 스타일 탐색으로 다시 잡았고, 두 RQ 모두 주 지표는 설문, 나머지는 보조 지표다. 다음은 추천 품질 확인(SigLIP2 검수·실제 모델 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56), 가상 사용자 오프라인 평가 [#51](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/51))과 연구 준비(시나리오·의도 카드·설문·동의서, 실제 DeepSeek 파일럿)다. 채팅 질문 화면은 4개로 줄였고([#52](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/52)), 여러 색상 상품의 대표 이미지(#58)는 다루지 않기로 했다. 기능 개선 [#57](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/57)은 연구 뒤로 미룬다.
+현재 우선 작업은 [ADR 0030](adr/0030-study-conditions.md)의 공동 구현 계약이다. [study-systems.md](specs/study-systems.md)를 읽고, 공통 선호 상태·조건 경계·입출력·질문/후보 정책을 공통 PR에서 고정한다. 이후 담당별로 B·L1·L2를 같은 코어에 연결하고 [시나리오](specs/agent-scenario.md)로 교차 점검한다. 실행 코드·빈 테스트 파일은 이번 문서 게시에서 추가하지 않는다.
 
-미결정: 실행 사전에 아우터 포함 여부, 참가자(18 또는 24명) 모집 시점.
+새 조건 구현은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79)·[B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80)·[L1/공통 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81)·[L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82), 연구 과제·설문 운영은 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74)·[PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 실제 시각 판단·추천 품질 확인은 [#56](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/56)과 연결한다. 참가자 자료·실행 DB·키는 저장소 밖에 둔다. 새 조건 구현/파일럿 검증 뒤에 연구용 버전을 고정한다.

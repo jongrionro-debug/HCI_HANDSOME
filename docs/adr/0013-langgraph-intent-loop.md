@@ -1,5 +1,7 @@
 # 0013 · LangGraph 기반 의도 순환 추천으로 흐름 제어를 재구성한다
 
+- Superseded in part by: [ADR 0030](0030-study-conditions.md) (2026-12-02). 새 연구 코어의 누적 선호 점수·샘플링·자동 제외. legacy와 저장/삭제 계약은 유지한다. 아래 본문은 당시 결정/제안으로 보존한다.
+
 - Status: Proposed
 - Date: 2026-11-18
 - Related Work: 현재 대화의 파이프라인 재설계 요청, 재설계 메모(LUMI 파이프라인 재설계 메모), Issue [#7](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/7)·[#1](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/1)
