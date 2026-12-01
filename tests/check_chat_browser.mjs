@@ -1,5 +1,6 @@
 /** Phase 3 chat screen over real HTTP + SQLite with a scripted agent (tests/chat_browser_fixture.py), no network.
- * Start (gender · garment) -> questions -> picks -> compare (shortlist) -> decide -> recap and close (nothing saved).
+ * Start (gender · garment) -> questions -> picks -> compare (shortlist) -> decide -> recap and close (nothing saved)
+ * -> study conditions B · L1 · L2 (ADR 0025).
  * LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.mjs [capture-dir]
  */
 import assert from "node:assert/strict";
@@ -375,6 +376,56 @@ try {
   assert.ok(answeredThenAsked === 0, "a question never follows an answer directly");
   for (const mode of [...proactive, "reason_chips"]) {
     assert.ok(modes.has(mode), `mode not seen: ${mode} (seen ${[...modes].join(", ")})`);
+  }
+  // ADR 0025 study conditions (?condition=B|L1|L2): B and L1 hide the understanding panel, B asks nothing
+  async function finish(condition) {
+    await page.click('.c-top [data-action="end"]');
+    await page.waitForSelector(".sheet.c-wrap");
+    if (condition === "B" || condition === "L1") {
+      const labels = await page.locator(".sheet.c-wrap .c-wrap-label").allTextContents();
+      assert.ok(!labels.includes("이해한 것"), `${condition}: no understanding in the recap without the panel`);
+    }
+    await page.click('.sheet [data-action="wrap-end"]');
+    await page.waitForSelector(".c-wrap-page");
+    await settle(page);
+  }
+  await finish(null);
+  for (const condition of ["B", "L1", "L2"]) {
+    const address = new URL(url);
+    address.searchParams.set("condition", condition);
+    await page.goto(address.href);
+    await page.waitForSelector('.c-start-card, [data-action="new"]');
+    if (!await page.locator(".c-start-card").count()) await page.click('[data-action="new"]');
+    await page.waitForSelector(".c-start-card");
+    await page.click('[data-action="gender"][data-gender="women"]');
+    await page.click('[data-action="garment"][data-garment="Top"]');
+    await page.click(".c-cta");
+    await page.fill("#start-text", "출근할 때 입을 옷이에요");
+    await page.press("#start-text", "Enter");
+    await page.waitForSelector(".c-thread .c-row.user");
+    await settle(page);
+    const panel = condition === "L2";
+    assert.equal(await page.locator("#c-understood").count(), panel ? 1 : 0, `${condition}: understanding panel`);
+    assert.equal(await page.locator("#c-tray").count(), 1, `${condition}: shortlist stays`);
+    assert.equal(await page.locator('[data-action="preferences"]').count(), 0, `${condition}: no memory menu`);
+    assert.equal((await page.locator(".c-drawer-btn").textContent()).includes("이해한 것"), panel, `${condition}: drawer label`);
+    if (condition === "B") {
+      for (let i = 0; i < 4; i++) {  // L1/L2 open a question within a few screens; B never does
+        assert.equal(await page.locator(".c-ask.is-live").count(), 0, "B: no question");
+        await page.click('.c-next [data-action="explore"]');
+        await settle(page);
+      }
+      const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
+      assert.ok(await live.count() >= 2, "B: recommendations shown");
+      await live.nth(0).click();
+      await live.nth(1).click();
+      await page.click('.c-next [data-submit="grid"]');
+      await settle(page);
+      assert.equal(await page.locator(".c-ask.is-live").count(), 0, "B: picks ask nothing");
+      assert.ok(await page.locator(".c-tray li").count() >= 2, "B: picks fill the shortlist");
+    }
+    await snap(page, `condition-${condition}`);
+    await finish(condition);
   }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, captures, modes: [...modes] }));

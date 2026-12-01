@@ -253,10 +253,12 @@ class GraphEngine:
             compare = bool(last.get("compare"))  # the shortlist comparison grid is not a probe
             extra = {t["target_id"]: mem.prior_values(intent, t["target_id"]) for t in intent["targets"]}
             before = {k: dict(v) for k, v in intent["scores"].items()}
-            changed = [] if signal["all_bad"] or compare else scoring.attribute_grid(intent, cards, selected, scope, extra)
+            contrast = it.asks(intent)  # ADR 0025 B: a pick only fills the shortlist, no image-contrast credit
+            changed = ([] if signal["all_bad"] or compare or not contrast
+                       else scoring.attribute_grid(intent, cards, selected, scope, extra))
             if not compare:
                 self._note_picks(intent, cards, selected)
-                if grid_plan.ui_mode() == "chat" and not signal["all_bad"]:
+                if grid_plan.ui_mode() == "chat" and not signal["all_bad"] and contrast:
                     self._describe_selection(intent, [c for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"])
                 intent["chat_in"]["picks"] = [c["product_id"] for c in cards if c["candidate_id"] in selected and c["slot"] != "kept"]
                 intent["chat_in"]["all_bad"] = bool(signal["all_bad"])
@@ -293,7 +295,7 @@ class GraphEngine:
             intent["clarify"] = None
             # Chat (2026-12-01): no "어떤 점이 좋았어요?" (one model call per pick); the contrast and the
             # shared-value chips carry the reason. The grid screen keeps F4.
-            if (selected and not changed and not liked and not signal["all_bad"] and not compare
+            if (selected and not changed and not liked and not signal["all_bad"] and not compare and contrast
                     and grid_plan.ui_mode() != "chat"):
                 axes = self._differing_axes(cards, selected)
                 if axes:
@@ -475,6 +477,8 @@ class GraphEngine:
 
     def _adjust(self, intent: dict[str, Any], event: dict[str, Any], scope: str) -> None:
         action, key = event["action"], event.get("key")
+        if action in self.PANEL_ACTIONS and not it.panel(intent):
+            return  # ADR 0025 B/L1: there is no understanding panel to edit
         if action in self.PANEL_ACTIONS and grid_plan.ui_mode() == "chat":
             intent["panel_dirty"] = True
         if action == "pin" and key:
@@ -550,6 +554,10 @@ class GraphEngine:
         situation = start.get("situation")
         if situation:
             intent["situations"] = [situation]
+        if start.get("condition") in it.CONDITIONS:
+            intent["condition"] = start["condition"]
+            intent["lt_memories"] = []  # ADR 0025: study conditions never read consented memories
+            return
         if grid_plan.ui_mode() == "chat":
             # ADR 0024: every chat conversation stands alone. No long-term memory is read (no priors, memory chips,
             # novelty slots or situation links); nothing is saved at the end.
@@ -883,6 +891,9 @@ class GraphEngine:
             return it.route(intent)
         if intent["event"]["type"] == "answer" and not intent.get("answer_changed"):
             return "hold"  # unsure / skip / switch / an invalid answer keeps the grid
+        if (intent["event"]["type"] == "adjust" and intent["event"].get("action") in GraphEngine.PANEL_ACTIONS
+                and not it.panel(intent)):
+            return "hold"  # ADR 0025: an edit B/L1 has no panel for changes nothing
         if intent["event"]["type"] == "adjust" and intent["event"].get("action") in (
                 "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove", "set_base",
                 "confirm", "hyp_drop"):
@@ -1238,12 +1249,12 @@ class GraphEngine:
             intent["top_history"] = (intent["top_history"] + [converge_ids])[-5:]
             intent["converged"] = grid_plan.converged(intent["top_history"], plan["shortage"])
             intent["shortage"] = plan["shortage"]
-            if questions.loop_enabled():
+            if questions.loop_enabled() and it.asks(intent):  # ADR 0025 B: no hypothesis questions
                 self._note_top(intent, published["cards"])
                 # The look-alikes the user asked for are shown, not hidden under a new question.
                 if not (intent.get("chat_in") or {}).get("similar"):
                     self._plan_question(intent)
-        elif (questions.loop_enabled() and intent["event"].get("type") == "answer" and not intent.get("ask")
+        elif (questions.loop_enabled() and it.asks(intent) and intent["event"].get("type") == "answer" and not intent.get("ask")
               and intent.get("requeue") and intent["last_grid"]):
             self._plan_question(intent)  # "모르겠어요" re-asks the axis in an image mode right away
         return {"intent": intent}

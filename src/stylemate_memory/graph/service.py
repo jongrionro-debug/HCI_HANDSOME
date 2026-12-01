@@ -295,6 +295,8 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
         "notices": [{"kind": n["kind"], "text": n["text"]} for n in intent.get("notices", [])],
         "visual_conditions": [{k: v.get(k) for k in ("id", "target_id", "target", "direction", "strength", "quote", "status")}
                               for v in intent.get("visual_conditions", [])],
+        # ADR 0025 study condition: the screen hides the understanding panel in B and L1 (absent for the normal LUMI)
+        **({"condition": it.condition(intent), "panel": it.panel(intent)} if it.condition(intent) else {}),
         # Phase 3 chat screen (STYLEMATE_UI=chat|grid): the request's conversation, newest last
         "ui": grid_plan.ui_mode(),
         "chat": _chat_view(service, intent),
@@ -554,7 +556,7 @@ def _prepare(service: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
         if view:
             final = {"product_id": view["product_id"], "target_id": view["target_id"], "facts": view["facts"]}
     items = []
-    for proposal in mem.proposals(intent, final, _labels(service)):
+    for proposal in ([] if it.condition(intent) else mem.proposals(intent, final, _labels(service))):
         refs = _evidence_for(service, snapshot, proposal, facts)
         if refs:
             items.append(proposal | {"source_refs": refs})
@@ -867,7 +869,8 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         raise StyleMateError("invalid_input")
     if op == "select_final":
         intent = service._graph.intent(request_id)
-        if intent and intent["unresolved_hard_fea"]:
+        # ADR 0025 B: no hypothesis questions, so FEA hypotheses already count as "원함" and cannot block the pick.
+        if intent and intent["unresolved_hard_fea"] and it.asks(intent):
             raise StyleMateError("context_blocked", "필수 기능 요구의 상품 근거를 먼저 확인하거나 조건을 조정해 주세요.")
         # F8: the final product comes from the shortlist (a displayed candidate of the current set).
         card = next((c for c in (intent or {}).get("last_grid", {}).get("cards", []) if c["candidate_id"] == action["candidate_id"]), None) if intent and intent.get("last_grid") else None
@@ -887,15 +890,25 @@ def start_info(action: dict[str, Any]) -> dict[str, Any]:
     if gender is not None and gender not in mem.GENDERS:
         raise StyleMateError("invalid_input")
     text = action["text"] if isinstance(action.get("text"), str) else ""
+    condition = action.get("condition", study_condition())
+    if condition is not None and condition not in it.CONDITIONS:
+        raise StyleMateError("invalid_input")
     return {"gender": gender, "situation": mem.start_situation(action.get("situation")),
-            "novel_hint": bool(mem.NOVEL_HINT.search(text)), "text": text.strip() or None}
+            "novel_hint": bool(mem.NOVEL_HINT.search(text)), "text": text.strip() or None, "condition": condition}
+
+
+def study_condition() -> str | None:
+    """ADR 0025: the server default study condition (LUMI_STUDY_CONDITION=B|L1|L2); unset = the normal LUMI."""
+    value = os.environ.get("LUMI_STUDY_CONDITION", "").strip().upper()
+    return value if value in it.CONDITIONS else None
 
 
 def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str, Any] | None,
           info: dict[str, Any] | None = None) -> None:
     event = {"type": "feedback", "feedback_ref": feedback_ref, "grid": None} if feedback_ref else {"type": "explore"}
     info = info or {"gender": None, "situation": None, "novel_hint": False}
-    event |= {"start": {"gender": info["gender"], "situation": info["situation"]}, "novel_hint": info["novel_hint"],
+    event |= {"start": {"gender": info["gender"], "situation": info["situation"], "condition": info.get("condition")},
+              "novel_hint": info["novel_hint"],
               "chat_text": info.get("text")}
     run_turn(service, request_id, command_id, event)
 
