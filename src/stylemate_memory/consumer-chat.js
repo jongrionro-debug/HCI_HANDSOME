@@ -488,11 +488,34 @@ function understood(x, g) {
     ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}
     ${zone("must", "꼭", must, "여기로 끌어 오면 꼭 지킬게요")}
     ${zone("liked", "좋아하는 것", liked, "고른 옷에서 알게 된 취향이 쌓여요")}
+    ${vibeBlock(x, g)}
     ${guess}
     ${dirty ? (cardsShown
       ? '<p class="c-dirty" role="status">조건이 바뀌었어요. 카드 아래 [바뀐 조건으로 보기]를 누르면 반영돼요.</p>'
       // no cards on screen (nothing matched, or a question is open): the panel keeps its own button
       : `<div class="c-research"><p class="c-dirty" role="status">조건이 바뀌었어요</p>${button("explore", "바뀐 조건으로 보기", 'class="c-btn primary c-wide"', off)}</div>`) : ""}</section>`;
+}
+
+// Proposed ADR 0027 (vibe layer): the feeling the user said and the one learned from picked photos. Words are a
+// hint, the photos are the meaning; a said feeling starts the search and gives way to the photos as they are picked.
+function vibeBlock(x, g) {
+  const v = g.vibe;
+  if (!v) return "";
+  const { esc, button } = x;
+  const off = !x.canFeedback();
+  const pct = v.text_share == null ? null : Math.round(v.text_share * 100);
+  const said = (v.texts ?? []).map(t => `<li class="c-p vibe-said" title="${esc(t.en)}"><span class="c-p-text">“${esc(t.quote)}”</span>${button("adjust", "×", `data-adjust="vibe_text_off" data-key="${esc(t.id)}" class="c-p-x" aria-label="말한 느낌 ${esc(t.quote)} 빼기"`, off)}</li>`).join("");
+  const words = (v.words ?? []).map(w => `<li class="c-p vibe" title="고른 사진들이 기대는 느낌"><span class="c-p-text">${esc(w.ko)}</span></li>`).join("");
+  const thumbs = (v.examples ?? []).map(e => `<span class="c-vibe-thumb"><img src="${esc(e.image_url)}" alt="${esc(e.title)}"></span>`).join("");
+  const share = pct == null ? "" : `<div class="c-vibe-share" role="img" aria-label="말한 느낌 ${pct}%, 고른 사진 ${100 - pct}%">
+      <span class="c-vibe-bar"><span style="width:${pct}%"></span></span><span class="c-vibe-share-txt">말 ${pct}% · 사진 ${100 - pct}%</span></div>`;
+  const hint = v.picks ? `고른 사진 ${v.picks}장에서 배우는 중` : said ? "말씀하신 느낌으로 시작해요" : "사진에서 배워요";
+  const photo = !v.picks
+    ? `<p class="c-zone-empty">${said ? "옷을 담을수록 말보다 고른 사진을 따라가요" : "마음에 드는 옷을 담으면, 말로 하기 어려운 느낌도 사진에서 배워요"}</p>`
+    : `${words ? `<ul class="c-ps">${words}</ul>` : '<p class="c-zone-empty">조금 더 고르면 느낌을 말로 짚어 볼게요</p>'}${thumbs ? `<div class="c-vibe-ex" role="group" aria-label="이 느낌에 가장 가까운 고른 옷">${thumbs}</div>` : ""}`;
+  return `<div class="c-pg c-vibe"><h3>느낌 <span class="c-pg-hint">${hint}</span></h3>
+    ${said ? `<ul class="c-ps" aria-label="말한 느낌">${said}</ul>` : ""}${share}${photo}
+    ${v.picks || said ? button("adjust", "느낌 지우기", 'data-adjust="vibe_reset" class="c-vibe-reset" title="말한 느낌과 넘긴 옷에서 배운 것을 지워요. 후보함은 그대로예요"', off) : ""}</div>`;
 }
 
 const TRAY_RECENT = 4;

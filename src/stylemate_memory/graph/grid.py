@@ -164,12 +164,15 @@ def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, An
             samples[(axis, value)] = scoring.sample(entry, rng)
             plain[(axis, value)] = scoring.sample(scoring.get(intent["scores"], key), rng)
 
+    totals: dict[str, float] = {}
+
     def converge_score(product: dict[str, Any]) -> float:
         total = (_soft(product, intent, target_id) + (3.0 if strong else 0.5) * _similar(product, anchor)
                  + _v3_target(product, intent, target_id) + (image_score(product) if image_score else 0.0))
         for (axis, value), drawn in samples.items():
             if _has(product, axis, value):
                 total += drawn
+        totals[product["product_id"]] = total
         return total + rng.random() * 1e-6
 
     def novel_score(product: dict[str, Any]) -> float:
@@ -187,7 +190,11 @@ def plan_target(pool: list[dict[str, Any]], target_id: str, intent: dict[str, An
         chosen.append((slot, product))
         used.add(product["product_id"])
 
-    for product in sorted(pool, key=converge_score, reverse=True):
+    ranked = sorted(pool, key=converge_score, reverse=True)
+    diversity = getattr(image_score, "diversity", None)
+    if diversity is not None and not strong:  # proposed ADR 0027 (vibe layer): spread the converge slots
+        ranked = diversity(ranked, totals, min(converge_n, main_size))
+    for product in ranked:
         if len(chosen) >= min(converge_n, main_size):
             break
         take("converge", product)

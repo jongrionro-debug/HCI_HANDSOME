@@ -47,7 +47,8 @@ def agent_schema() -> dict[str, Any]:
         "add_impression": _object({"target_id": target, "quote": _string(400), "content": _string(400), "fea": fea,
                                    "hypotheses": {"type": "array", "maxItems": 6, "items": _object({
                                        "axis": _string(64), "values": _strings(8)})},
-                                   "strength": {"type": "string", "enum": ["soft", "hard"]}, "applies": applies}),
+                                   "strength": {"type": "string", "enum": ["soft", "hard"]}, "applies": applies,
+                                   "en": _nullable(_string(120))}),
         "add_visual_condition": _object({"target_id": target, "target": _string(40),
                                          "direction": {"type": "string", "enum": list(VISUAL_DIRECTIONS)},
                                          "strength": {"type": "string", "enum": list(VISUAL_STRENGTHS)},
@@ -87,6 +88,10 @@ tools (call only what this turn needs, in any order):
   values from the dictionary. When one word can mean several values on one axis ("깔끔한" -> Style Minimal or
   Formal), put those values together in one hypothesis; code may then ask the user which one. Never put an
   axis the user already named in hypotheses.
+  en = one short English description of how such a garment LOOKS, for an image search (silhouette, material,
+  colour mood, graphics; concrete visual words, not "nice" or "cool" alone), not a literal translation:
+  "간지나는 상의" -> "a bold oversized top with a strong street look", "포근한" -> "a soft, fluffy, warm-looking knit".
+  null when the feeling is not visual ("편하게", "가볍게 입기 좋은").
 - add_visual_condition: ONLY for a visual condition the dictionary cannot express ("큰 로고 없는", "가슴 포켓 있는").
   If the thing is a dictionary value of an axis (단추 = Detail Buttons, 지퍼 = Detail Zip, 후드 = Detail Hood,
   로고 = Pattern Logo, 스트라이프 = Pattern Stripe ...), use update_pi on that axis instead: "단추 없었으면" ->
@@ -233,8 +238,10 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any) -> dict[str, Any]:
                            "strength": args.get("strength"), "applies": _applies(args.get("applies")), "pi": [],
                            "fea": args["fea"], "price": None})
             hypotheses = args.get("hypotheses") if isinstance(args.get("hypotheses"), list) else []
+            english = args.get("en")  # proposed ADR 0027: the vibe layer starts its photo search from this
             impressions.append({"wish_key": key, "target_id": target_id, "quote": args["quote"],
-                                "hypotheses": [h for h in hypotheses if isinstance(h, dict)]})
+                                "hypotheses": [h for h in hypotheses if isinstance(h, dict)],
+                                "en": english.strip()[:120] if isinstance(english, str) and english.strip() else None})
             accepted.append(name)
         elif name == "add_visual_condition":
             if not _user_ids(payload, args.get("quote")):
