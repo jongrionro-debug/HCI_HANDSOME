@@ -264,6 +264,24 @@ def kept_products(products: list[dict[str, Any]], intent: dict[str, Any]) -> lis
     return [p for p in found if p][:max_kept()]
 
 
+def fresh_products(pool: list[dict[str, Any]], intent: dict[str, Any], *,
+                   exclude_ids: list[str] | set[str] | tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Shared B/L1/L2 NEW-browsing boundary. Never refill a short screen with previously shown products.
+
+    Earlier comparison and rewind screens use their explicit routes instead. Legacy seen_products is capped;
+    browse_seen keeps the full request history, including across a rewind. B's earlier checkpoints also carry
+    their own shown_ids. References may inform inference without being recommended again.
+    """
+    blocked = set(intent.get('browse_seen') or []) | set(intent.get('seen_products') or []) | set(exclude_ids)
+    blocked.update((intent.get('baseline') or {}).get('shown_ids') or [])
+    blocked.update(c['product_id'] for c in (intent.get('last_grid') or {}).get('cards', []))
+    blocked.update(s['product_id'] for s in intent.get('shortlist', []))
+    blocked.update(intent.get('hidden') or [])
+    blocked.update((intent.get('chat_in') or {}).get('picks') or [])
+    blocked.update((intent.get('chat_in') or {}).get('similar') or [])
+    return [p for p in pool if p['product_id'] not in blocked]
+
+
 def _unseen_first(pool: list[dict[str, Any]], intent: dict[str, Any], need: int) -> list[dict[str, Any]]:
     """Products not shown yet in this request (and not in the shortlist). When too few remain, the ones seen
     longest ago come back first, so a small pool still fills the screen."""
@@ -457,7 +475,8 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         return (len(j["required_constraints"]["unknown"]), closeness, len(conf["violate"]), -len(conf["match"]),
                 len(conf["unknown"]), -(within(product) if within else 0.0), _spread(seed, product))
 
-    ordered = sorted(kept, key=key)
+    rank_keys = {p['product_id']: key(p) for p in kept}
+    ordered = sorted(kept, key=lambda p: rank_keys[p['product_id']])
     chosen: list[dict[str, Any]] = []
     signatures: set[tuple] = set()
 
@@ -468,8 +487,12 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
     def free(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
         used = {c["product_id"] for c in chosen}
         rest = [p for p in products if p["product_id"] not in used]
-        fresh = [p for p in rest if _signature(p) not in signatures]  # spread: an identical PI profile waits
-        return fresh or rest
+        if not rest:
+            return []
+        best = min(rank_keys[p['product_id']][:5] for p in rest)
+        tier = [p for p in rest if rank_keys[p['product_id']][:5] == best]
+        fresh = [p for p in tier if _signature(p) not in signatures]
+        return fresh or tier  # diversity cannot promote a worse preference/required tier
 
     hyps = [h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
             if any(p["facts"].get(h["axis"]) for p in kept)]
@@ -481,9 +504,11 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         verdicts = [judge(c, hyp) for c in chosen]
         want = "violate" if verdicts and all(v == "match" for v in verdicts) else (
             "match" if "match" not in verdicts else None)
-        options = [p for p in free(ordered) if want and judge(p, hyp) == want]
+        # One explicitly labelled hypothesis-test slot may contrast; it is separate from main-card diversity.
+        used = {c['product_id'] for c in chosen}
+        options = [p for p in ordered if p['product_id'] not in used and want and judge(p, hyp) == want]
         if options:
-            take(options[0], "contrast" if want == "violate" else "explore")
+            take(free(options)[0], "contrast" if want == "violate" else "explore")
     while len(chosen) < size and free(ordered):
         take(free(ordered)[0], "similar" if reference else "main")
     return {"cards": chosen, "dropped": dropped, "hypothesis": hyp["id"] if hyp else None}

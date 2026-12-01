@@ -216,7 +216,7 @@ class GraphBridge:
 SHOW_HINT = re.compile(r"(그냥|이제|일단)\s*(보여|추천해)|보여\s*(줘|주세요)")
 IMAGE_HINT = re.compile(r"사진으로|이미지로|사진\s*보여")
 TEXT_HINT = re.compile(r"(말|글)로\s*(할게|하겠|답할)")
-UNKNOWN_TERM = re.compile(r"뭐예요|뭐에요|뭔가요|무슨\s*뜻|그게\s*뭐|모르겠")
+UNKNOWN_TERM = re.compile(r"뭐예요|뭐에요|뭔가요|뭐야|뭐지|무슨\s*뜻|어떤\s*뜻|그게\s*뭐|모르겠")
 
 
 def text_hints(text: Any) -> dict[str, Any]:
@@ -258,7 +258,8 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
     labels = _labels(service)
     question = intent.get("route_question") or (intent["questions"][0]["text"] if intent["questions"] else None)
     last = intent["last_grid"] or {"set_id": None, "cards": []}
-    if it.condition(intent) == "B" and intent.get("outcome") == "question" and not intent.get("pending_error"):
+    if (it.condition(intent) in conditions.RESEARCH and intent.get("outcome") in ("question", "no_results")
+            and not intent.get("pending_error")):
         last = {"set_id": None, "cards": []}  # Earlier cards remain history, not the active recommendation.
     prompt = intent["reason_prompt"]
     # ADR 0030 L1/L2: no score table is read; the research screens have no understanding panel to show chips in.

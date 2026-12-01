@@ -341,8 +341,9 @@ class ConsumerService:
         active = next((r for r in reversed(snapshot["rounds"]) if r["status"] == "active"), None)
         graph_intent = (self._graph.intent(request_id) or {}) if self._graph is not None else {}
         plain = graph_intent.get("condition") == "B"
-        if plain and graph_intent.get("outcome") == "question" and not graph_intent.get("pending_error"):
-            active = None  # A successful question/empty B turn must not present the previous set as new results.
+        if (graph_intent.get("condition") in ("B", "L1", "L2")
+                and graph_intent.get("outcome") in ("question", "no_results") and not graph_intent.get("pending_error")):
+            active = None  # A successful question-only/empty study turn has no active recommendation set.
         if active and operation not in ("running", "stale", "no_results", "error", "blocked"):
             candidate_set = next((s for s in snapshot["candidate_sets"] if s["id"] == active["candidate_set_ref"]["id"]), None)
             try:

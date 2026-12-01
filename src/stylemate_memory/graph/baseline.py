@@ -298,7 +298,7 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
     all_pool = _pool(products, intent)
     by_id = {p['product_id']: p for p in all_pool if p['product_id'] not in rejected}
     blocked = set(shown) | set(context['shortlisted_ids']) | set(context['picked_ids']) | set(context['similar_ids']) | set(rejected)
-    available = [p for p in all_pool if p['product_id'] not in blocked]
+    available = grid.fresh_products(all_pool, intent, exclude_ids=blocked)
     fresh_ids = {p['product_id'] for p in available}
     known = {p['product_id'] for p in context['references']} & set(by_id)
     if context['interaction']['revisit_allowed']:

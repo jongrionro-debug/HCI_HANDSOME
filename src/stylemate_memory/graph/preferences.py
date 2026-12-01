@@ -21,7 +21,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Iterable, Literal, TypedDict
 
-CONTRACT_VERSION = "study-contract-1"
+CONTRACT_VERSION = "study-contract-2"
 
 BUCKETS = ("required_constraints", "confirmed_preferences", "hypotheses", "observations", "rejected_interpretations")
 KINDS = ("pi", "price", "feeling", "visual")  # feeling = an abstract wish kept as said; visual = an out-of-PI look

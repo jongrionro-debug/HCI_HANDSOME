@@ -117,6 +117,22 @@ class CandidateOrderTests(unittest.TestCase):
         self.assertEqual(order[0], "F")  # the closest Beige product leads the Beige tier
         self.assertLess(order.index("D"), order.index("E"))  # SigLIP never lifts a violation above a match
 
+    def test_diversity_never_promotes_a_violation_over_repeated_matching_signatures(self):
+        prefs.say(self.s, target_id="t", axis="Color", values=["Beige"], quote="베이지")
+        base = products()[0]
+        pool = [dict(base, product_id=f"match{i}") for i in range(6)]
+        pool += [dict(p, product_id=f"other{i}") for i, p in enumerate(products()) if p["facts"]["Color"] != ["Beige"]]
+        for within in (None, lambda p: 100.0 if p["product_id"].startswith("other") else 0.0):
+            cards = grid.plan_from_state(pool, self.s, "t", SCOPE, seed="diversity", turn=0, size=4, within=within)["cards"]
+            self.assertEqual(len(cards), 4)
+            self.assertTrue(all(c["product_id"].startswith("match") for c in cards))
+
+    def test_same_tier_still_avoids_repeating_a_signature_when_an_alternative_exists(self):
+        base, other = products()[:2]
+        pool = [dict(base, product_id=f"twin{i}") for i in range(6)] + [dict(other, product_id="different")]
+        cards = grid.plan_from_state(pool, self.s, "t", SCOPE, seed="spread", turn=0, size=4)["cards"]
+        self.assertIn("different", [c["product_id"] for c in cards[:2]])
+
     def test_feelings_are_unknown_in_l1_and_judged_by_the_l2_hook(self):
         prefs.say_feeling(self.s, target_id="t", text="작은 로고", quote="작은 로고 있는", visual=True)
         l1 = plan(self.s, size=7)["cards"]
@@ -143,6 +159,25 @@ class CandidateOrderTests(unittest.TestCase):
             questions.study_answer(self.s, q, {"choice": "options", "values": ["Minimal"]}, scope=SCOPE, turn=1)
         self.assertEqual(len(result["cards"]), 4)
         self.assertEqual(prefs.find(self.s, hid)[1]["status"], "superseded")
+
+
+class FreshBrowsingTests(unittest.TestCase):
+    def test_each_source_of_prior_exposure_is_excluded_without_refilling(self):
+        pool = [{"product_id": str(i)} for i in range(12)]
+        for condition in conditions.RESEARCH:
+            intent = {"condition": condition, "browse_seen": ["0"], "seen_products": ["1"],
+                      "baseline": {"shown_ids": ["2"]}, "last_grid": {"cards": [{"product_id": "3"}]},
+                      "shortlist": [{"product_id": "4"}], "hidden": ["5"],
+                      "chat_in": {"picks": ["6"], "similar": ["7"]}}
+            before = json.dumps(intent)
+            fresh = grid.fresh_products(pool, intent, exclude_ids=["8"])
+            self.assertEqual([p["product_id"] for p in fresh], ["9", "10", "11"], condition)
+            self.assertEqual(json.dumps(intent), before)  # exposure filtering never infers a preference
+            self.assertEqual(grid.fresh_products(pool, intent, exclude_ids=[str(i) for i in range(8, 12)]), [])
+
+    def test_full_history_still_blocks_items_evicted_from_the_legacy_600_item_window(self):
+        intent = {"browse_seen": [str(i) for i in range(604)], "seen_products": [str(i) for i in range(4, 604)]}
+        self.assertEqual(grid.fresh_products([{"product_id": "0"}, {"product_id": "604"}], intent), [{"product_id": "604"}])
 
 
 class QuestionPolicyTests(unittest.TestCase):

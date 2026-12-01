@@ -4,6 +4,7 @@ Scripted agent answers (no network), synthetic tops. The checks follow docs/spec
 기준": evidence state transitions, no score table, no SigLIP load or call, no panel, three shortlist items.
 """
 import os
+from copy import deepcopy
 import tempfile
 import unittest
 from unittest import mock
@@ -246,7 +247,10 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertEqual([h["source"] for h in self.active("hypotheses")], ["text"])  # C02: one pick has no shared value
         for _ in range(5):  # C03: shown again and again without a pick
             self.clear_question()
-            self.feedback()
+            if self.graph()["set_id"]:
+                self.feedback()
+            else:
+                self.say("더 보고 싶어요")  # exhausted: no stale candidate set can be submitted
         self.assertEqual([h["source"] for h in self.active("hypotheses")], ["text"])
         self.no_scores()
 
@@ -309,7 +313,114 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertEqual(said.count(structured.DONE_NOTICE), 1)  # said once; the user may go on
 
 
+class FreshBrowseAndTerminologyTests(StructuredHarness):
+    def test_rewind_can_revisit_but_new_browsing_keeps_the_full_exposure_history(self):
+        self.begin("상의 보여 주세요", turn(tool("ask_question", candidate_id=None, mode=None, signals=[], prompt="")))
+        first = {c["product_id"] for c in self.cards()}
+        self.say("다른 상의도 보여 주세요")
+        self.clear_question()
+        seen = set(self.intent()["browse_seen"])
+        key = next(e["id"] for e in self.intent()["chat"] if e.get("text") == "다른 상의도 보여 주세요")
+        self.send({"op": "adjust_intent", "action": "rewind", "key": key, "feature": None})
+        self.assertEqual({c["product_id"] for c in self.cards()}, first)  # explicitly requested revisit
+        self.assertEqual(set(self.intent()["browse_seen"]), seen)
+        self.feedback()
+        self.clear_question()
+        self.assertFalse({c["product_id"] for c in self.cards()} & seen)
+
+    def test_exhaustion_does_not_refill_or_leave_stale_cards_and_the_tray_can_still_be_compared(self):
+        no_ask = turn(tool("ask_question", candidate_id=None, mode=None, signals=[], prompt=""))
+        self.begin("상의 보여 주세요", no_ask)
+        first = self.cards()[0]
+        shown = {c["product_id"] for c in self.cards()}
+        self.pick(first)
+        for _ in range(5):
+            self.clear_question()
+            if self.graph()["outcome"] == "no_results":
+                break
+            ids = {c["product_id"] for c in self.cards()}
+            self.assertFalse(ids & shown)
+            shown.update(ids)
+            self.feedback()
+        graph = self.graph()
+        self.assertEqual(graph["outcome"], "no_results")
+        self.assertIsNone(graph["set_id"])
+        self.assertEqual(self.svc.state()["cards"], [])
+        self.assertIsNone(graph["ask"])
+        self.assertTrue(graph["shortage"])
+        self.assertEqual([s["product_id"] for s in graph["shortlist"]], [first["product_id"]])
+        self.assertEqual(set(self.intent()["browse_seen"]), shown)
+        self.send({"op": "adjust_intent", "action": "shortlist_compare", "key": None, "feature": None})
+        self.assertTrue(self.graph()["compare"])
+        self.assertEqual([c["product_id"] for c in self.cards()], [first["product_id"]])
+
+    def start_fit_question(self):
+        def choose(payload):
+            cand = next(c for c in payload["question_candidates"] if c["axes"] == ["Fit"])
+            return turn(tool("ask_question", candidate_id=cand["id"], mode="text_options", signals=[], prompt=""))
+        self.begin("상의 찾아요", choose)
+        self.assertEqual(self.graph()["ask"]["axis"], "Fit")
+
+    def test_term_help_reasks_the_same_axis_as_photos_without_spending_products_or_changing_preferences(self):
+        self.start_fit_question()
+        old = self.graph()["ask"]
+        state, seen, turn_no = deepcopy(self.state()), list(self.intent()["browse_seen"]), self.intent()["turn"]
+        self.say("릴랙스핏이 뭐야?")
+        ask = self.graph()["ask"]
+        self.assertEqual((ask["axis"], ask["mode"]), ("Fit", "photo_chips"))
+        self.assertNotEqual(ask["question_id"], old["question_id"])
+        self.assertTrue(all(o.get("image_url") for o in ask["options"]))
+        self.assertEqual((self.state(), self.intent()["browse_seen"], self.intent()["turn"]), (state, seen, turn_no))
+        self.assertEqual(self.svc.state()["cards"], [])
+        self.assertIsNone(self.graph()["set_id"])
+        self.assertIn("question_rephrased", [e["event"] for e in self.intent()["question_log"]])
+        self.say("그게 무슨 뜻이야?")
+        again = self.graph()["ask"]
+        self.assertNotEqual(ask["question_id"], again["question_id"])
+        self.assertEqual(self.state(), state)
+        self.reply(ids=[again["options"][0]["id"]])
+        self.assertEqual([p["axis"] for p in self.active("confirmed_preferences")], ["Fit"])
+
+    def test_a_term_help_reply_that_explicitly_settles_the_axis_does_not_ask_it_again(self):
+        self.start_fit_question()
+        self.svc.gateway.answers.append(turn(named("Fit", ["Regular"], "레귤러")))
+        self.say("릴랙스핏이 뭐야? 나는 레귤러로 할게")
+        self.assertEqual([p["values"] for p in self.active("confirmed_preferences")], [["Regular"]])
+        self.assertNotEqual((self.graph()["ask"] or {}).get("axis"), "Fit")
+
+    def test_unsure_after_term_help_reveals_the_waiting_cards_without_new_recommendations(self):
+        self.start_fit_question()
+        seen = list(self.intent()["browse_seen"])
+        self.say("핏이 뭐야?")
+        self.reply("unsure")
+        self.assertIsNone(self.graph()["ask"])
+        self.assertEqual(self.graph()["outcome"], "grid")
+        self.assertEqual(len(self.svc.state()["cards"]), 4)
+        self.assertEqual(self.intent()["browse_seen"], seen)
+        self.assertEqual(self.active("confirmed_preferences"), [])
+        self.assertTrue(any(e.get("cards") and not e.get("hidden_by_ask") for e in self.graph()["chat"]))
+
+    def test_material_term_help_stays_text_only_and_is_not_a_skip_or_a_preference(self):
+        from stylemate_memory.graph import questions as q
+        self.begin()
+        intent = self.intent()
+        pool = self.svc._graph._products(intent)
+        pool = [p | {"facts": p["facts"] | {"Fabric": ["Wool" if i % 2 else "Cotton"]}} for i, p in enumerate(pool)]
+        modes, images = q._modes("Fabric", ["Wool", "Cotton"], pool)
+        candidate = {"id": "open:top:Fabric", "kind": "open", "target_id": "top", "axes": ["Fabric"],
+                     "values": ["Wool", "Cotton"], "modes": modes, "image_options": images, "hypothesis_id": None}
+        old = structured.build_question(intent, candidate, "text_options", {p["product_id"]: p for p in pool}, {})
+        intent["study_requeue"] = old
+        state = deepcopy(intent["preferences"])
+        question = structured.rephrase_unknown(intent, pool, {})
+        self.assertEqual(question["mode"], "text_options")
+        self.assertTrue(all(not o.get("image_id") for o in question["options"]))
+        self.assertEqual(intent["preferences"], state)
+
+
 class BoundaryTests(StructuredHarness):
+    catalog_size = 64  # enough distinct products for this long, multi-path boundary walk
+
     def walk(self):
         self.begin("단정한 니트", turn(named("Type", ["Sweater"], "니트"),
                                   feeling("단정한", [{"axis": "Style", "values": ["Minimal", "Casual"]}], en="a neat plain knit")),

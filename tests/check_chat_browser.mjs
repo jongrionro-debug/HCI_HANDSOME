@@ -422,6 +422,13 @@ try {
       const ask = page.locator(".c-ask.is-live");
       assert.equal(await ask.count(), 1, `${condition}: one open question on the first screen`);
       assert.equal(await ask.getAttribute("data-mode"), "photo_chips", `${condition}: photo chips`);
+      await say(page, "이 용어가 무슨 뜻이야?");
+      assert.equal(await ask.count(), 1, "L1: term help keeps one live question");
+      assert.equal(await ask.getAttribute("data-mode"), "photo_chips", "L1: term help uses real photos");
+      assert.match(await ask.innerText(), /용어 대신 사진/);
+      assert.equal(await page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])").count(), 0,
+        "L1: question-only clarification has no stale active recommendations");
+      await snap(page, "condition-L1-term-help");
       await ask.locator('[data-action="ask-pick"]').first().click();
       await ask.locator('[data-action="ask-submit"]').click();
       await settle(page);

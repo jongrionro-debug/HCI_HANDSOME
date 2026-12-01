@@ -11,6 +11,7 @@ import unittest
 from stylemate_memory.graph import preferences as prefs, structured
 from tests.test_agent import graph_available, tool
 from tests.test_structured import StructuredHarness, feeling, named, turn
+from tests import test_structured as structured_tests
 
 NUMPY = importlib.util.find_spec("numpy") is not None
 LOGO, HALF_LOGO = ("t01", "t02"), ("t03",)
@@ -100,7 +101,8 @@ class SameCoreTests(HybridHarness):
         self.clear_question()
         state = json.dumps(self.state(), ensure_ascii=False, sort_keys=True)
         # stored input ids differ per run
-        return self.intent() | {"seen_products": []}, re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "source", state)
+        # Compare retrieval under the same exposure history as well as the same evidence and seed.
+        return self.intent() | {"seen_products": [], "browse_seen": [], "last_grid": None}, re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "source", state)
 
     def test_l1_and_l2_build_the_same_state_and_the_same_screen_from_the_same_inputs(self):
         from stylemate_memory.graph import vision as vision_mod
@@ -116,6 +118,24 @@ class SameCoreTests(HybridHarness):
         screen_l1 = [c["product_id"] for c in structured.plan(intent_l1, products, 9, "one-seed")["cards"]]
         self.assertEqual(screen_l1, screen_l2)
         self.assertEqual(len(screen_l1), 4)
+
+
+class SharedBrowsingAndTermHelpTests(HybridHarness):
+    # Exercise the actual L2 graph with the same user actions, not just the shared pure helper.
+    start_fit_question = structured_tests.FreshBrowseAndTerminologyTests.start_fit_question
+    test_exhaustion_and_comparison = structured_tests.FreshBrowseAndTerminologyTests.test_exhaustion_does_not_refill_or_leave_stale_cards_and_the_tray_can_still_be_compared
+    test_term_help = structured_tests.FreshBrowseAndTerminologyTests.test_term_help_reasks_the_same_axis_as_photos_without_spending_products_or_changing_preferences
+
+    def test_term_help_keeps_logging_the_visual_complement_used_for_the_question(self):
+        def choose(payload):
+            cand = next(c for c in payload["question_candidates"] if c["axes"] == ["Fit"])
+            return turn(feeling("포근한", [], en="soft cozy"),
+                        tool("ask_question", candidate_id=cand["id"], mode="text_options", signals=[], prompt=""))
+        self.begin("포근한 상의", choose)
+        count = len(self.siglip())
+        self.say("핏이 뭐야?")
+        self.assertGreater(len(self.siglip()), count)
+        self.assertIn("feeling", self.siglip()[-1]["paths"])
 
 
 class VisualPathTests(HybridHarness):

@@ -121,6 +121,7 @@ sentences other than the ask_question prompt."""
 
 
 STUDY_INSTRUCTIONS = AGENT_INSTRUCTIONS + """
+A question about the meaning of a term is not a preference. Do not emit update_pi just because that term is named in a terminology question.
 Study core additions:
 - update_pi.replaces: true when the user's words CORRECT what they said before on that attribute ("오버핏 말고 적당히
   여유 있게", "아니 가디건으로", "후드티로 바꿀래"): the earlier value of that attribute is replaced. false when the words
