@@ -44,12 +44,12 @@ class ChatScriptGateway(FakeModelGateway):
                 tools.append(tool("critique", base_product_id=payload["screen_products"][0]["product_id"], axis="Tone",
                                   direction="up", step="small", quote="밝게"))
             return {"situations": [], "tools": tools}
-        if "candidate_id" in schema.get("properties", {}):  # like the rule: text for colour, the image comparison once allowed
+        if "candidate_id" in schema.get("properties", {}):  # like the rule: photos for Type, text for colour
             first = payload["candidates"][0]
             allowed = first["allowed"]
             mode = ("photo_chips" if first.get("axis") == "Type" and "photo_chips" in allowed
                     else "text_options" if first.get("axis") == "Color" and "text_options" in allowed
-                    else "select_images" if "select_images" in allowed else allowed[0])
+                    else allowed[0])
             return {"candidate_id": first["id"], "mode": mode, "signals": [], "reason": "scripted"}
         return super().complete(instructions, payload, schema)
 
