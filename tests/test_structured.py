@@ -3,6 +3,7 @@
 Scripted agent answers (no network), synthetic tops. The checks follow docs/specs/study-systems.md "검증과 완료
 기준": evidence state transitions, no score table, no SigLIP load or call, no panel, three shortlist items.
 """
+import json
 import os
 import tempfile
 import unittest
@@ -215,6 +216,17 @@ class PicksAndQuestionsTests(StructuredHarness):
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]][-4:]
         self.assertEqual([bool(w and w.startswith("확인하신")) for w in why], match)
 
+    def test_a_screen_of_picks_alone_makes_no_model_call(self):
+        self.begin("니트 찾아요", turn(named("Type", ["Sweater"], "니트")))
+        self.clear_question()
+        gateway = self.svc._graph.bridge.s.gateway
+        before = gateway.calls.count("agent")
+        self.pick(*self.cards()[:2])
+        self.clear_question()
+        self.feedback()
+        self.assertEqual(gateway.calls.count("agent"), before)  # one model call per turn with text (agent-pipeline)
+        self.assertIn("selection", [o["kind"] for o in self.state()["observations"]])
+
     def test_picks_are_observations_and_shared_values_become_reason_chips(self):
         self.begin()
         self.clear_question()
@@ -366,3 +378,165 @@ class BoundaryTests(StructuredHarness):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScenarioTests(StructuredHarness):
+    """docs/specs/agent-scenario.md for L1, through the real engine, SQLite and chat contract (scripted agent).
+
+    T1-T8 run as one conversation below. The counter-examples map to tests by ID:
+    C01 no shared PI, C04 every card picked / all bad, C07 vague feeling, C11 model failure and retry, C13 duplicate
+    command and stale answer: in this class. C02 one pick, C03 repeated passes: PicksAndQuestionsTests. C05 rejected
+    reading: StateFromTextTests. C06 unknown price: tests/test_study_contract.py (the synthetic tops all have a price).
+    C09 SigLIP never touched, C12 panel command: BoundaryTests. C08 is B (tests/test_baseline.py); C10 and C14 are L2
+    (tests/test_hybrid.py).
+    """
+
+    def test_t1_to_t8_one_conversation(self):
+        budget = {"op": "lte", "min_krw": None, "max_krw": 60000}
+        t1 = turn(named("Type", ["Cardigan"], "가디건"), named("Color", ["Beige"], "베이지"),
+                  named("Price", [], "6만 원 이하로", price=budget),
+                  feeling("단정하지만 딱딱하지 않게", [{"axis": "Style", "values": ["Minimal"]}, {"axis": "Fit", "values": ["Regular"]}]))
+        t3 = turn(named("Fit", ["Oversized"], "여유 있는 핏이 좋아"))
+        t4 = turn(named("Fit", ["Relaxed"], "적당히 여유 있는 쪽", replaces=True))
+        self.begin("소개팅에 입을 베이지 가디건. 6만 원 이하로, 단정하지만 딱딱하지 않게", t1, t3, t4)
+        # T1: named values, a required budget, the feeling in its own words and two unconfirmed readings
+        said = {i.get("axis") or i["kind"]: i for i in self.active("confirmed_preferences")}
+        self.assertEqual(set(said), {"Type", "Color", "feeling"})
+        self.assertEqual(said["feeling"]["quote"], "단정하지만 딱딱하지 않게")
+        self.assertEqual([i["kind"] for i in self.active("required_constraints")], ["price"])
+        readings = {h["axis"]: h for h in self.active("hypotheses")}
+        self.assertEqual({a: h["values"] for a, h in readings.items()}, {"Style": ["Minimal"], "Fit": ["Regular"]})
+        self.assertTrue(all(h["fea_ref"] == said["feeling"]["id"] for h in readings.values()))
+        self.clear_question()
+        self.assertTrue(all(50000 + int(c["product_id"][1:]) * 1000 <= 60000 for c in self.cards()))
+
+        # T2: two picks are an observation; nothing the products have is confirmed by the pick
+        before = {i["id"] for i in self.active("confirmed_preferences")}
+        self.pick(*self.cards()[:2])
+        self.assertEqual({i["id"] for i in self.active("confirmed_preferences")}, before)
+        self.assertEqual(self.state()["observations"][-1]["kind"], "selection")
+        self.clear_question()
+
+        # T3: the user's words on Fit replace the system's Fit reading; Color is not newly confirmed by the pick
+        self.say("색보다 핏이 좋아서 골랐어. 여유 있는 핏이 좋아")
+        fit = [i for i in self.active("confirmed_preferences") if i.get("axis") == "Fit"]
+        self.assertEqual([i["values"] for i in fit], [["Oversized"]])
+        self.assertEqual(prefs.find(self.state(), readings["Fit"]["id"])[1]["status"], "superseded")
+        self.assertEqual(prefs.find(self.state(), readings["Style"]["id"])[1]["status"], "active")
+        self.assertEqual([i["id"] for i in self.active("confirmed_preferences") if i.get("axis") == "Color"],
+                         [said["Color"]["id"]])
+        self.clear_question()
+
+        # T4: a correction replaces that Fit only; budget and the rest stay
+        self.say("오버핏은 말고, 적당히 여유 있는 쪽")
+        self.assertEqual([i["values"] for i in self.active("confirmed_preferences") if i.get("axis") == "Fit"], [["Relaxed"]])
+        self.assertEqual(prefs.find(self.state(), fit[0]["id"])[1]["status"], "superseded")
+        self.assertEqual(len(self.active("required_constraints", kind="price")), 1)
+
+        # T5: a skipped question keeps everything unconfirmed and does not come back
+        if not self.graph()["ask"]:
+            self.feedback()
+        ask = self.graph()["ask"]
+        settled = json.dumps(self.active("confirmed_preferences") + self.active("required_constraints"), sort_keys=True)
+        if ask:
+            self.reply("skip")
+            self.assertEqual(json.dumps(self.active("confirmed_preferences") + self.active("required_constraints"),
+                                        sort_keys=True), settled)
+            self.assertIn(ask["question_id"].split("-", 1)[1], self.intent()["study_asked"])
+
+        # T6: "비슷한 옷" without picking: a reference, not a pick and not a preference
+        shortlist = list(self.graph()["shortlist"])
+        ref = self.cards()[0]
+        self.feedback(similar=ref["candidate_id"])
+        self.assertEqual(self.graph()["shortlist"], shortlist)
+        self.assertEqual({c["slot"] for c in self.cards()}, {"similar"})
+        self.assertEqual(self.state()["observations"][-1]["kind"], "similar_ref")
+
+        # T7: three different products complete the task (no final single pick needed)
+        self.clear_question()
+        while len({s["product_id"] for s in self.graph()["shortlist"]}) < 3:
+            self.pick(self.cards()[0])
+            self.clear_question()
+        self.assertTrue(self.graph()["study_done"])
+        self.assertIn("shortlist_done", [e["event"] for e in self.intent()["study_log"]])
+        self.assertEqual(prefs.validate(self.state()), [])
+        self.no_scores()
+
+        # T8: a new request starts from nothing
+        self.send({"op": "end_request"})
+        self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul", "condition": "L1",
+                   "targets": [{"target_id": "top", "garment_type": "Top"}], "text": None, "gender": "women", "situation": None})
+        fresh = self.state()
+        self.assertEqual([fresh[b] for b in prefs.BUCKETS[:3]], [[], [], []])
+        self.assertEqual(self.graph()["shortlist"], [])
+
+    def test_c01_two_picks_without_a_shared_value_settle_and_suppose_nothing(self):
+        self.begin()
+        self.clear_question()
+        pair = None
+        for _ in range(8):
+            cards = self.cards()
+            pair = next(((a, b) for a in cards for b in cards if a["product_id"] < b["product_id"]
+                         and not any(set(a["facts"][x]) & set(b["facts"].get(x, [])) for x in a["facts"])), None)
+            if pair:
+                break
+            self.feedback()
+            self.clear_question()
+        self.assertIsNotNone(pair)
+        self.pick(*pair)
+        self.assertEqual(self.active("hypotheses") + self.active("confirmed_preferences"), [])
+        self.assertIsNone((self.graph()["ask"] or {}).get("strengths") or None)  # no reason chips without a shared value
+
+    def test_c04_every_card_picked_or_all_bad_blames_and_credits_nothing(self):
+        self.begin()
+        self.clear_question()
+        self.pick(*self.cards())  # every card: nothing tells the picks apart from the rest
+        self.assertEqual(self.active("hypotheses") + self.active("confirmed_preferences"), [])
+        self.clear_question()
+        self.feedback(all_bad=True)
+        self.assertEqual(self.active("hypotheses") + self.active("confirmed_preferences"), [])
+        self.assertEqual(self.intent()["hidden"], [])  # "다른 방향" hides nothing; only "별로" on a card does
+
+    def test_c07_a_vague_feeling_is_kept_in_its_words_without_a_reading(self):
+        self.begin("뭔가 더 부드러운 느낌", turn(feeling("뭔가 더 부드러운 느낌", [], en=None)))
+        item = self.active("confirmed_preferences")[0]
+        self.assertEqual((item["kind"], item["text"], item["quote"]), ("feeling", "뭔가 더 부드러운 느낌 옷을 원한다.",
+                                                                       "뭔가 더 부드러운 느낌"))
+        self.assertEqual(self.active("hypotheses"), [])
+        self.assertEqual(len(self.cards()), 4)  # L1 cannot rank by a look; it still recommends
+        plan = next(e for e in reversed(self.intent()["question_log"]) if e["event"] == "study_plan")
+        self.assertTrue(all(c.get("confirmed_unknown") == 1 for c in plan["cards"]))
+
+    def test_c11_a_model_failure_is_shown_and_the_retry_applies_once(self):
+        from stylemate_memory.errors import StyleMateError
+        self.begin("니트 찾아요", StyleMateError("provider_timeout"), turn(named("Type", ["Sweater"], "니트")))
+        state = self.svc.state()
+        self.assertEqual(state["operation"], "interpretation_pending")
+        self.assertEqual(self.active("confirmed_preferences"), [])  # nothing half-applied
+        snapshot = self.svc.inspect_request(state["request"]["id"])["snapshot"]
+        feedback = snapshot["feedback"][-1]
+        self.send({"op": "retry_extraction", "feedback_ref": {"type": "feedback", "id": feedback["id"],
+                                                               "version": feedback["version"]}})
+        self.assertEqual([i["values"] for i in self.active("confirmed_preferences")], [["Sweater"]])
+        self.assertEqual(self.graph()["outcome"], "grid")
+
+    def test_c13_a_repeated_command_and_a_stale_answer_change_nothing(self):
+        from stylemate_memory import contracts as c
+        self.begin()
+        ask = self.graph()["ask"]
+        s = self.svc.state()
+        command = {"contract_version": c.CONTRACT_VERSION, "command_id": "dup-1", "request_id": s["request"]["id"],
+                   "expected": s["expected"], "action": {"op": "answer_question", "question_id": ask["question_id"],
+                                                         "choice": "options", "option_ids": [ask["options"][0]["id"]],
+                                                         "switch_to": None}}
+        self.svc.command(command)
+        self.svc.wait_idle()
+        once = json.dumps(self.state(), sort_keys=True)
+        again = self.svc.command(command)  # the same command id again
+        self.svc.wait_idle()
+        self.assertEqual(json.dumps(self.state(), sort_keys=True), once)
+        self.assertNotEqual(again.get("outcome"), "applied")
+        stale = self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [],
+                           "switch_to": None}, ok=False)  # the question is no longer open
+        self.assertEqual(stale["outcome"], "rejected")
+        self.assertEqual(json.dumps(self.state(), sort_keys=True), once)

@@ -1,7 +1,8 @@
-"""ADR 0025 study log: what each study request did, for scripts/extract_study_metrics.py.
+"""ADR 0025 / 0030 study log: what each study request did, for scripts/extract_study_metrics.py.
 
-In a study condition (B / L1 / L2) each user input and panel edit is logged with its time in the request's checkpoint.
-It is not memory (memory is off in every condition) and is erased with the request. The normal LUMI logs nothing.
+In a study condition (B / L1 / L2) each user input, each product added to the shortlist and the moment the
+shortlist reaches three different products are logged with their time in the request's checkpoint. It is not
+memory (memory is off in every condition) and is erased with the request. The normal LUMI logs nothing.
 """
 
 from __future__ import annotations
@@ -43,63 +44,90 @@ def _seconds(start: str | None, end: str | None) -> float | None:
     return round((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds(), 3)
 
 
-def _final_facts(intent: dict[str, Any], final: dict[str, Any] | None) -> tuple[str | None, dict[str, list[str]]]:
-    if not final:
-        return None, {}
-    cards = (intent.get("last_grid") or {}).get("cards", [])
-    card = next((c for c in cards if final.get("product_id") in (None, c["product_id"])
-                 and final.get("candidate_id") in (None, c["candidate_id"])), None)
-    if card is None:
-        return final.get("product_id"), {}
-    return card["product_id"], {a: list(v) for a, v in (card.get("facts") or {}).items()}
+def _hypothesis_outcomes(state: dict[str, Any]) -> dict[str, int]:
+    """How each system reading ended: confirmed (an answer or reason that cites it), rejected (the user turned it
+    down), replaced (the user named that attribute in their own words), or still open."""
+    items = {i["id"]: i for bucket in ("required_constraints", "confirmed_preferences") for i in state.get(bucket, [])}
+    out = {"confirmed": 0, "rejected": 0, "replaced": 0, "open": 0}
+    for hyp in state.get("hypotheses", []):
+        if hyp["status"] == "active":
+            out["open"] += 1
+        elif hyp["status"] == "rejected":
+            out["rejected"] += 1
+        elif hyp["id"] in (items.get(hyp.get("replaced_by") or "", {}).get("evidence_refs") or []):
+            out["confirmed"] += 1
+        else:
+            out["replaced"] += 1
+    return out
 
 
-def _fit(facts: dict[str, list[str]], wanted: dict[str, list[str]] | None) -> float | None:
-    """Share of intent-card PI items (axis -> accepted values) the final product satisfies."""
-    items = [(axis, values) for axis, values in (wanted or {}).items() if values]
-    if not items or not facts:
-        return None
-    return round(sum(bool(set(facts.get(axis) or []) & set(values)) for axis, values in items) / len(items), 3)
+def _settled(state: dict[str, Any]) -> dict[str, int]:
+    """The user's settled items: said in their words, confirmed through an answer, and how often they changed."""
+    settled = [i for bucket in ("required_constraints", "confirmed_preferences") for i in state.get(bucket, [])]
+    by_id = {i["id"]: i for i in settled}
+    answered = lambda i: any(ref.startswith(("obs-", "hyp-")) for ref in i.get("evidence_refs") or [])  # noqa: E731
+    live = [i for i in settled if i["status"] == "active"]
+    changed = [i for i in settled if i["status"] == "superseded" and i.get("replaced_by") in by_id]
+    widened = [i for i in changed if i["id"] in (by_id[i["replaced_by"]].get("evidence_refs") or [])]
+    return {"said": sum(not answered(i) for i in live), "confirmed": sum(answered(i) for i in live),
+            "required": sum(i["id"].startswith("req-") for i in live),
+            "feelings": sum(i.get("kind") in ("feeling", "visual") for i in live),
+            "corrections": len(changed) - len(widened), "additions": len(widened)}
 
 
-def summarize(intent: dict[str, Any], final: dict[str, Any] | None = None,
-              card: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _count(values: list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for value in values:
+        out[value] = out.get(value, 0) + 1
+    return dict(sorted(out.items()))
+
+
+def summarize(intent: dict[str, Any]) -> dict[str, Any] | None:
     """One row of RQ metrics for a study request (scripts/extract_study_metrics.py). None outside a study condition.
 
-    final: the request's final_selection from the memory store. card: the participant's intent card as
-    {"must": {axis: [values]}, "want": {axis: [values]}} in registry values, kept outside the repository.
+    Same columns for B, L1 and L2 (ADR 0030; B has no evidence state, so its state columns stay empty). The task
+    ends with three different products in the shortlist (#74/#75): the time and turns to that moment are the
+    effort measures, the three products are what the participant rates afterwards. No panel or final-pick column.
     """
+    from . import preferences as prefs
     condition = it.condition(intent)
     if not condition:
         return None
     log_ = intent.get("study_log", [])
     inputs = [e for e in log_ if e["event"] == "input"]
-    panel = [e for e in inputs if e["type"] == "adjust" and e["action"] in PANEL_EDITS]
+    done = next((e for e in log_ if e["event"] == "shortlist_done"), None)
+    started = log_[0]["at"] if log_ else None
     qlog = intent.get("question_log", [])
+    asked = [e for e in qlog if e.get("event") in ("ask", "baseline_question")]
     answers = [e for e in qlog if e.get("event") == "answer"]
-    product_id, facts = _final_facts(intent, final)
-    edits: dict[str, int] = {}
-    for e in panel:
-        edits[e["action"]] = edits.get(e["action"], 0) + 1
+    state = intent.get("preferences") if isinstance(intent.get("preferences"), dict) else None
+    structured = bool(state) and state.get("version") == prefs.CONTRACT_VERSION
+    hypotheses = (state or {}).get("hypotheses", []) if structured else []
     return {
-        "request_id": intent["request_id"], "condition": condition,
-        "started_at": log_[0]["at"] if log_ else None, "ended_at": log_[-1]["at"] if log_ else None,
-        "duration_s": _seconds(log_[0]["at"], log_[-1]["at"]) if log_ else None,
+        "request_id": intent["request_id"], "condition": condition, "not_ready": bool(intent.get("not_ready")),
+        "started_at": started, "ended_at": log_[-1]["at"] if log_ else None,
+        "duration_s": _seconds(started, log_[-1]["at"]) if log_ else None,
         "result_sets": intent["turn"], "inputs": len(inputs), "text_inputs": sum(e["text"] for e in inputs),
         "picks_inputs": sum(e["type"] == "feedback" and not e["text"] and not e["start"] for e in inputs),
-        "converged": bool(intent.get("converged")), "shortlist": len(intent.get("shortlist", [])),
-        # RQ1 support: questions asked and how they were answered (decision log)
-        "questions_asked": sum(e.get("event") in ("ask", "baseline_question") for e in qlog),
+        # task end: three different products in the shortlist
+        "shortlist_done": done is not None, "seconds_to_three": _seconds(started, done["at"]) if done else None,
+        "turns_to_three": done["turn"] if done else None,
+        "shortlist_three": list(done["product_ids"]) if done else [],
+        "shortlist_final": [s["product_id"] for s in intent.get("shortlist", [])],
+        # questions (B: general questions; L1/L2: questions planned from the evidence state)
+        "questions_asked": len(asked),
+        "questions_by_kind": _count([(e.get("candidate") or {}).get("kind") or "general" for e in asked]),
         "questions_answered": sum(e["choice"] not in ("skip", "unsure") for e in answers),
         "questions_skipped": sum(e["choice"] in ("skip", "unsure") for e in answers),
-        "hypotheses_confirmed": edits.get("confirm", 0), "hypotheses_dropped": edits.get("hyp_drop", 0),
-        # RQ2: the panel edits (L2 only has a panel)
-        "panel_edits": len(panel), "panel_edits_by_action": edits,
-        "panel_first_edit_turn": panel[0]["turn"] if panel else None,
-        # RQ1 main: the final product against the intent card
-        "final_product_id": product_id,
-        "must_fit": _fit(facts, (card or {}).get("must")), "want_fit": _fit(facts, (card or {}).get("want")),
+        # RQ1 support (L1/L2): how the intent was specified, from the evidence state
+        **({f"settled_{k}": v for k, v in _settled(state).items()} if structured else
+           {f"settled_{k}": None for k in ("said", "confirmed", "required", "feelings", "corrections", "additions")}),
+        "hypotheses_by_source": _count([h.get("source") or "" for h in hypotheses]) if structured else {},
+        **({f"hypotheses_{k}": v for k, v in _hypothesis_outcomes(state).items()} if structured else
+           {f"hypotheses_{k}": None for k in ("confirmed", "rejected", "replaced", "open")}),
+        # RQ2 support (L2): turns in which each SigLIP path really ran
+        "siglip_paths": dict(sorted((intent.get("siglip_paths") or {}).items())),
     }
 
 
-PANEL_EDITS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "confirm", "hyp_drop")
+JSON_COLUMNS = ("shortlist_three", "shortlist_final", "questions_by_kind", "hypotheses_by_source", "siglip_paths")

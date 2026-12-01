@@ -816,16 +816,23 @@ class StudyConditionTests(unittest.TestCase):
         self.send({"op": "answer_question", "question_id": ask["question_id"], "choice": "skip", "option_ids": [], "switch_to": None})
 
     def test_metrics_script_reads_the_study_requests(self):
-        """ADR 0025: one row per study request from the study log, the decision log and the final pick."""
+        """ADR 0025 / 0030: one row per study request, the same columns for every condition: inputs, questions, the
+        evidence state (L1/L2), SigLIP paths (L2) and the moment the shortlist holds three different products."""
         import io
         import importlib.util
         from contextlib import redirect_stdout
         self.start("L1")
         while self.service.state()["graph"]["ask"]:
             self.answer_skip()
-        self.send(self.grid())
-        key, _ = self.pin()  # logged as an input; it changes nothing (no research condition has the panel)
+        cards = self.intent()["last_grid"]["cards"]
+        self.send(self.grid(selections=[{"target_id": "t", "candidate_id": c["candidate_id"], "part_ref": None}
+                                        for c in cards[:3]]))
+        three = [s["product_id"] for s in self.service.state()["graph"]["shortlist"]]
+        self.pin()  # logged as an input; it changes nothing (no research condition has the panel)
         rid = self.service.state()["request"]["id"]
+        self.send({"op": "end_request"})
+        self.start("B")
+        rid_b = self.service.state()["request"]["id"]
         self.send({"op": "end_request"})
         self.start(None)  # the normal LUMI is not a study row and logs nothing
         self.assertEqual(self.intent().get("study_log", []), [])
@@ -835,24 +842,35 @@ class StudyConditionTests(unittest.TestCase):
         script = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(script)
         root = Path(self.temp.name)
-        cards = root / "cards.json"
-        cards.write_text(json.dumps({rid: {"must": {"Type": ["Shirt", "T-shirt"]}, "want": {"Fit": ["Slim"]}}}), encoding="utf-8")
-        out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(script.main(["--db", str(root / "memory.sqlite3"), "--cards", str(cards), "--format", "jsonl"]), 0)
-        rows = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.assertEqual([r["request_id"] for r in rows], [rid])
-        row = rows[0]
+        for fmt in ("jsonl", "csv"):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(script.main(["--db", str(root / "memory.sqlite3"), "--format", fmt]), 0)
+            if fmt == "csv":
+                header = out.getvalue().splitlines()[0].split(",")
+                self.assertIn("seconds_to_three", header)
+                continue
+            rows = {r["request_id"]: r for r in map(json.loads, out.getvalue().splitlines())}
+        self.assertEqual(set(rows), {rid, rid_b})
+        row, b = rows[rid], rows[rid_b]
+        self.assertEqual(set(row), set(b))  # one format for every condition
         self.assertEqual(row["condition"], "L1")
-        self.assertEqual(row["panel_edits_by_action"], {"pin": 1})
+        self.assertTrue(row["shortlist_done"])
+        self.assertEqual(sorted(row["shortlist_three"]), sorted(three))
+        self.assertGreaterEqual(row["seconds_to_three"], 0)
+        self.assertEqual(row["turns_to_three"], 1 + row["questions_skipped"])
         self.assertGreaterEqual(row["questions_asked"], 1)
-        self.assertGreaterEqual(row["inputs"], 3)
-        self.assertNotIn("seed_status", row)  # no seeded misinterpretation (2026-12-01 decision)
-        self.assertIsNone(row["final_product_id"])  # ended without a final pick
-        from stylemate_memory.graph import study
-        last = self.service._graph.intent(rid)
-        card = last["last_grid"]["cards"][0]
-        done = study.summarize(last, {"candidate_id": card["candidate_id"]}, {"must": {"Type": ["Shirt", "T-shirt"]}})
-        self.assertEqual((done["final_product_id"], done["must_fit"]), (card["product_id"], 1.0))
+        self.assertGreaterEqual(row["questions_skipped"], 1)
+        self.assertEqual(row["questions_answered"], 0)
+        self.assertEqual(set(row["questions_by_kind"]) - {"open", "check", "combo", "reason"}, set())
+        self.assertEqual(row["settled_said"], 0)  # skips and picks settle nothing
+        self.assertGreaterEqual(row["inputs"], 4)
+        self.assertEqual(row["siglip_paths"], {})
+        self.assertFalse(any(k.startswith(("panel", "final", "must", "want")) for k in row))
+        self.assertEqual((b["condition"], b["settled_said"], b["hypotheses_open"], b["shortlist_done"]), ("B", None, None, False))
+        log = self.service._graph.intent(rid)["study_log"]
+        self.assertEqual([e["product_id"] for e in log if e["event"] == "shortlist_add"], three)
+
+
 if __name__ == "__main__":
     unittest.main()
