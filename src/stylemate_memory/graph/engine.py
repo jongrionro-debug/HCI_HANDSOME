@@ -71,6 +71,7 @@ class GraphEngine:
         # Loaded on first use, and only for a request whose condition may use SigLIP (ADR 0030: B and L1 never do).
         self._vision: Any = _UNSET
         self._hooks: tuple[Any, dict[str, Any]] = (None, {})
+        self._siglip_mark: tuple[str, int, int, float] | None = None  # L2: SigLIP use since this turn began
         # Only turns serialize on this lock. Reads and deletes go through the
         # saver's own lock: they run on the DB thread, which a running turn
         # may be waiting on (bridge calls), so they must never wait for a turn.
@@ -245,6 +246,8 @@ class GraphEngine:
         intent = deepcopy(state["intent"])
         event = state["event"] or {"type": "explore", "command_id": None}
         intent["event"] = {k: event.get(k) for k in ("type", "command_id", "action")}
+        if structured.on(intent) and conditions.profile(it.condition(intent)).vision and self.vision is not None:
+            self._siglip_mark = (intent["request_id"], self.vision.encoded, len(self.vision.failures), time.monotonic())
         intent["pending_error"] = None
         intent["route_question"] = None
         intent["notices"] = []  # this turn's result sentences (code templates, ADR 0022)
@@ -1119,12 +1122,21 @@ class GraphEngine:
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
         if structured.on(intent):  # ADR 0030 L1/L2: the screen comes straight from the evidence state
+            vision = self.vision_for(intent)
+            mark = None
+            if vision is not None:  # counted from the start of this turn (a pick's Style guess runs before the plan)
+                began = self._siglip_mark if self._siglip_mark and self._siglip_mark[0] == intent["request_id"] else None
+                mark = began[1:] if began else (vision.encoded, len(vision.failures), time.monotonic())
+                self._siglip_mark = None
             self._read_feelings(intent, products)  # L2 only
             hooks = self._visual_hooks(intent, products)
             plan = structured.plan(intent, products, turn, f"{intent['request_id']}:{turn}", hooks)
             if hooks:
                 intent["study_visual"] = hooks["notes"]
-                self._note_siglip(intent, hooks["used"], model=hooks["model"])
+                self._note_siglip(intent, hooks["used"], model=hooks["model"],
+                                  **({"checked": list(hooks["checked"].values())} if hooks["checked"] else {}))
+            if mark is not None:
+                self._siglip_turn(intent, vision, *mark)
             intent["planned"] = plan
             intent["anchor"] = None
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
@@ -1164,6 +1176,18 @@ class GraphEngine:
         questions.log(intent, {"turn": intent["turn"], "event": "siglip", "paths": sorted(set(paths)), **detail})
         study.log(intent, {"event": "siglip", "paths": sorted(set(paths))})
 
+    def _siglip_turn(self, intent: dict[str, Any], vision: Any, encoded: int, failures: int, started: float) -> None:
+        """Per-turn cost and failures of the visual complement: text phrases encoded, time, failed encodes.
+        A failure is logged as an error (explicit), the product stays "unknown", and the next turn tries again."""
+        new = vision.failures[failures:]
+        entry = {"turn": intent["turn"], "event": "siglip_turn", "encoded": vision.encoded - encoded,
+                 "ms": int((time.monotonic() - started) * 1000)}
+        if new:
+            entry["failed"] = new
+            study.log(intent, {"event": "siglip_error", "failed": new})
+            intent["siglip_errors"] = intent.get("siglip_errors", 0) + len(new)
+        questions.log(intent, entry)
+
     def _check_ready(self, intent: dict[str, Any]) -> None:
         """L2 start check: every catalog photo of the request needs its vector and the text encoder must be there.
         A missing one stops the task; it is never run as an L1-like session recorded as L2."""
@@ -1195,10 +1219,12 @@ class GraphEngine:
                 for item in preferences.active(state, bucket, tid, sc, kind="feeling"):
                     if item["id"] in done or not item.get("en"):
                         continue
-                    done.append(item["id"])
                     pool = pool if pool is not None else structured.eligible(intent, products, tid)
                     skip = set(NON_HYPOTHESIS_AXES) | set(questions.TEXT_ONLY_AXES) | preferences.known_axes(state, tid, sc)
                     readings = vision_mod.feeling_readings(vision, pool, item["en"], skip, conditions.VISUAL)
+                    if readings is None:
+                        continue  # the text tower failed (logged by _siglip_turn); this feeling is read again next turn
+                    done.append(item["id"])
                     new = [preferences.suppose(state, target_id=tid, axis=r["axis"], values=[r["value"]],
                                                source="siglip_feeling", evidence=[item["id"]], fea_ref=item["id"],
                                                quote=item["quote"], scope=item.get("scope") or {}, turn=intent["turn"])
@@ -1422,7 +1448,8 @@ class GraphEngine:
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
                       # one thing to answer per screen: an open question (any mode) takes the place of the cards
                       "hidden_by_ask": bool(ask and not grid.get("compare"))}
-        if intent.get("route_question"):
+        if intent.get("route_question") and not (intent.get("not_ready") and any(
+                e.get("text") == intent["route_question"] for e in chat)):  # the L2 not-ready message is said once
             entry["text"] = intent["route_question"]
         if intent.get("outcome") in ("no_results", "hidden_empty"):
             entry["empty"] = intent["outcome"]
