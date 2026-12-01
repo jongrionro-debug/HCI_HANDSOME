@@ -2,7 +2,7 @@
 
 팀원은 이 문서를 먼저 읽고 [공통 파이프라인](agent-pipeline.md)과 [동일 시나리오](agent-scenario.md)를 확인한다. 결정 이유는 [ADR 0030](../adr/0030-study-conditions.md), 현재 실행 코드 상태는 [project.md](../project.md#현재-구현과-새-설계의-차이)에 있다.
 
-**상태: 목표 계약 v0.2, 2026-12-02. 공통 계약 모듈(`study-contract-1`)은 게시했고 L1/L2 엔진 연결은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 [아래 표](#공통-pr에서-고정할-세부-사항)로 정했고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
+**상태: 목표 계약 v0.3, 2026-12-02. 공통 계약 모듈(`study-contract-1`)과 L1 엔진 연결은 게시했고 L2 시각 보완 연결은 구현 전이다.** 확정된 기능 경계와 선호 표현은 아래를 따른다. '공통 PR에서 고정' 항목은 [아래 표](#공통-pr에서-고정할-세부-사항)로 정했고 세 담당자가 공유한다. 각 담당자가 다른 규칙을 임의로 정하지 않는다. 문서 게시나 이전 코드 테스트 통과를 새 구현 완료로 표시하지 않는다.
 
 ## 읽는 순서와 용어
 
@@ -169,6 +169,7 @@ src/stylemate_memory/graph/
   agent.py        # L1 담당: FEA·PI 해석/제안, L2도 재사용
   questions.py    # 공통: 질문 후보·가능 방식·답 반영
   grid.py         # 공통: PI 후보 구성/비교
+  structured.py   # L1 담당: 엔진 사건 → 상태 전이 → 후보·질문 (L1/L2 공통 어댑터)
   vision.py       # L2 담당: 시각 보완 어댑터
   engine.py       # 공통 오케스트레이션·입출력 어댑터
 ```
@@ -189,13 +190,13 @@ src/stylemate_memory/graph/
 
 | # | 항목 | 고정한 내용 | 코드·검증 |
 |---|---|---|---|
-| 1 | DTO·전이 | 다섯 묶음, 항목 `kind`(pi/price/feeling/visual)·`scope`·`quote`·`evidence_refs`·`origin`·`source`·`fea_ref`·`status`·`replaced_by`. 전이는 `say`·`say_price`·`say_feeling`·`suppose`·`observe`·`confirm`·`reject`·`correct`·`release`만 쓴다. 사용자 항목은 원문 또는 답 참조가 필요하고, 가설은 사용자가 정한 축을 채우지 않으며, 거부는 그 연결(느낌→축·값)만 막는다. 구버전 체크포인트는 이관하지 않고 빈 상태로 새로 시작한다 | [preferences.py](../../src/stylemate_memory/graph/preferences.py), [test_preferences.py](../../tests/test_preferences.py), [fixture](../../tests/fixtures/study/scenario.json) |
+| 1 | DTO·전이 | 다섯 묶음, 항목 `kind`(pi/price/feeling/visual)·`scope`·`quote`·`evidence_refs`·`origin`·`source`·`fea_ref`·`status`·`replaced_by`. 전이는 `say`·`say_price`·`say_feeling`·`suppose`·`observe`·`confirm`·`reject`·`correct`·`extend`·`release`만 쓴다. 같은 축의 추가 발언(“네이비도”)은 `extend`로 값을 넓히고, 정정(에이전트 `update_pi.replaces`)이나 반대 발언은 `correct`로 그 축만 교체한다. 사용자 항목은 원문 또는 답 참조가 필요하고, 가설은 사용자가 정한 축을 채우지 않으며, 거부는 그 연결(느낌→축·값)만 막는다. 구버전 체크포인트는 이관하지 않고 빈 상태로 새로 시작한다 | [preferences.py](../../src/stylemate_memory/graph/preferences.py), [test_preferences.py](../../tests/test_preferences.py), [fixture](../../tests/fixtures/study/scenario.json) |
 | 2 | 후보 정렬(3→4) | **규칙 정렬, 점수 없음.** ① 필수 위반 제외(필수 예산의 가격 미상도 제외), 필수 PI 미상은 남기되 뒤로 ② 확인된 선호: 위반 적은 순 → 일치 많은 순 → 미상 적은 순 ③ 미확인 가설은 필터가 아니며 화면 4장 중 1장을 가설에 맞는 옷(나머지가 안 맞을 때) 또는 반대 옷(나머지가 다 맞을 때)으로 채운다 ④ 같은 단계 안: 같은 PI 조합을 피하는 seed 고정 분산(L1), L2는 SigLIP 가까움으로 정렬 ⑤ 비슷한 옷: 필수 단계 바로 다음에 참조와의 가까움(L1 PI 겹침, L2 SigLIP) | `grid.plan_from_state`·`judge`·`pi_overlap`, [test_study_contract.py](../../tests/test_study_contract.py) |
-| 3 | 질문 정책 | 코드가 후보를 만든다: `reason`(고른 옷들이 공유하는 값 2개 이상, 칩마다 꼭 있어야 해요/있으면 좋아요) → `check`(활성 가설 + 후보군이 그 축으로 갈림) → `combo`(이미 두 축 이상 읽혔을 때 빈 두 축을 실제 상품 사진으로) → `open`(빈 축, 갈림이 고른 순, 최대 3). 읽힌 축이 두 개 미만이면 조합하지 않는다. 방식은 채팅 화면에 이미 있는 네 가지만 쓴다(#52): reason=`reason_chips`, check·open=`photo_chips` 또는 `text_options`, combo=`explain_images`. 사진으로 못 보는 축(Fabric·Weight)은 칩만. LLM은 후보 ID·방식만 고르고 코드가 검증한다. 한 화면 한 질문, 질문 다음 화면에는 질문 없음. 답: reason 칩은 그 값만 확인(꼭=필수, 있으면 좋아요=확인된 선호, 안 고른 값은 가설 유지), check는 그 가설만 확인/좁힘/교체, open은 그 축만 확인, combo 사진 선택은 두 축의 가설만 만든다. 건너뛰기/모르겠음은 상태를 바꾸지 않고 그 축을 이 범위에서 다시 묻지 않는다 | `questions.study_candidates`·`study_pace`·`study_choose`·`study_answer` |
+| 3 | 질문 정책 | 코드가 후보를 만든다: `reason`(고른 옷들이 공유하는 값 2개 이상, 칩마다 꼭 있어야 해요/있으면 좋아요) → `check`(활성 가설 + 후보군이 그 축으로 갈림) → `combo`(이미 두 축 이상 읽혔을 때 빈 두 축을 실제 상품 사진으로) → `open`(빈 축, 축 중요도 표 × 후보군이 고르게 갈리는 정도 순, 최대 3. 중요도 표는 기존 `IMPORTANCE` 파일럿 가정이며 선호 점수가 아니다). 읽힌 축이 두 개 미만이면 조합하지 않는다. 방식은 채팅 화면에 이미 있는 네 가지만 쓴다(#52): reason=`reason_chips`, check·open=`photo_chips` 또는 `text_options`, combo=`explain_images`. 사진으로 못 보는 축(Fabric·Weight)은 칩만. LLM은 후보 ID·방식만 고르고 코드가 검증한다. 한 화면 한 질문, 질문 다음 화면에는 질문 없음, `open`·`combo`는 요청당 4번까지(`PROACTIVE_LIMIT`), “그냥 보여 주세요”가 오면 그 화면은 묻지 않는다. 답: reason 칩은 그 값만 확인(꼭=필수, 있으면 좋아요=확인된 선호, 안 고른 값은 가설 유지), check는 그 가설만 확인/좁힘/교체, open은 그 축만 확인, combo 사진 선택은 두 축의 가설만 만든다. 건너뛰기/모르겠음은 상태를 바꾸지 않고 그 축을 이 범위에서 다시 묻지 않는다 | `questions.study_candidates`·`study_pace`·`study_choose`·`study_answer` |
 | 4 | 예산·L2 결합 | B는 [baseline.py](../../src/stylemate_memory/graph/baseline.py)의 `MAX_STEPS = 6`·`MAX_PHOTOS = 8`. L2의 SigLIP은 선호 점수에 더하지 않고 같은 단계 안의 순서·부족한 단계 채우기·PI 밖 외형 판정에만 쓴다. 외형 판정은 차이가 `condition_margin` 0.02 미만이면 미상(파일럿 가정), 사진 기반 Style 가설은 같은 품목 2벌 이상 선택에서만. 경로 이름은 `similar`·`no_common_pi`·`feeling`·`visual_condition` | `conditions.VISUAL` (`visual-pilot-1`) |
 | 5 | 종료·준비·프로필 | 후보함에 서로 다른 상품 3개면 연구 과제 완료. L2(와 최종 LUMI)는 카탈로그 전 이미지 버전의 임베딩과 텍스트 인코더가 없으면 시작 전 실패. 연구 B/L1/L2는 서버에서도 패널 명령을 받지 않는다. 조건 없는 실행(`?condition` 없음)이 최종 LUMI 프로필이다 | `conditions.PROFILES`·`readiness`·`study_done`, `intent.panel` |
 
-오류/재시도 화면은 기존 접수·해석·추천 실패 구분을 유지하며 이 PR에서 바꾸지 않는다. 엔진이 아직 이 모듈을 쓰지 않으므로 L1/L2 연결 전까지 현재 실행 동작은 그대로다. 위 규칙을 바꾸려면 이 표와 `CONTRACT_VERSION`을 함께 올린다.
+오류/재시도 화면은 기존 접수·해석·추천 실패 구분을 유지한다. L1 연결([structured.py](../../src/stylemate_memory/graph/structured.py), [test_structured.py](../../tests/test_structured.py))부터 연구 조건 L1/L2는 이 모듈로 돈다. 에이전트 도구는 기존 다섯 개에 `update_pi.replaces`(정정/추가 구분)와 `reject_reading`(해석 거부)을 더했다. 조건 없는 일반 LUMI는 최종 프로필 이관 전까지 이전 점수 경로를 쓴다. 위 규칙을 바꾸려면 이 표와 `CONTRACT_VERSION`을 함께 올린다.
 
 ## 검증과 완료 기준
 

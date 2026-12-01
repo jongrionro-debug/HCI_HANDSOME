@@ -23,6 +23,8 @@ from .parse import PRICE_OPS, _forbidden, build_payload, parse_schema_v2
 from .questions import MODE_NAMES, SIGNALS
 
 TOOL_NAMES = ("update_pi", "add_impression", "add_visual_condition", "ask_question", "critique")
+# ADR 0030 structured core (L1/L2): the same tools plus an explicit correction flag and a way to turn down a reading.
+STUDY_TOOL_NAMES = TOOL_NAMES + ("reject_reading",)
 CRITIQUE_AXES = ("Fit", "Tone", "Length", "Weight")  # ordinal axes with a v3 score (ADR 0016)
 VISUAL_DIRECTIONS = ("present", "absent")
 VISUAL_STRENGTHS = ("must", "want")
@@ -32,7 +34,7 @@ MAX_TOOLS = 16
 MAX_SCREEN = 16
 
 
-def agent_schema(names: tuple[str, ...] = TOOL_NAMES) -> dict[str, Any]:
+def agent_schema(names: tuple[str, ...] = TOOL_NAMES, modes: tuple[str, ...] = MODE_NAMES) -> dict[str, Any]:
     parse = parse_schema_v2()["properties"]
     wish = parse["wishes"]["items"]["properties"]
     applies, fea = wish["applies"], wish["fea"]
@@ -54,13 +56,17 @@ def agent_schema(names: tuple[str, ...] = TOOL_NAMES) -> dict[str, Any]:
                                          "strength": {"type": "string", "enum": list(VISUAL_STRENGTHS)},
                                          "quote": _string(400), "en": _nullable(_string(60))}),
         "ask_question": _object({"candidate_id": _nullable(_string(128)),
-                                 "mode": _nullable({"type": "string", "enum": list(MODE_NAMES)}),
+                                 "mode": _nullable({"type": "string", "enum": list(modes)}),
                                  "signals": {"type": "array", "items": {"type": "string", "enum": list(SIGNALS)}},
                                  "prompt": {"type": "string", "maxLength": 120}}),
         "critique": _object({"base_product_id": _string(128), "axis": {"type": "string", "enum": list(CRITIQUE_AXES)},
                              "direction": {"type": "string", "enum": list(DIRECTIONS)},
                              "step": {"type": "string", "enum": list(STEPS)}, "quote": _string(400)}),
+        "reject_reading": _object({"reading_id": _string(64), "quote": _string(400)}),
     }
+    if "reject_reading" in names:  # study core: update_pi says whether it corrects an earlier word or adds to it
+        tools["update_pi"]["properties"]["replaces"] = {"type": "boolean"}
+        tools["update_pi"]["required"] = list(tools["update_pi"]["required"]) + ["replaces"]
     call = {"anyOf": [_object({"name": {"type": "string", "enum": [name]}, "args": args})
                       for name, args in tools.items() if name in names]}
     return _object({"situations": parse["situations"], "tools": {"type": "array", "items": call, "maxItems": MAX_TOOLS}})
@@ -112,6 +118,20 @@ open_question, when present, is the question on screen; the text may answer it. 
 that target and axis in mind (a value for that axis -> update_pi on that axis).
 Never return confirmed, consent, status, saving or any claim of persistence. Never write screen
 sentences other than the ask_question prompt."""
+
+
+STUDY_INSTRUCTIONS = AGENT_INSTRUCTIONS + """
+Study core additions:
+- update_pi.replaces: true when the user's words CORRECT what they said before on that attribute ("오버핏 말고 적당히
+  여유 있게", "아니 가디건으로", "후드티로 바꿀래"): the earlier value of that attribute is replaced. false when the words
+  ADD to it ("네이비도 좋아요") or name the attribute for the first time.
+- reject_reading: the user says one of readings (the system's unconfirmed interpretations, each {id, axis, values,
+  from}) is NOT what they meant ("정장 같은 느낌이란 뜻은 아니야", "그건 아니에요"). reading_id from readings, quote = the
+  exact fragment that says so. It turns down that one reading only; it is not a dislike of the value. If the user
+  also names what they do want, add an update_pi for it.
+- question_candidates kinds here: "reason" (values the picked products share), "check" (one unconfirmed reading),
+  "combo" (two open attributes shown on real photos), "open" (one open attribute). Use candidate_id null to ask
+  nothing and let the user react to products."""
 
 
 def build_agent_payload(sources: list[dict[str, Any]], targets: list[dict[str, Any]], registry: Any,
@@ -177,6 +197,9 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
     candidate_ids = {c["id"] for c in payload["question_candidates"]}
     screen = {p["product_id"] for p in payload["screen_products"]}
     wishes, impressions, visual, critiques = [], [], [], []
+    replaces: list[str] = []
+    rejections: list[dict[str, str]] = []
+    reading_ids = {r["id"] for r in payload.get("readings") or []}
     ask: dict[str, Any] | None = None
     accepted: list[str] = []
     rejected: list[dict[str, str]] = []
@@ -187,7 +210,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
     for call in raw["tools"][:MAX_TOOLS]:
         name = call.get("name") if isinstance(call, dict) else None
         args = call.get("args") if isinstance(call, dict) else None
-        if name not in TOOL_NAMES or not isinstance(args, dict):  # extra wrapper keys are ignored
+        if name not in STUDY_TOOL_NAMES or not isinstance(args, dict):  # extra wrapper keys are ignored
             drop(str(name)[:40], "tool_shape")
             continue
         if name not in names:
@@ -229,6 +252,8 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                            "source_ids": ids, "quote": args["quote"], "origin": "explicit",
                            "polarity": args.get("polarity"), "strength": args.get("strength"),
                            "applies": _applies(args.get("applies")), "pi": bindings, "fea": [], "price": price})
+            if args.get("replaces") is True:
+                replaces.append(key)
             accepted.append(name)
         elif name == "add_impression":
             ids = _user_ids(payload, args.get("quote"))
@@ -287,6 +312,15 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
             ask = {"candidate_id": cid, "mode": mode, "signals": list(signals), "reason": "agent", "prompt": prompt[:120]}
             accepted.append(name)
+        elif name == "reject_reading":
+            if not _user_ids(payload, args.get("quote")):
+                drop(name, "quote_not_in_text")
+                continue
+            if args.get("reading_id") not in reading_ids:
+                drop(name, "unknown_reading")
+                continue
+            rejections.append({"reading_id": args["reading_id"], "quote": args["quote"]})
+            accepted.append(name)
         elif name == "critique":
             if not _user_ids(payload, args.get("quote")):
                 drop(name, "quote_not_in_text")
@@ -302,7 +336,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             accepted.append(name)
     return {"parse": {"situations": raw["situations"], "wishes": wishes, "questions": []},
             "impressions": impressions, "visual": visual, "ask": ask, "critiques": critiques,
-            "accepted": accepted, "rejected": rejected}
+            "replaces": replaces, "rejections": rejections, "accepted": accepted, "rejected": rejected}
 
 
 # ---- result sentences (code templates; the agent never writes them) --------------------------------------

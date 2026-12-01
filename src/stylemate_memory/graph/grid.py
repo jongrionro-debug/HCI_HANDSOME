@@ -372,28 +372,40 @@ def judge(product: dict[str, Any], item: dict[str, Any],
     return "match" if hit else "violate"
 
 
-def state_judgments(product: dict[str, Any], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
-                    visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None) -> dict[str, dict[str, list[str]]]:
-    """Per bucket, the item ids the product matches / violates / leaves unknown (also the card's log line)."""
+def state_items(state: dict[str, Any], target_id: str, scope: dict[str, str] | None) -> dict[str, list[dict[str, Any]]]:
+    """The active items a product of this target is judged against, per bucket (fetched once per plan)."""
     from . import preferences as prefs
+    return {bucket: prefs.active(state, bucket, target_id, scope)
+            for bucket in ("required_constraints", "confirmed_preferences", "hypotheses")}
+
+
+def state_judgments(product: dict[str, Any], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
+                    visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
+                    items: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, dict[str, list[str]]]:
+    """Per bucket, the item ids the product matches / violates / leaves unknown (also the card's log line)."""
     out: dict[str, dict[str, list[str]]] = {}
-    for bucket in ("required_constraints", "confirmed_preferences", "hypotheses"):
+    for bucket, listed in (items or state_items(state, target_id, scope)).items():
         verdicts: dict[str, list[str]] = {j: [] for j in JUDGMENTS}
-        for item in prefs.active(state, bucket, target_id, scope):
+        for item in listed:
             verdicts[judge(product, item, visual)].append(item["id"])
         out[bucket] = verdicts
     return out
 
 
-def _required_out(judged: dict[str, dict[str, list[str]]], state: dict[str, Any]) -> bool:
-    from . import preferences as prefs
+def _required_out(judged: dict[str, dict[str, list[str]]], items: dict[str, list[dict[str, Any]]]) -> bool:
     if judged["required_constraints"]["violate"]:
         return True
-    for item_id in judged["required_constraints"]["unknown"]:
-        found = prefs.find(state, item_id)
-        if found and found[1].get("kind") == "price":
-            return True  # a required budget needs a known price
-    return False
+    prices = {i["id"] for i in items["required_constraints"] if i.get("kind") == "price"}
+    return bool(prices & set(judged["required_constraints"]["unknown"]))  # a required budget needs a known price
+
+
+def passes_required(pool: list[dict[str, Any]], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
+                    visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None) -> list[dict[str, Any]]:
+    """Products of the target that no required constraint rules out (the pool questions and "more" draw from)."""
+    items = state_items(state, target_id, scope)
+    required = {"required_constraints": items["required_constraints"]}
+    return [p for p in pool if p["target_id"] == target_id
+            and not _required_out(state_judgments(p, state, target_id, scope, visual, required), items)]
 
 
 def pi_overlap(product: dict[str, Any], reference: dict[str, Any]) -> float:
@@ -424,13 +436,14 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
     reference + similar: the "비슷한 옷" request (similar defaults to pi_overlap; L2 passes SigLIP closeness).
     """
     from . import preferences as prefs
+    items = state_items(state, target_id, scope)
     judged_by: dict[str, dict[str, dict[str, list[str]]]] = {}
     kept, dropped = [], 0
     for product in pool:
         if product["target_id"] != target_id or (reference and product["product_id"] == reference["product_id"]):
             continue
-        judged = state_judgments(product, state, target_id, scope, visual)
-        if _required_out(judged, state):
+        judged = state_judgments(product, state, target_id, scope, visual, items)
+        if _required_out(judged, items):
             dropped += 1
             continue
         judged_by[product["product_id"]] = judged

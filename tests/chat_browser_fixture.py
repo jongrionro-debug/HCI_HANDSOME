@@ -31,7 +31,7 @@ class ChatScriptGateway(FakeModelGateway):
     def complete(self, instructions, payload, schema):
         if instructions == baseline.INSTRUCTIONS:
             return super().complete(instructions, payload, schema)
-        if instructions == ag.AGENT_INSTRUCTIONS:
+        if instructions in (ag.AGENT_INSTRUCTIONS, ag.STUDY_INSTRUCTIONS):  # L1/L2 use the study core's instructions
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
             if "니트" in text:

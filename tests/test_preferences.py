@@ -109,6 +109,21 @@ class PreferenceStateTests(unittest.TestCase):
         self.assertEqual(prefs.find(self.s, new)[0], "required_constraints")
         self.assertEqual(prefs.find(self.s, old)[1]["status"], "superseded")
 
+    def test_an_addition_widens_the_item_and_keeps_the_old_one_as_history(self):
+        avoid = prefs.say(self.s, target_id="t", axis="Color", values=["Black"], polarity="avoid", quote="검정은 빼고")
+        old = prefs.say(self.s, target_id="t", axis="Color", values=["Beige"], quote="베이지")
+        new = prefs.extend(self.s, old, ["Navy"], quote="네이비도 좋아요", evidence=["in-4"])
+        item = prefs.find(self.s, new)[1]
+        self.assertEqual((item["values"], item["polarity"], item["evidence_refs"]), (["Beige", "Navy"], "prefer", ["in-4", old]))
+        self.assertEqual(prefs.find(self.s, old)[1]["replaced_by"], new)
+        self.assertEqual(prefs.find(self.s, avoid)[1]["status"], "active")  # an addition is not a correction
+        self.assertEqual(prefs.extend(self.s, new, ["Navy"], quote="네이비"), new)  # nothing new
+        must = prefs.extend(self.s, new, [], quote="꼭 그 색으로", required=True)
+        self.assertEqual(prefs.find(self.s, must)[0], "required_constraints")
+        with self.assertRaises(prefs.StateError):
+            prefs.extend(self.s, old, ["Gray"], quote="회색도")  # superseded
+        self.assertEqual(prefs.validate(self.s), [])
+
     def test_release_turns_a_must_into_a_preference(self):
         rid = prefs.say(self.s, target_id="t", axis="Type", values=["Knit"], quote="꼭 니트", required=True)
         pid = prefs.release(self.s, rid, quote="꼭은 아니에요")

@@ -411,6 +411,26 @@ try {
       assert.ok(await page.locator(".c-tray li").count() >= 2, "B: picks fill the shortlist");
     }
     await snap(page, `condition-${condition}`);
+    if (condition !== "B") {
+      // ADR 0030 L1/L2: an open axis is asked on real photos; the answer is followed by a screen without a question
+      const ask = page.locator(".c-ask.is-live");
+      assert.equal(await ask.count(), 1, `${condition}: one open question on the first screen`);
+      assert.equal(await ask.getAttribute("data-mode"), "photo_chips", `${condition}: photo chips`);
+      await ask.locator('[data-action="ask-pick"]').first().click();
+      await ask.locator('[data-action="ask-submit"]').click();
+      await settle(page);
+      assert.equal(await page.locator(".c-ask.is-live").count(), 0, `${condition}: no question right after an answer`);
+      const live = page.locator(".c-cards:not(.past) button.c-card-img:not([disabled])");
+      assert.equal(await live.count(), 4, `${condition}: four recommendations`);
+      await live.nth(0).click();
+      await live.nth(1).click();
+      await live.nth(2).click();
+      await page.click('.c-next [data-submit="grid"]');
+      await settle(page);
+      assert.equal(await page.locator(".c-tray li").count(), 3, `${condition}: three picks in the shortlist`);
+      assert.ok((await page.locator(".c-thread").textContent()).includes("후보함에 3벌이 모였어요"), `${condition}: task-complete notice`);
+      await snap(page, `condition-${condition}-shortlist`);
+    }
     await finish(condition);
   }
   assert.deepEqual(errors, []);

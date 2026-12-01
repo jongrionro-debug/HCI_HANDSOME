@@ -10,7 +10,7 @@ only supposes and what was merely observed apart, each with its quote, evidence 
     rejected_interpretations  readings the user turned down                    -> the same link is not proposed again
 
 No numbers accumulate here: there is no gain, decay, sampling or miss streak. Items change state only through
-the transitions below, which keep the earlier item (status superseded / rejected) as history. Product PI
+the transitions below (say, suppose, observe, confirm, reject, correct, extend, release), which keep the earlier item (status superseded / rejected) as history. Product PI
 (catalog facts) is never written from user input.
 
 The state is plain JSON so it can live in the LangGraph checkpoint next to the legacy intent fields.
@@ -291,6 +291,26 @@ def correct(state: dict[str, Any], *, target_id: str | None, axis: str, values: 
         if old["status"] == "active":
             old["status"], old["replaced_by"] = "superseded", new_id
     return new_id
+
+
+def extend(state: dict[str, Any], item_id: str, values: Iterable[str], *, quote: str, evidence: Iterable[str] = (),
+           required: bool | None = None, turn: int = 0) -> str:
+    """"네이비도 좋아요": more values on a PI item the user already settled (an addition, not a correction).
+    The item with the wider value list replaces the old one, which stays as history. Nothing new -> the old id."""
+    found = find(state, item_id)
+    if (not found or found[0] not in ("required_constraints", "confirmed_preferences") or found[1]["status"] != "active"
+            or found[1].get("kind") != "pi"):
+        raise StateError(f"no active settled PI item {item_id}")
+    bucket, old = found
+    must = bucket == "required_constraints" if required is None else required
+    merged = sorted(set(old["values"]) | {str(v) for v in values if str(v).strip()})
+    if merged == old["values"] and must == (bucket == "required_constraints"):
+        return old["id"]
+    item = _base(state, "req" if must else "pref", target_id=old["target_id"], scope=old["scope"], quote=quote,
+                 evidence=[*evidence, old["id"]], origin="user", turn=turn) | _pi(old["axis"], merged, old["polarity"])
+    old["status"], old["replaced_by"] = "superseded", item["id"]
+    state["required_constraints" if must else "confirmed_preferences"].append(item)
+    return item["id"]
 
 
 def release(state: dict[str, Any], item_id: str, *, quote: str, evidence: Iterable[str] = (), turn: int = 0) -> str:
