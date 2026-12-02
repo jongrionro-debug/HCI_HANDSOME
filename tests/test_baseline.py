@@ -252,6 +252,20 @@ class BaselineTests(AgentHarness):
         self.assertFalse(p['interaction']['revisit_allowed'])
         self.assertNotIn(anchor['product_id'], [c['product_id'] for c in self.svc.state()['cards']])
 
+    def test_unselected_relative_request_supplies_latest_group_without_pi_or_saves(self):
+        gateway=self.setup_search()
+        self.begin()
+        shown=[c['product_id'] for c in self.svc.state()['cards']]
+        with patch.object(self.svc._catalog,'get_product_map',side_effect=AssertionError('B read PI')):
+            self.say('좀 더 어두운 색감으로')
+        payload=gateway.payloads[-1]
+        self.assertEqual(set(payload['request_reference_ids']),set(shown))
+        self.assertEqual(payload['reference_context']['source'],'latest_grid')
+        self.assertEqual(payload['picked_ids'],[])
+        self.assertEqual(payload['shortlisted_ids'],[])
+        self.assertEqual(self.svc.state()['graph']['shortlist'],[])
+        self.assertTrue(any(n['kind']=='basis' for n in self.intent()['notices']))
+
     def test_explicit_product_rejection_is_recorded_without_attribute_preferences(self):
         gateway = self.setup_search()
         self.begin()

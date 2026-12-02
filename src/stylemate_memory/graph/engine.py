@@ -14,6 +14,7 @@ interpretation and still reach the interrupt.
 from __future__ import annotations
 
 import re
+from statistics import median
 from copy import deepcopy
 import json
 import sqlite3
@@ -452,6 +453,8 @@ class GraphEngine:
             intent['pending_error'] = error.code
             return
         intent['baseline'] = result
+        if intent.get('refinement'):
+            intent['notices'].append({'kind':'basis','text':dialogue.basis_label(intent)})
         if result['message']:
             intent['notices'].append({'kind': 'say', 'text': result['message']})
         if result['question']:
@@ -941,6 +944,7 @@ class GraphEngine:
         intent["hypotheses"] = [h for h in intent["hypotheses"] if h["axis"] not in fixed.get(h["target_id"], [])]
         self._agent_visual(intent, out["visual"])
         applied_axes = set()
+        successful_axes = set()
         for critique in out["critiques"]:  # independent axes in one sentence must all survive
             if critique["axis"] in applied_axes:
                 rejected.append({"tool": "critique", "reason": "duplicate_axis"})
@@ -949,15 +953,17 @@ class GraphEngine:
             reason = self._agent_critique(intent, critique, scope)
             if reason:
                 rejected.append({"tool": "critique", "reason": reason})
+            else:
+                successful_axes.add(critique["axis"])
         if out["ask"] is not None:
             intent["agent_ask"] = out["ask"]
         dialogue.finish(intent)
         if study:
             edited = {c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")}
-            applied = {c["axis"] for c in out["critiques"]}
+            applied = successful_axes
             for missing in dialogue.ordinal_fallback(intent, event.get("chat_text") or ""):
                 literal_fit = missing["axis"] == "Fit" and any(w in (event.get("chat_text") or "") for w in ("레귤러", "슬림핏", "슬림 핏", "오버핏", "여유 핏"))
-                if missing["axis"] not in applied and (missing["axis"] not in edited or not literal_fit):
+                if missing["axis"] not in applied and ((intent.get("refinement") or {}).get("automatic") or missing["axis"] not in edited or not literal_fit):
                     issue = self._agent_critique(intent, missing, scope)
                     questions.log(intent, {"turn": intent["turn"], "event": "reference_repair", "axis": missing["axis"], "result": issue or "applied"})
             dialogue.finish(intent)
@@ -1062,12 +1068,33 @@ class GraphEngine:
         if view is None:
             return "base_not_found"
         if references and structured.on(intent):
-            views = [p for p in self._products(intent) if p["product_id"] in references]
-            if any(questions.v3_score(p, critique["axis"]) is None for p in views):
-                intent["dialogue_issue"] = f"기준 상품의 {ag.AXIS_WORDS[critique['axis']]} 비교 정보가 충분하지 않아요. 원하시는 정도를 말로 알려 주실 수 있을까요?"
-                return "reference_attribute_unknown"
-            if views:
-                view = (max if critique["direction"] > 0 else min)(views, key=lambda p: questions.v3_score(p, critique["axis"]))
+            context = intent.get('refinement') or {}
+            views = [p for p in self._products(intent) if p['product_id'] in references and p['target_id']==view['target_id']]
+            if any(questions.v3_score(p, critique['axis']) is None for p in views) or not views:
+                intent['dialogue_issue'] = f"비교 기준 상품의 {ag.AXIS_WORDS[critique['axis']]} 정보가 충분하지 않아 상대 비교를 확인하지 못했어요."
+                return 'reference_attribute_unknown'
+            literal = next((m for m in dialogue.relative_moves((intent.get('chat_in') or {}).get('text') or '')
+                            if m['axis']==critique['axis']),None)
+            if literal:
+                critique = dict(critique,direction=literal['direction'],step=literal['step'],quote=literal['quote'])
+            if context.get('automatic'):
+                if critique['axis']=='Length' and questions.v3_group(view,'Length')=='top':
+                    intent['dialogue_issue'] = '상의의 소매와 몸판 기장은 구분해 확인해야 해요. 어느 부분을 바꾸고 싶은지 알려 주세요.'
+                    return 'ambiguous_length'
+                values = [questions.v3_score(p,critique['axis']) for p in views]
+                if context.get('all_members'):
+                    base = (max if critique['direction']>0 else min)(values)
+                else:
+                    base = median(values)
+                view = deepcopy(view)
+                view.setdefault('v3',{}).setdefault('axes',{}).setdefault(critique['axis'],{})['score'] = base
+                comparison = {'base':base,'direction':critique['direction'],'source':'latest_grid',
+                              'product_ids':[p['product_id'] for p in views],
+                              'aggregation':'all' if context.get('all_members') else 'median'}
+                critique = dict(critique,group_comparison=comparison)
+                intent.setdefault('relative_comparisons',[]).append(dict(comparison,axis=critique['axis']))
+            else:
+                view = (max if critique['direction']>0 else min)(views,key=lambda p:questions.v3_score(p,critique['axis']))
         if references:
             questions.log(intent, {"turn": intent["turn"], "event": "reference_binding", "references": references,
                                    "base_product_id": view["product_id"], "axis": critique["axis"]})
@@ -1545,6 +1572,8 @@ class GraphEngine:
         if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad") or said.get("similar") or said.get("references"):
             user = {"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
                     "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))}
+            if said.get("comparison_basis"):
+                user["comparison_basis"] = dict(said["comparison_basis"])
             if said.get("similar"):
                 user["similar"] = [{"product_id": pid, "image_id": (by_product.get(pid) or {}).get("image_id"),
                                     "image_version": (by_product.get(pid) or {}).get("image_version")} for pid in said["similar"]]

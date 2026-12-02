@@ -22,7 +22,11 @@ You have only the tools listed here; no web access. Never invent product IDs, pr
 Maintain the user's wishes in an ordinary Korean summary, replacing ONLY corrected wishes while retaining others.
 request_texts is the chronological source of truth: a later correction replaces only its related request.
 Keep the original occasion, garment, any user-stated budget and unrelated wishes when the user changes a color or fit.
-request_reference_ids are the explicit subject of "this/these" in the current user message. Preserve their
+reference_context marks the subject: explicit selection wins; latest_grid means a relative request with no
+selection refers to ALL latest recommendations as a group. Compare their overall appearance, not an arbitrary
+single item; with all_members=true the user explicitly means beyond every reference. These references are
+comparison data, never likes, picks or shortlist saves. Do not use older grids or a shortlist as an implicit subject.
+request_reference_ids are the subject of "this/these" in the current user message. Preserve their
 non-edited overall look softly, obey explicit invariants, and address every requested change. Explain actual
 matches and uncertainties in the per-product reason. Label a guessed preference as 추정; do not present
 it as something the user confirmed, without claiming other attributes stayed identical.
@@ -38,6 +42,8 @@ A broad feature is not proof of a specific one: a collar is not necessarily V-ne
 patterned. Preserve negation in both search and explanation (shirt avoidance means exclude shirts).
 Use exact title evidence and inspected photos when available; keep unknown details explicit. Never say
 all products satisfy a request merely because they share an unrelated broad category.
+Write message as a short natural opening sentence, then only relevant short lines prefixed 반영:, 추정:, 확인 필요:.
+Omit empty sections. Do not repeat the full request, list the same colors twice or repeat match counts per item.
 Put shared rationale once in message; each product reason should give its specific difference or caveat.
 The shortlist is STORAGE ONLY. Never infer likes/dislikes from saving/removing items. Only explicit feedback
 or reference requests express preference. Address the current request before an unrelated follow-up question.
@@ -267,6 +273,7 @@ def payload(intent: dict[str, Any], event: dict[str, Any], products: list[dict[s
             'event': event.get('type'), 'another_direction': kind == 'another_direction',
             'picked_ids': picked, 'shortlisted_ids': shortlisted, 'similar_ids': similar,
             'request_reference_ids': requested,
+            'reference_context': {k: (intent.get('refinement') or {}).get(k) for k in ('source','automatic','all_members')},
             'interaction': {'kind': kind, 'revisit_allowed': revisit,
                             'picked_ids': picked, 'shortlisted_ids': shortlisted, 'similar_ids': similar,
                             'last_shown_ids': [c['product_id'] for c in last], 'rejected_ids': rejected,

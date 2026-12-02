@@ -1,5 +1,5 @@
 /* Chat screen (Phase 3, STYLEMATE_UI=chat). Scoped to .chat-ui so the grid screen keeps consumer.css.
-   Layout: header / conversation column + side panel (drawer under 760px). Rounded, lifted controls;
+   Layout: shortlist / conversation / understanding, with separate drawers on narrow screens. Rounded, lifted controls;
    one indigo accent only for inferred readings and focus. Pretendard is bundled locally (SIL OFL 1.1). */
 @font-face { font-family: "Pretendard"; font-weight: 400; font-display: swap; src: url("./fonts/Pretendard-Regular.subset.woff2") format("woff2"); }
 @font-face { font-family: "Pretendard"; font-weight: 500; font-display: swap; src: url("./fonts/Pretendard-Medium.subset.woff2") format("woff2"); }
@@ -529,3 +529,58 @@
 .chat-ui .c-intent-apply p { width: 100%; font-size: 12px; }
 
 .chat-ui .c-chip-pending { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .6; margin-left: 2px; }
+
+/* Shared workspace: shortlist | conversation | understanding (L2 treatment only).
+   Keep the conversation column identical across research conditions. */
+.chat-ui.c-workspace > .c-body {
+  display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px;
+  max-width: 1760px; padding: 0 24px; gap: 24px; align-items: stretch;
+}
+.chat-ui.c-workspace .c-thread { grid-column: 2; width: 100%; max-width: 960px; justify-self: center; padding: 24px 4px 0; }
+.chat-ui.c-workspace .c-shortlist-side,
+.chat-ui.c-workspace .c-side { min-width: 0; height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 24px 0; position: static; max-width: none; }
+.chat-ui.c-workspace .c-shortlist-side { grid-column: 1; }
+.chat-ui.c-workspace .c-side { grid-column: 3; }
+.chat-ui.c-workspace .c-side-empty { visibility: hidden; pointer-events: none; }
+.chat-ui.c-workspace .c-cards { max-width: none; width: 100%; }
+.chat-ui .c-assistant { align-self: flex-start; width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 12px;
+  padding: 18px 20px; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: 6px 22px 22px 22px;
+  box-shadow: 0 5px 18px -15px rgba(11,21,48,.3); }
+.chat-ui .c-assistant .c-say { padding: 0; }
+.chat-ui .c-reply-summary { font-size: 15.5px; line-height: 1.65; font-weight: 500; white-space: pre-line; }
+.chat-ui .c-reply-sections { margin: 0; display: grid; gap: 10px; font-size: 14px; line-height: 1.65; }
+.chat-ui .c-reply-sections > div { display: grid; grid-template-columns: 78px minmax(0,1fr); gap: 12px; }
+.chat-ui .c-reply-sections dt { font-size: 12px; font-weight: 600; color: var(--c-muted); padding-top: 2px; }
+.chat-ui .c-reply-sections dd { margin: 0; min-width: 0; }
+.chat-ui .c-reply-sections ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.chat-ui .c-reply-sections li { padding-left: 10px; position: relative; overflow-wrap: anywhere; }
+.chat-ui .c-reply-sections li::before { content: ''; position: absolute; left: 0; top: .72em; width: 3px; height: 3px; background: var(--c-faint); border-radius: 50%; }
+.chat-ui .c-reply-evidence { border-top: 1px solid var(--c-line); padding-top: 10px; color: var(--c-muted); font-size: 12px; }
+.chat-ui .c-reply-evidence summary { cursor: pointer; width: fit-content; font-weight: 500; }
+.chat-ui .c-reply-evidence p { margin-top: 10px; white-space: pre-line; line-height: 1.7; overflow-wrap: anywhere; }
+@media (min-width: 1101px) and (max-width: 1350px) {
+  .chat-ui.c-workspace > .c-body { grid-template-columns: 210px minmax(0,1fr) 270px; padding: 0 16px; gap: 16px; }
+  .chat-ui.c-workspace .c-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 1100px) {
+  .chat-ui.c-workspace > .c-body { display: block; padding: 0 12px; }
+  .chat-ui.c-workspace .c-thread { margin: 0 auto; max-width: 860px; padding: 18px 2px 0; }
+  .chat-ui.c-workspace .c-shortlist-side,
+  .chat-ui.c-workspace .c-side { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 50;
+    width: 100%; height: auto; max-height: 82dvh; padding: 16px 16px 28px; background: var(--c-bg);
+    border-radius: 24px 24px 0 0; box-shadow: 0 -20px 40px -20px rgba(22,23,27,.4);
+    visibility: hidden; transform: translateY(105%); transition: transform .25s var(--c-ease), visibility .25s; }
+  .chat-ui.c-workspace .c-shortlist-side[data-open="true"],
+  .chat-ui.c-workspace .c-side[data-open="true"] { visibility: visible; transform: translateY(0); }
+  .chat-ui.c-workspace .c-side-empty { display: none; }
+  .chat-ui.c-workspace .c-drawer-btn { display: inline-flex; }
+  .chat-ui.c-workspace .c-scrim { display: block; position: fixed; inset: 0; z-index: 45; background: rgba(22,23,27,.38); border-radius: 0; }
+}
+@media (max-width: 520px) {
+  .chat-ui.c-workspace .c-top .c-pill { display: none; }
+  .chat-ui .c-assistant { padding: 14px; border-radius: 6px 18px 18px 18px; gap: 10px; }
+  .chat-ui .c-reply-sections > div { grid-template-columns: 1fr; gap: 2px; }
+  .chat-ui .c-reply-sections dt { font-size: 11.5px; }
+}
+
+.chat-ui .c-comparison-basis { display: block; font-size: 13px; opacity: .8; margin-bottom: 8px; }

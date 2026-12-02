@@ -1,5 +1,6 @@
 """New RQ contrast: identical visual core, L2-only silent explanation/edit panel; no external model."""
 from copy import deepcopy
+import unittest
 from unittest.mock import patch
 
 from stylemate_memory.graph import conditions, panel, preferences as prefs, scoring
@@ -178,3 +179,125 @@ class UnderstandingPanelTests(StructuredHarness):
         self.apply()
         self.assertEqual(self.intent()['chat'],saved)
         self.assertEqual(self.intent()['last_grid'],grid)
+
+
+class UnifiedChipTests(unittest.TestCase):
+    def setUp(self):
+        from stylemate_memory.registry import load_registry
+        self.registry=load_registry('lumi-pi-v5.1')
+        self.intent={'preferences':prefs.new_state(),'requirements':[],'targets':[{'target_id':'top','garment_type':'Top'}],
+                     'turn':3,'wishes':[],'hypotheses':[],'visual_conditions':[]}
+
+    def feeling(self,text,**kwargs):
+        return prefs.say_feeling(self.intent['preferences'],target_id='top',text=text,quote=text,turn=1,**kwargs)
+
+    def pi(self,axis,values,quote,**kwargs):
+        return prefs.say(self.intent['preferences'],target_id='top',axis=axis,values=values,quote=quote,turn=2,**kwargs)
+
+    def rows(self):
+        return panel.view(self.intent,self.registry)['items']
+
+    def edit(self,row,op,value=None):
+        panel._save(self.intent,[{'key':row['key'],'edit':{'operation':op,'value':value}}],self.registry)
+
+    def test_style_rephrasings_and_compound_preserve_all_words_and_evidence_in_one_chip(self):
+        self.feeling('빈티지와 스트릿함이 살아있으면')
+        self.feeling('빈티지한거로')
+        self.pi('Style',['Vintage'],'빈티지한거로 볼래')
+        before=deepcopy(self.intent)
+        row,=self.rows()
+        self.assertEqual(row['chip_label'],'빈티지 · 스트리트')
+        self.assertEqual(len(row['member_keys']),3)
+        self.assertEqual(set(row['quotes']),{'빈티지와 스트릿함이 살아있으면','빈티지한거로','빈티지한거로 볼래'})
+        self.assertEqual(self.intent,before)
+
+    def test_degree_request_combines_pi_and_visual_without_losing_the_qualifier(self):
+        quote='그래픽이 좀 적은거'
+        self.pi('Pattern',['Graphic'],quote,polarity='avoid')
+        prefs.say_feeling(self.intent['preferences'],target_id='top',text='그래픽 적은 편',quote=quote,
+                          visual=True,en='a small amount of graphics',turn=2)
+        row,=self.rows()
+        self.assertEqual(row['chip_label'],'그래픽 적은 편')
+        self.assertEqual(len(row['member_keys']),2)
+        self.edit(row,'required')
+        self.assertEqual(len(self.rows()),1)
+        self.assertTrue(self.rows()[0]['required'])
+        self.assertEqual(len(prefs.active(self.intent['preferences'],'required_constraints')),2)
+        self.edit(self.rows()[0],'optional')
+        self.assertFalse(prefs.active(self.intent['preferences'],'required_constraints'))
+        self.edit(self.rows()[0],'remove')
+        self.assertFalse(self.rows())
+
+    def test_visual_and_request_duplicate_cannot_resurrect_after_remove(self):
+        quote='이런 색감말고'
+        self.feeling(quote)  # unrelated abstract context stays separate
+        prefs.say_feeling(self.intent['preferences'],target_id='top',text='지금 보이는 화려한 색감 제외',quote=quote,
+                          visual=True,polarity='avoid',en='vivid colors',turn=2)
+        self.intent['requirements']=[{'id':'req-1','active':True,'status':'catalog','target_id':'top',
+            'dimension':'color','quote':quote,'summary':'지금 보이는 화려한 색감 제외','polarity':'avoid',
+            'verification':'appearance','en':'vivid colors','terms':[]}]
+        duplicate=next(r for r in self.rows() if len(r['member_keys'])==2)
+        self.assertEqual(duplicate['chip_label'],'피하기: 화려한 색감')
+        self.edit(duplicate,'remove')
+        self.assertFalse(self.intent['requirements'][0]['active'])
+        self.assertEqual(len(self.rows()),1)
+        self.assertEqual(self.rows()[0]['kind'],'feeling')
+
+    def test_replace_a_group_creates_one_replacement_with_every_original_quote(self):
+        self.feeling('빈티지한거로')
+        self.pi('Style',['Vintage'],'빈티지로 볼래')
+        self.edit(self.rows()[0],'replace','Casual')
+        row,=self.rows()
+        self.assertEqual(row['values'],['Casual'])
+        self.assertEqual(row['chip_label'],'캐주얼')
+        self.assertEqual(set(row['quotes']),{'빈티지한거로','빈티지로 볼래'})
+        self.assertEqual(len(prefs.active(self.intent['preferences'],'confirmed_preferences')),1)
+
+    def test_same_quote_does_not_merge_or_delete_different_axes_or_scopes(self):
+        self.intent['situations']=[{'key':'occasion','value':'date'}]
+        self.pi('Color',['Navy'],'네이비 레귤러')
+        self.pi('Fit',['Regular'],'네이비 레귤러')
+        self.pi('Color',['Navy'],'네이비 레귤러',scope={'occasion':'date'})
+        self.intent['requirements']=[{'id':'req-1','active':True,'target_id':'top','dimension':'fit',
+            'quote':'네이비 레귤러','summary':'레귤러','status':'applied','verification':'catalog','polarity':'prefer'}]
+        self.intent['wishes']=[{'target_id':'top','quote':'네이비 레귤러','pi':[{'feature':'Fit','values':['Regular']}]}]
+        self.assertEqual(len(self.rows()),3)
+        row=next(r for r in self.rows() if r['axis']=='Color' and not r['scope'])
+        self.edit(row,'remove')
+        self.assertTrue(self.intent['requirements'][0]['active'])
+        self.assertEqual(len(self.intent['wishes']),1)
+        self.assertEqual(len(self.rows()),2)
+
+    def test_different_polarity_qualifiers_and_uncertainty_are_not_flattened(self):
+        self.pi('Style',['Vintage'],'빈티지')
+        self.pi('Style',['Vintage'],'빈티지 싫어',polarity='avoid')
+        self.feeling('너무 캐주얼하지 않게')
+        self.assertEqual(len(self.rows()),3)
+        self.assertTrue(any('않게' in r['chip_label'] for r in self.rows()))
+        self.intent['requirements']=[{'id':f'req-{n}','active':True,'target_id':'top','dimension':'sleeve_length',
+            'quote':text,'summary':text,'status':'unverified','verification':'physical','polarity':'prefer'}
+            for n,text in enumerate(['소매가 손등 위로 왔으면 좋겠어요','소매 둘레가 넉넉했으면 좋겠어요'])]
+        self.assertEqual(len([r for r in self.rows() if r['group']=='unverified']),2)
+
+    def test_unknown_fallback_labels_do_not_merge_unrelated_requests(self):
+        self.intent['requirements']=[{'id':f'req-{n}','active':True,'target_id':'top','dimension':'other',
+            'quote':text,'summary':text,'status':'pending','verification':'conversation','polarity':'prefer'}
+            for n,text in enumerate(['오늘 만날 사람에게 좋은 인상을 주고 싶어요','집에 가지고 있는 옷과 같이 입고 싶어요'])]
+        self.assertEqual(len(self.rows()),2)
+
+    def test_appearance_unknown_is_preserved_in_a_single_visual_request_chip(self):
+        prefs.say_feeling(self.intent['preferences'],target_id='top',text='작은 로고',quote='작은 로고',
+                          visual=True,en='a small logo',turn=2)
+        self.intent['requirements']=[{'id':'req-1','active':True,'status':'unverified','target_id':'top',
+            'dimension':'logo_size','quote':'작은 로고','summary':'작은 로고','polarity':'prefer',
+            'verification':'appearance','en':'a small logo','terms':[]}]
+        row,=self.rows()
+        self.assertEqual(row['group'],'unverified')
+        self.assertEqual(len(row['member_keys']),2)
+        self.assertFalse(row['can_confirm'])
+
+    def test_different_visual_qualifiers_on_the_same_feature_remain_distinct(self):
+        for text,en in [('큰 로고','a large logo'),('작은 로고','a small logo')]:
+            prefs.say_feeling(self.intent['preferences'],target_id='top',text=text,quote='가슴엔 큰 로고 소매엔 작은 로고',
+                              visual=True,en=en,turn=2)
+        self.assertEqual(len(self.rows()),2)

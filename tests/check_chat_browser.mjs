@@ -21,6 +21,7 @@ async function settle(page){await page.waitForTimeout(150);await page.locator('.
 async function state(page){return (await page.request.get(url+'/api/state')).json();}
 async function snap(page,name){await page.screenshot({path:join(captures,name+'.png'),fullPage:true});}
 try {
+ const threadWidths=[];
  const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
  page.on('pageerror',e=>errors.push(e.message));
  for(const condition of ['B','L1','L2']){
@@ -37,6 +38,16 @@ try {
    await page.locator('.c-ask.is-live [data-choice="skip"]').click();await settle(page);
   }
   assert.equal(await page.locator('.c-understanding').count(),condition==='L2'?1:0,condition+': panel treatment only');
+  const leftBox=await page.locator('.c-shortlist-side').boundingBox();
+  const chatBox=await page.locator('.c-thread').boundingBox();
+  assert.ok(leftBox.x+leftBox.width<=chatBox.x,condition+': shortlist on the left');
+  threadWidths.push(chatBox.width);
+  assert.equal(await page.locator('.c-side .c-tray').count(),0,'shortlist is separate from understanding');
+  if(condition==='L2'){
+   const rightBox=await page.locator('.c-side').boundingBox();
+   assert.ok(rightBox.x>=chatBox.x+chatBox.width,'understanding on the right');
+  }
+
   const live=()=>page.locator('.c-cards:not(.past) button.c-card-img:not([disabled])');
   assert.equal(await live().count(),4,condition+': recommendations');
   const before=await state(page);
@@ -85,6 +96,15 @@ try {
   assert.equal(refined.graph.ask,null,condition+': answer refinement before an old question');
   assert.equal(refined.graph.chat.filter(e=>e.role==='user').at(-1).references.length,2);
   assert.ok(refined.cards.length>0);
+  const reply=page.locator('.c-row.lumi').filter({has:page.locator('.c-cards:not(.past)')}).locator('.c-assistant').first();
+  assert.equal(await reply.count(),1,condition+': assistant text is in a bubble');
+  if(condition!=='B'){
+   assert.ok((await reply.innerText()).includes('반영한 내용'));
+   assert.equal(await reply.locator('.c-reply-evidence[open]').count(),0,'long processing details folded by default');
+   await reply.locator('.c-reply-evidence summary').click();
+   assert.ok((await reply.locator('.c-reply-evidence').innerText()).includes('반영'));
+   await reply.locator('.c-reply-evidence summary').click();
+  }
   await snap(page,condition+'-refined');
   await page.fill('#free-text','이번에는 색을 네이비로 보고 싶어요');
   await page.locator('#free-text').press('Enter');await settle(page);
@@ -143,6 +163,26 @@ try {
    await compact.click();
    assert.ok((await page.locator('.c-intent-detail').innerText()).includes(original));
    await snap(page,'L2-keyword-chips');
+   await page.fill('#free-text','빈티지와 스트릿함이 살아있으면. 빈티지한거로 볼래');
+   await page.locator('#free-text').press('Enter');await settle(page);
+   const unified=page.locator('.c-intent-item').filter({hasText:'빈티지 · 스트리트'});
+   assert.equal(await unified.count(),1,'one chip for repeated style wording and PI');
+   const grouped=(await state(page)).graph.understanding.items.find(i=>i.chip_label==='빈티지 · 스트리트');
+   assert.equal(grouped.member_keys.length,3);
+   await unified.locator('[data-action="panel-detail"]').click();
+   const detail=await page.locator('.c-intent-detail').innerText();
+   assert.ok(detail.includes('빈티지와 스트릿함이 살아있으면'));
+   assert.ok(detail.includes('빈티지한거로 볼래'));
+   await snap(page,'L2-unified-chip');
+   const beforeGroup=await state(page);
+   await unified.locator('[data-panel-op="required"]').click();await settle(page);
+   const afterGroup=await state(page);
+   assert.deepEqual(afterGroup.graph.chat,beforeGroup.graph.chat);
+   assert.equal(afterGroup.graph.set_id,beforeGroup.graph.set_id);
+   assert.equal(afterGroup.graph.understanding.items.filter(i=>i.chip_label==='빈티지 · 스트리트').length,1);
+   await page.locator('.c-intent-item').filter({hasText:'빈티지 · 스트리트'}).locator('[data-panel-op="remove"]').click();await settle(page);
+   assert.ok(!(await state(page)).graph.understanding.items.some(i=>/빈티지|스트리트/.test(i.chip_label)));
+
   }
   const savedBefore = refined.graph.shortlist.length;
   const chosen = (await state(page)).cards.slice(0,2).map(c=>c.product_id);
@@ -160,8 +200,8 @@ try {
   assert.equal(continued.graph.ask,null);
   await snap(page,condition+'-individual-save-and-similar');
   await page.setViewportSize({width:390,height:844});
-  await page.click('.c-drawer-btn');
   if(condition==='L2'){
+   await page.click('[data-action="drawer"]');
    const mobileState=await state(page);
    const arrow=page.locator('.c-understanding .c-chip-move').first();
    await arrow.focus();await page.keyboard.press('Enter');await settle(page);
@@ -170,6 +210,9 @@ try {
    assert.deepEqual((await state(page)).graph.chat,mobileState.graph.chat);
    await snap(page,'L2-mobile-chips');
   }
+  if(condition==='L2') await page.keyboard.press('Escape');
+  await page.click('[data-action="shortlist-drawer"]');
+  assert.equal(await page.locator('.c-shortlist-side[data-open="true"]').count(),1);
   await page.click('[data-action="tray-view"]');await page.waitForSelector('.c-library');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,condition+': no mobile overflow');
   while(await page.locator('.c-library [data-action="tray-remove"]').count()) {
@@ -179,6 +222,35 @@ try {
   await snap(page,condition+'-mobile-empty');
   await page.keyboard.press('Escape');assert.equal(await page.locator('.c-library').count(),0);
   await page.keyboard.press('Escape');await page.setViewportSize({width:1440,height:1000});
+ }
+ assert.ok(threadWidths.every(w=>Math.abs(w-threadWidths[0])<1),'same conversation width in every study condition');
+ // A separate fresh request protects implicit comparison independently of saved/selected examples.
+ for(const condition of ['B','L1','L2']){
+  await page.goto(url+'/?condition='+condition);
+  await page.click('.c-top [data-action="end"]');await page.click('[data-action="wrap-end"]');
+  await page.waitForSelector('.c-wrap-page');await page.click('[data-action="new"]');
+  await page.click('[data-action="gender"][data-gender="women"]');
+  await page.click('[data-action="garment"][data-garment="Top"]');await page.click('.c-cta');
+  await page.fill('#start-text','밝은 톤으로');await page.press('#start-text','Enter');await settle(page);
+  for(let i=0;i<6 && await page.locator('.c-ask.is-live').count();i++){
+   await page.locator('.c-ask.is-live [data-choice="skip"]').click();await settle(page);
+  }
+  const before=await state(page);
+  assert.equal(before.cards.length,4);
+  if(condition!=='B') assert.ok(before.graph.chat.find(e=>e.set_id===before.graph.set_id).cards.every(c=>c.facts.Tone.includes('Light')));
+  await page.fill('#free-text','좀 더 어두운 색감으로');await page.press('#free-text','Enter');await settle(page);
+  const after=await state(page),user=after.graph.chat.filter(e=>e.role==='user').at(-1);
+  assert.deepEqual(user.comparison_basis,{source:'latest_grid',count:4},condition+': latest group inferred');
+  assert.ok(!user.references?.length && !user.picks?.length,condition+': no fabricated image selection');
+  assert.deepEqual(after.graph.shortlist,before.graph.shortlist,condition+': comparison never saves');
+  assert.ok((await page.locator('.c-comparison-basis').last().innerText()).includes('4벌'));
+  if(condition!=='B'){
+   assert.ok(after.cards.length>0);
+   const assistant=page.locator('.c-row.lumi').filter({has:page.locator('.c-cards:not(.past)')}).locator('.c-assistant').first();
+   assert.ok(!(await assistant.innerText()).includes('아직 추천에 반영하지 못했어요'));
+   assert.ok(after.graph.chat.find(e=>e.set_id===after.graph.set_id).cards.every(c=>!c.facts.Tone.includes('Light')),condition+': actual darker candidates');
+  }
+  await snap(page,condition+'-implicit-comparison');
  }
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({ok:true,conditions:['B','L1','L2'],captures,checks:['save-only','no-preference-on-storage','multi-reference','results-first','popup-links-delete','mobile']}));

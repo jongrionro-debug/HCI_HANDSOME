@@ -67,6 +67,8 @@ def _say_pi(state: dict[str, Any], target_id: str | None, axis: str, values: lis
         return prefs.correct(state, target_id=target_id, axis=axis, values=values, polarity=polarity, quote=quote,
                              evidence=evidence, scope=sc, required=True if required else None, turn=turn)
     old = next((i for i in same if i["polarity"] == polarity), None)
+    if old is not None and not any(m['axis']==axis for m in dialogue.relative_moves(quote)):
+        old.pop('relative',None)  # an explicit absolute correction releases the earlier comparison boundary
     if old is not None:  # "네이비도 좋아요": an addition widens the item instead of standing against it
         return prefs.extend(state, old["id"], values, quote=quote, evidence=evidence,
                             required=True if required else None, turn=turn)
@@ -207,14 +209,20 @@ def critique(intent: dict[str, Any], view: dict[str, Any], note: dict[str, Any],
     if base is None:
         return "no_base_score"
     table = questions.value_scores(axis, questions.v3_group(view, axis), scales)
-    _, values = questions.relative_values(axis, base, note["direction"], note["step"], table)
+    target, values = questions.relative_values(axis, base, note["direction"], note["step"], table)
+    comparison = note.get('group_comparison')
+    if not values and comparison and axis=='Tone' and table:
+        # Tone has actual L* values within each label, so a darker Dark item can still exist.
+        values = [min(table,key=lambda value:abs(table[value]-target))]
     if not values:
         return "no_move"
     try:
-        prefs.correct(_state(intent), target_id=view["target_id"], axis=axis, values=values, quote=note.get("quote") or "",
+        item_id = prefs.correct(_state(intent), target_id=view["target_id"], axis=axis, values=values, quote=note.get("quote") or "",
                       evidence=[f"product:{pid}" for pid in (intent.get("refinement") or {}).get("product_ids", [view["product_id"]])], scope={}, turn=intent["turn"])
     except prefs.StateError:
         return "no_move"
+    if comparison:
+        prefs.find(_state(intent),item_id)[1]['relative'] = dict(comparison)
     return None
 
 
@@ -275,7 +283,7 @@ def pool(intent: dict[str, Any], products: list[dict[str, Any]], target_id: str)
 def eligible(intent: dict[str, Any], products: list[dict[str, Any]], target_id: str,
              visual: Callable[..., str] | None = None) -> list[dict[str, Any]]:
     return [p for p in grid_plan.passes_required(pool(intent, products, target_id), _state(intent), target_id, scope(intent), visual)
-            if dialogue.catalog_allowed(intent, p)]
+            if dialogue.catalog_allowed(intent, p) and dialogue.relative_allowed(intent, p)]
 
 
 def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed: str,

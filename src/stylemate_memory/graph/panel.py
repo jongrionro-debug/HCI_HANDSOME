@@ -20,20 +20,24 @@ def _error(code='invalid_input'):
     raise StyleMateError(code, '조건이 바뀌었어요. 패널을 확인하고 다시 수정해 주세요.')
 
 
+def _scope(intent):
+    return structured.scope(intent) if "situations" in intent else {}
+
+
 def _items(intent):
     state = prefs.ensure(intent)
     result = {}
     for bucket in ('required_constraints', 'confirmed_preferences', 'hypotheses'):
-        for item in prefs.active(state, bucket):
+        for item in prefs.active(state, bucket, scope=_scope(intent)):
             result['state:' + item['id']] = (bucket, item)
     for row in dialogue.active_requirements(intent):
         # Mapped state items already explain the request; keep unsupported/physical clauses separately.
-        if row.get('status') in ('pending', 'unverified', 'catalog', 'noted', 'retained'):
+        if row.get('status') in ('pending', 'unverified', 'partial', 'catalog', 'noted', 'retained'):
             result['request:' + row['id']] = ('requirements', row)
     return result
 
 
-def validate_edit(intent, key, edit, registry):
+def _validate_item(intent, key, edit, registry):
     if not isinstance(key, str) or not isinstance(edit, dict) or set(edit) != {'operation', 'value'}:
         _error()
     operation, value = edit['operation'], edit['value']
@@ -61,19 +65,43 @@ def validate_edit(intent, key, edit, registry):
     return bucket, item
 
 
+def _linked_requirement(item, row):
+    if item.get('quote') != row.get('quote') or item.get('target_id') != row.get('target_id'):
+        return False
+    if item.get('kind') == 'pi':
+        return dialogue.related(row, item, pi=True)
+    if item.get('kind') == 'feeling':
+        return row.get('dimension','').casefold() in ('style','feeling','mood')
+    return (row.get('summary') == item.get('text')
+            or bool(item.get('en') and row.get('en') == item['en']))
+
+
+def _linked_visual(item, other):
+    return (item.get('target_id') == other.get('target_id') and item.get('quote') == other.get('quote')
+            and (other.get('target', other.get('text')) == item.get('text', item.get('summary'))
+                 or bool(item.get('en') and other.get('en') == item['en'])))
+
+
 def _retire_legacy(intent, item):
-    """An old legacy projection must not resurrect a removed/corrected interpretation on the next turn."""
+    """Retire this meaning only: independent axes can share an entire source sentence."""
     quote = item.get('quote')
     if quote:
-        intent['wishes'] = [w for w in intent.get('wishes', []) if w.get('quote') != quote]
-        intent['visual_conditions'] = [v for v in intent.get('visual_conditions', []) if v.get('quote') != quote]
+        def same_wish(wish):
+            if wish.get('quote') != quote or wish.get('target_id') != item.get('target_id'):
+                return False
+            axes = {item['axis']} if item.get('axis') else dialogue.requirement_axes(item) if item.get('dimension') else set()
+            if axes:
+                return bool(axes & {b['feature'] for b in wish.get('pi', [])})
+            return item.get('kind') == 'feeling' and bool(wish.get('fea')) and not wish.get('pi')
+        intent['wishes'] = [w for w in intent.get('wishes', []) if not same_wish(w)]
+        intent['visual_conditions'] = [v for v in intent.get('visual_conditions', []) if not _linked_visual(item,v)]
     if item.get('axis'):
         intent['hypotheses'] = [h for h in intent.get('hypotheses', [])
                                if not (h['target_id'] == item['target_id'] and h['axis'] == item['axis'])]
 
 
 def _mutate_item(intent, key, edit, registry):
-    bucket, old = validate_edit(intent, key, edit, registry)
+    bucket, old = _validate_item(intent, key, edit, registry)
     operation, value = edit['operation'], edit['value']
     state, turn = prefs.ensure(intent), intent['turn']
     source = prefs.find(state, old.get('fea_ref')) if old.get('fea_ref') else None
@@ -94,8 +122,8 @@ def _mutate_item(intent, key, edit, registry):
         _retire_legacy(intent, old)
         # Remove any visual proposal made from that exact requirement. Physical facts remain unverified.
         for b in ('required_constraints', 'confirmed_preferences'):
-            for item in prefs.active(state, b, kind='visual'):
-                if item.get('quote') == quote:
+            for item in prefs.active(state, b, scope=_scope(intent), kind='visual'):
+                if _linked_visual(old, item):
                     prefs.reject(state, item['id'], quote=quote, turn=turn)
         return
     old_id = old['id']
@@ -106,11 +134,11 @@ def _mutate_item(intent, key, edit, registry):
     if operation == 'remove':
         prefs.reject(state, old_id, quote=quote, evidence=['panel:' + old_id], turn=turn)
         if old.get('kind') == 'feeling':
-            for hyp in prefs.active(state, 'hypotheses'):
+            for hyp in prefs.active(state, 'hypotheses', scope=_scope(intent)):
                 if hyp.get('fea_ref') == old_id:
                     prefs.reject(state, hyp['id'], quote=quote, turn=turn)
         for r in dialogue.active_requirements(intent):
-            if r.get('quote') == quote:
+            if _linked_requirement(old, r):
                 r['active'] = False
         _retire_legacy(intent, old)
         return
@@ -124,8 +152,10 @@ def _mutate_item(intent, key, edit, registry):
             return
         prefs.reject(state, old_id, quote=quote, turn=turn)
         if old['kind'] == 'pi':
-            prefs.say(state, target_id=old['target_id'], axis=old['axis'], values=old['values'], polarity=old['polarity'],
+            new_id = prefs.say(state, target_id=old['target_id'], axis=old['axis'], values=old['values'], polarity=old['polarity'],
                       quote=quote, evidence=['panel:' + old_id], scope=old['scope'], required=required, turn=turn)
+            if old.get('relative'):
+                prefs.find(state,new_id)[1]['relative'] = deepcopy(old['relative'])
         elif old['kind'] in ('feeling', 'visual'):
             prefs.say_feeling(state, target_id=old['target_id'], text=old['text'], quote=quote, en=old.get('en'),
                               visual=old['kind']=='visual', polarity=old['polarity'], scope=old['scope'], required=required, turn=turn)
@@ -135,27 +165,27 @@ def _mutate_item(intent, key, edit, registry):
     if operation == 'replace':
         _retire_legacy(intent, old)
         for requirement in dialogue.active_requirements(intent):
-            if requirement.get('quote') == quote:
+            if _linked_requirement(old, requirement):
                 requirement['active'] = False
         if old['kind'] == 'pi':
             prefs.correct(state, target_id=old['target_id'], axis=old['axis'], values=[value], polarity=old['polarity'],
                           quote=value_label(old["axis"], value), evidence=['panel:' + old_id], scope=old['scope'], required=bucket=='required_constraints', turn=turn)
         elif old['kind'] in ('feeling', 'visual'):
             prefs.reject(state, old_id, quote=value, turn=turn)
-            for hyp in prefs.active(state, 'hypotheses'):
+            for hyp in prefs.active(state, 'hypotheses', scope=_scope(intent)):
                 if hyp.get('fea_ref') == old_id:
                     prefs.reject(state, hyp['id'], quote=value, turn=turn)
             prefs.say_feeling(state, target_id=old['target_id'], text=value, quote=value, en=value,
                               visual=old['kind']=='visual', polarity=old['polarity'], scope=old['scope'],
                               required=bucket=='required_constraints', evidence=['panel:' + old_id], turn=turn)
             for r in dialogue.active_requirements(intent):
-                if r.get('quote') == quote:
+                if _linked_requirement(old, r):
                     r['active'] = False
         else:
             _error()
 
 
-def _mutate(intent, key, edit, registry):
+def _mutate_single(intent, key, edit, registry):
     original = deepcopy(_items(intent).get(key, (None, {}))[1])
     source = prefs.find(prefs.ensure(intent), original.get('fea_ref')) if original.get('fea_ref') else None
     original_quote = original.get('panel_original_quote') or (source[1].get('quote') if source else None) or original.get('quote')
@@ -170,6 +200,35 @@ def _mutate(intent, key, edit, registry):
             item['panel_original_quote'] = original_quote
             item['panel_note'] = note
             item['panel_pending'] = True
+
+
+def validate_edit(intent, key, edit, registry):
+    group = _find_group(intent, key, registry)
+    if not group:
+        _error()
+    # A replacement becomes one canonical item; companions are retired, not each rewritten.
+    primary = group['key']
+    result = _validate_item(intent, primary, edit, registry)
+    for member in group['member_keys']:
+        if member != primary:
+            _validate_item(intent, member, {'operation':'remove','value':None} if edit['operation']=='replace' else edit, registry)
+    return result
+
+
+def _mutate(intent, key, edit, registry):
+    validate_edit(intent, key, edit, registry)
+    group = _find_group(intent, key, registry)
+    keys = group['member_keys']
+    before = set(_items(intent))
+    for member in [group['key']] + [k for k in keys if k != group['key']]:
+        if member not in _items(intent):
+            continue  # removing a source can also retire its dependent interpretation
+        operation = edit if edit['operation'] != 'replace' or member == group['key'] else {'operation':'remove','value':None}
+        _mutate_single(intent, member, operation, registry)
+    # Every original wording remains available after a group edit.
+    for new_key, (_, item) in _items(intent).items():
+        if new_key not in before:
+            item['panel_original_quotes'] = list(group['quotes'])
 
 
 def preview(intent, registry):
@@ -246,6 +305,9 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
             continue
         text = re.sub(r'\s+', ' ', candidate).strip(' \"“”‘’.,!?')
         text = re.sub(r'^(?:저는|나는|제가|이번에는|최대한)\s*', '', text)
+        if item.get('polarity') == 'avoid':
+            text = re.sub(r'^지금\s*보이는\s*', '', text)
+            text = re.sub(r'\s*제외$', '', text).strip()
         # Remove reporting/request wrappers, not the condition or its negation.
         text = re.sub(r'\s*(?:을|를)?\s*(?:원해요|원해|원한다|원합니다|찾고 있어요|찾는다|찾아요|필요해요|필요해|필요하다)[.!?]*$', '', text)
         text = re.sub(r'\s*(?:입고 싶어요|입고 싶어|입고 싶다)[.!?]*$', '', text)
@@ -262,8 +324,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
     }.get(item.get('dimension'), '추가 요구'))
 
 
-def view(intent: dict[str, Any], registry) -> dict[str, Any]:
-    state = preview(intent, registry)
+def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
     dictionary = registry.describe()['product_information']
     rows = []
     for key, (bucket, item) in _items(state).items():
@@ -277,12 +338,12 @@ def view(intent: dict[str, Any], registry) -> dict[str, Any]:
             label = item.get('text') or item.get('summary') or item.get('quote') or '요구'
         if kind == 'price':
             continue
-        group = 'guess' if bucket == 'hypotheses' else 'unverified' if bucket == 'requirements' and item.get('status') in ('unverified','pending') else 'stated'
+        group = 'guess' if bucket == 'hypotheses' else 'unverified' if bucket == 'requirements' and item.get('status') in ('unverified','pending','partial') else 'stated'
         origin = prefs.find(prefs.ensure(state), item.get('fea_ref')) if item.get('fea_ref') else None
         quote = item.get('panel_original_quote') or (origin[1].get('quote') if origin else item.get('quote'))
         choices = []
         if kind == 'pi':
-            target = next((t for t in intent['targets'] if t['target_id'] == item['target_id']), None)
+            target = next((t for t in state['targets'] if t['target_id'] == item['target_id']), None)
             spec = dictionary.get(axis, {})
             allowed = spec.get('values_by_garment_type', {}).get(target['garment_type'], spec.get('values', [])) if target else spec.get('values', [])
             choices = [{'value': v, 'label': value_label(axis, v)} for v in allowed]
@@ -290,7 +351,129 @@ def view(intent: dict[str, Any], registry) -> dict[str, Any]:
                      'values': values, 'choices': choices, 'required': bucket=='required_constraints' or bool(item.get('required')),
                      'kind': kind or 'requirement', 'pending': False,
                      'edit_note': item.get('panel_note'),
+                     'target_id': item.get('target_id'), 'scope': item.get('scope') or {},
+                     'quotes': list(dict.fromkeys(item.get('panel_original_quotes') or [quote])) if quote else [],
                      'status': '확인 전 추정' if group=='guess' else '확인할 정보 부족' if group=='unverified' else '사용자 요구',
                      'can_confirm': bucket=='hypotheses'})
+    return rows
+
+
+def _plain(text):
+    return re.sub(r'[\W_]+', '', str(text or '').casefold())
+
+
+def _concept(item, dictionary):
+    """Only literal dictionary words identify concepts. Abstract moods are never guessed into PI here."""
+    kind = item.get('kind')
+    if kind == 'pi':
+        return item['axis'], frozenset(item['values'])
+    text = (item.get('quote') if kind == 'feeling' else item.get('text') or item.get('summary') or item.get('quote')) or ''
+    # A negative sentence must not become a positive style keyword merely because it contains the name.
+    if kind == 'feeling' and item.get('polarity') != 'avoid' and re.search(r'않|말고|싫|제외|피하|없는', text):
+        return None
+    found = {}
+    aliases = {('Style','Street'): ('스트릿',), ('Style','Sporty'): ('스포츠 스타일',)}
+    for axis in ('Style','Pattern','Detail','Texture','Tone','Color','Type'):
+        for value in dictionary.get(axis, {}).get('values', []):
+            words = [value_label(axis, value), *aliases.get((axis, value), ())]
+            ko_match = any(len(word) >= 2 and word in text for word in words)
+            en_match = bool(re.search(r'(?<![a-z])' + re.escape(value.casefold()) + r'(?![a-z])', text.casefold()))
+            if ko_match or en_match:
+                found.setdefault(axis, set()).add(value)
+    # 니트 can name Type or Texture: do not disambiguate a free-text request in the presentation layer.
+    if len(found) != 1:
+        return None
+    axis, values = next(iter(found.items()))
+    if kind == 'feeling' and axis != 'Style':
+        return None
+    return axis, frozenset(values)
+
+
+def _descriptor(row, item, dictionary):
+    concept = _concept(item, dictionary)
+    text = item.get('text') or item.get('summary') or item.get('quote') or row['label']
+    return {'concept': concept, 'text': _plain(text), 'quote': item.get('quote') or '',
+            'en': item.get('en'), 'polarity': item.get('polarity','prefer'), 'physical': item.get('verification') == 'physical'}
+
+
+def _same_group(a, b):
+    if (a['target_id'],a['scope']) != (b['target_id'],b['scope']):
+        return False
+    if (a['group']=='guess') != (b['group']=='guess'):
+        return False
+    x,y = a['_meaning'],b['_meaning']
+    if x['physical'] != y['physical']:
+        return False
+    if x['polarity'] == y['polarity'] and x['text'] == y['text']:
+        if x['concept'] == y['concept'] or not x['concept'] and not y['concept']:
+            return True
+        if a['kind'] != 'pi' and b['kind'] != 'pi' and (not x['concept'] or not y['concept']):
+            return True
+    if not x['concept'] or not y['concept'] or x['concept'][0] != y['concept'][0]:
+        return False
+    axis = x['concept'][0]
+    if axis == 'Style' and x['polarity'] == y['polarity']:
+        return bool(x['concept'][1] & y['concept'][1])
+    # PI and residual vision can express the same feature at different precision/direction
+    # (avoid Graphic vs prefer fewer graphics). Link only to the same original clause.
+    if x['quote'] == y['quote'] and x['concept'][1] == y['concept'][1]:
+        if 'pi' in (a['kind'],b['kind']):
+            return x['polarity'] == y['polarity'] or bool(re.search(r'적|덜|줄|less|fewer', x['quote'], re.I))
+        return bool(x['en'] and x['en']==y['en'] and x['polarity']==y['polarity'])
+    if a['kind'] == b['kind'] == 'pi':
+        return x['polarity'] == y['polarity'] and x['concept'] == y['concept']
+    return False
+
+
+def _groups(intent, registry):
+    dictionary = registry.describe()['product_information']
+    raw = _items(intent)
+    rows = _rows(intent, registry)
+    for row in rows:
+        row['_meaning'] = _descriptor(row, raw[row['key']][1], dictionary)
+    groups = []
+    for row in rows:
+        linked = [group for group in groups if any(_same_group(row, other) for other in group)]
+        merged = [row]
+        for group in linked:
+            groups.remove(group)
+            merged += group
+        groups.append(merged)
+    result = []
+    for members in groups:
+        # A visual residual preserves qualifiers; otherwise prefer the explicit PI editor.
+        primary = min(members, key=lambda r: ({'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
+                                             not r['required'], rows.index(r)))
+        item = {k:v for k,v in primary.items() if k != '_meaning'}
+        item['member_keys'] = [primary['key']] + [r['key'] for r in members if r['key'] != primary['key']]
+        item['required'] = any(r['required'] for r in members)
+        if any(r['group']=='unverified' for r in members):
+            item['group'],item['status'] = 'unverified','확인할 정보 부족'
+        item['quotes'] = list(dict.fromkeys(q for r in members for q in r['quotes'] if q))
+        item['quote'] = primary['quote']
+        styles = set().union(*(r['_meaning']['concept'][1] for r in members
+                              if r['_meaning']['concept'] and r['_meaning']['concept'][0]=='Style'))
+        if styles:
+            order = dictionary['Style']['values']
+            words = [value_label('Style', v) for v in order if v in styles]
+            title = ('피하기: ' if primary['_meaning']['polarity']=='avoid' else '') + ' · '.join(words)
+            item['chip_label'] = title
+            if len(members)>1:
+                item['label'] = title
+            if primary['kind']=='pi':
+                item['values'] = [v for v in order if v in styles]
+        # Restoring groups in source order keeps the panel stable after a pure read.
+        result.append((min(rows.index(r) for r in members), item))
+    return [row for _,row in sorted(result,key=lambda r:r[0])]
+
+
+def _find_group(intent, key, registry):
+    if not isinstance(key, str):
+        return None
+    return next((g for g in _groups(intent, registry) if key in g['member_keys']), None)
+
+
+def view(intent: dict[str, Any], registry) -> dict[str, Any]:
+    rows = _groups(preview(intent, registry), registry)
     return {'version': conditions.DESIGN_VERSION, 'items': rows, 'dirty': False,
             'draft_count': 0, 'interaction':'silent_next_turn'}

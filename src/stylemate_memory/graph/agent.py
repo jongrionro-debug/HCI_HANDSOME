@@ -167,7 +167,11 @@ Study core additions:
 - PI-external visible preferences (e.g. high neck avoidance) also use add_visual_condition with matching direction.
   Physical opacity/actual sleeve measurements are NOT visual certainty. Never use one critique for both body/sleeve.
 
-- dialogue.reference_products is the explicit subject of this turn. "이거/이 옷들" refers to THESE IDs,
+- dialogue.reference_context tells the subject. source=selection means explicitly selected items; source=latest_grid
+  means no selection and a relative request refers to the latest recommendation group, never an arbitrary member.
+  Do not treat these automatic references as likes or saved items. For relative Fit/Tone/Weight use critique;
+  the host binds the complete group. Absolute requests ("어두운 톤", "네이비") are not comparative by themselves.
+- dialogue.reference_products is the subject of this turn. "이거/이 옷들" refers to THESE IDs,
   not any other visible product. Handle every requested change, preserving the overall reference mood softly.
   A saved shortlist is storage only, not evidence of preference. Do not infer preferences from it.
 - dialogue.history and preferences describe the conversation so far. Resolve short replies using the open
