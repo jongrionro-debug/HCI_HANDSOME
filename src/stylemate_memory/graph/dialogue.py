@@ -1,0 +1,446 @@
+"""Current-turn context shared by research screens. References are not saved likes.
+
+The structured agent sees explicit references, concise history and evidence state. Retrieval keeps the
+reference look inside preference tiers; only the attributes actually requested become preference edits.
+B receives the same reference IDs/history through its own raw-product payload, never this PI summary.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import re
+from typing import Any
+
+from . import preferences as prefs
+from .labels import value_label
+
+
+def begin(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, Any]],
+          dictionary: dict[str, Any] | None = None) -> None:
+    if event['type'] == 'save':
+        return
+    if dictionary is not None:
+        repair_mappings(intent, dictionary)
+    intent.pop('dialogue_issue', None)
+    intent['explore_direction'] = False
+    intent['requirement_turn'] = []
+    intent['previous_grid_facts'] = [deepcopy(c.get('facts', {})) for c in (intent.get('last_grid') or {}).get('cards', [])]
+    intent['turn_changes'] = []
+    intent['dialogue_was_started'] = bool(intent.get('turn'))
+    intent['dialogue_before'] = deepcopy((intent.get('preferences') or {}).get('confirmed_preferences', [])
+                                        + (intent.get('preferences') or {}).get('required_constraints', []))
+    signal = event.get('grid') or {}
+    # Photo references belong to one submitted request; conversation preferences persist separately.
+    intent.pop('refinement', None)
+    cards = (intent.get('last_grid') or {}).get('cards', [])
+    ids = signal.get('references') or (signal.get('selected') if event.get('chat_text') else []) or []
+    references = [c['product_id'] for c in cards if c['candidate_id'] in ids]
+    if references:
+        intent['refinement'] = {'product_ids': references, 'changed_axes': []}
+    if event.get('chat_text') and intent.get('refinement'):
+        intent['reference_turn'] = True
+        by_id = {p['product_id']: p for p in products}
+        intent['chat_in']['references'] = [{k: by_id[pid].get(k) for k in ('product_id', 'image_id', 'image_version')}
+                                           for pid in intent['refinement']['product_ids'] if pid in by_id]
+    else:
+        intent['reference_turn'] = False
+
+
+def payload(intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
+    ids = (intent.get('refinement') or {}).get('product_ids', [])
+    history = []
+    for entry in intent.get('chat', [])[-20:]:
+        text = entry.get('text') or entry.get('answer') or ' '.join(n['text'] for n in entry.get('notices', []) if n.get('text'))
+        if entry.get('ask'):
+            text = entry['ask']['prompt'] + ' ' + str(entry.get('answer') or '')
+        if text:
+            history.append({'role': entry['role'], 'text': text[:800]})
+    state = prefs.ensure(intent)
+    return {'reference_products': [{k: p.get(k) for k in ('product_id', 'target_id', 'facts')}
+                                   for p in products if p['product_id'] in ids],
+            'history': history,
+            'panel_changes': [e['changes'] for e in intent.get('study_log', []) if e.get('event')=='panel_saved'][-8:],
+            'requirements': [{k: r.get(k) for k in ('id', 'target_id', 'dimension', 'quote', 'summary', 'polarity', 'status')}
+                             for r in active_requirements(intent)],
+            'preferences': [{k: item.get(k) for k in ('id', 'kind', 'axis', 'values', 'text', 'quote', 'polarity')}
+                            | {'required': bucket == 'required_constraints'}
+                            for bucket in ('required_constraints', 'confirmed_preferences')
+                            for item in prefs.active(state, bucket)],
+            'policy': 'shortlisted items are storage only; explicit reference edits are current intent; panel changes are explicit user instructions, already reflected in preferences, and supersede older dialogue unless the current text corrects them'}
+
+
+def finish(intent: dict[str, Any]) -> None:
+    before = {p['id']: p for p in intent.get('dialogue_before', [])}
+    state = prefs.ensure(intent)
+    changed = [p for b in ('required_constraints', 'confirmed_preferences') for p in prefs.active(state, b)
+               if p != before.get(p['id'])]
+    intent['turn_changes'] = [{'axis': p.get('axis'), 'values': p.get('values', []), 'kind': p['kind'],
+                               'quote': p['quote'], 'polarity': p.get('polarity'), 'target_id': p.get('target_id')} for p in changed]
+    if intent.get('refinement'):
+        intent['refinement']['changed_axes'] = list(dict.fromkeys(intent['refinement'].get('changed_axes', [])
+                                                   + [p['axis'] for p in changed if p.get('axis')]))
+
+
+def ordinal_fallback(intent: dict[str, Any], text: str) -> list[dict[str, Any]]:
+    """A narrow deterministic safety net for explicit relative words missed by the model, not implicit likes."""
+    refs = (intent.get('refinement') or {}).get('product_ids', [])
+    if not refs:
+        return []
+    rules = [('Fit', 'down', r'더\s*(?:핏|슬림)|너무\s*(?:커|크)|덜\s*넉넉'),
+             ('Fit', 'up', r'더\s*(?:여유|넉넉)|너무\s*(?:끼|작)'),
+             ('Tone', 'down', r'더\s*어두'), ('Tone', 'up', r'더\s*밝'),
+             ('Length', 'down', r'더\s*짧'), ('Length', 'up', r'더\s*길'),
+             ('Weight', 'down', r'더\s*얇'), ('Weight', 'up', r'더\s*두꺼')]
+    return [{'base_product_id': refs[0], 'axis': axis, 'direction': -1 if direction == 'down' else 1,
+             'step': 'step_small', 'quote': text[:400]} for axis, direction, pattern in rules if re.search(pattern, text)
+            and not (axis == 'Length' and re.search(r'소매|팔', text))]
+
+
+def results_first(intent: dict[str, Any]) -> bool:
+    return bool(intent.get('reference_turn') or intent.get('explore_direction')
+                or (intent.get('dialogue_was_started') and (intent.get('requirement_turn') or intent.get('turn_changes'))))
+
+
+def affinity(intent: dict[str, Any], products: list[dict[str, Any]], tid: str):
+    context = intent.get('refinement') or {}
+    references = [p for p in products if p['product_id'] in context.get('product_ids', []) and p['target_id'] == tid]
+    if not references:
+        return None
+    changed = set(context.get('changed_axes', []))
+    def similarity(product):
+        def overlap(reference):
+            axes = set(reference['facts']) - changed - {'Price', 'Brand'}
+            matches = [len(set(product['facts'].get(a) or []) & set(reference['facts'][a])) /
+                       max(1, len(set(product['facts'].get(a) or []) | set(reference['facts'][a]))) for a in axes]
+            return sum(matches) / max(1, len(matches))
+        return max(overlap(r) for r in references)
+    return similarity
+
+
+# A requirement is about a semantic dimension, not every tool sharing its source sentence.
+_DIMENSIONS = {
+    'garment_type': ('Type',), 'type': ('Type',), 'color': ('Color',), 'colour': ('Color',),
+    'pattern': ('Pattern',), 'detail': ('Detail',), 'texture': ('Texture',),
+    'fabric_structure': ('Texture',), 'fabric': ('Fabric',), 'material': ('Fabric',),
+    'style': ('Style',), 'fit': ('Fit',), 'tone': ('Tone',), 'weight': ('Weight',),
+    'body_length': ('Length',), 'length': ('Length',), 'silhouette': ('Silhouette',),
+    # No current PI value describes neckline shape, sleeve measurements or logo size.
+    'neckline': (), 'sleeve_length': (), 'logo_size': (), 'fabric_opacity': (),
+}
+
+
+def requirement_axes(row: dict[str, Any]) -> set[str]:
+    dimension = row['dimension'].strip().casefold().replace('-', '_')
+    known = _DIMENSIONS.get(dimension)
+    declared = row.get('pi_axes')
+    if known is not None:
+        return set(known) if declared is None else set(known) & set(declared)
+    # New/compound dimensions need an explicit link; never infer it from quote containment.
+    return set(declared or [])
+
+
+def related(row: dict[str, Any], item: dict[str, Any], *, pi: bool = False) -> bool:
+    quote = item.get('quote') or ''
+    if not quote or not (quote in row['quote'] or row['quote'] in quote):
+        return False
+    if item.get('target_id') not in (None, row.get('target_id')) and row.get('target_id') is not None:
+        return False
+    if pi:
+        return (item.get('axis') in requirement_axes(row)
+                and item.get('polarity', 'prefer') == ('avoid' if row['polarity'] == 'avoid' else 'prefer'))
+    return True
+
+
+def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, Any]) -> str | None:
+    """Reject known coarse substitutions; schema membership alone is not semantic equivalence."""
+    if axis == 'Detail' and 'Collar' in values and re.search(
+            r'브이넥|브이\s*넥|[vV]\s*[- ]?넥|v[- ]?neck|라운드넥|크루넥|목폴라|터틀넥|모크넥|하프\s*폴라', quote, re.I):
+        if not re.search(r'(?:칼라|카라|옷깃)\s*(?:는\s*|가\s*)?(?:없|빼|제외)|collarless|without\s+(?:a\s+)?collar', quote, re.I):
+            return 'neckline_not_collar'
+    if axis == 'Type' and 'Sweater' in values and re.search(r'니트\s*(?:소재|조직|짜임)|knit\s*(?:fabric|texture)', quote, re.I):
+        return 'material_not_garment_type'
+    if axis == 'Pattern' and re.search(r'패턴|무늬', quote):
+        # A generic patterned design does not name a particular pattern. An OR of all non-solid
+        # patterns is allowed; per-garment validation still runs separately in the converter.
+        named = any(value_label(axis, v).casefold() in quote.casefold() or v.casefold() in quote.casefold()
+                    for v in values)
+        non_solid = set((pi.get(axis) or {}).get('values') or []) - {'Solid', 'Dot'}
+        if not named and not (set(values) >= non_solid or (values == ['Solid'] and re.search(r'무지|solid', quote, re.I))):
+            return 'pattern_not_named'
+    return None
+
+
+def repair_mappings(intent: dict[str, Any], dictionary: dict[str, Any]) -> None:
+    """Retain old evidence, but stop using a known invalid coarse mapping in an ongoing conversation."""
+    state = intent.get('preferences')
+    if not state:
+        return
+    for bucket in ('required_constraints', 'confirmed_preferences'):
+        for item in prefs.active(state, bucket, kind='pi'):
+            issue = pi_semantic_issue(item['axis'], item['values'], item.get('quote', ''), dictionary)
+            if not issue:
+                continue
+            item['status'], item['replaced_by'] = 'superseded', 'semantic-repair'
+            intent.setdefault('question_log', []).append({'event': 'semantic_repair', 'turn': intent.get('turn', 0),
+                                                         'preference_id': item['id'], 'reason': issue})
+            for row in active_requirements(intent):
+                if related(row, item):
+                    row['pi_coverage'], row['status'] = 'none', 'unverified'
+                    row.pop('pi_matches', None)
+                    row.pop('candidate_count', None)
+
+
+def explain(intent: dict[str, Any]) -> None:
+    """Describe applied state and returned candidates, never 'only changed X' without checking invariants."""
+    if intent.get('event', {}).get('type') == 'save':
+        return
+    if intent.get('outcome') == 'question' and intent.get('route_question'):
+        return
+    changes = [c for c in intent.get('turn_changes', []) if c.get('axis')]
+    requirements = [r for r in active_requirements(intent) if r['id'] in intent.get('requirement_turn', [])]
+    if not intent.get('reference_turn') and not changes and not requirements:
+        return
+    intent['notices'] = [n for n in intent.get('notices', []) if n.get('kind') not in ('critique', 'impression', 'visual')]
+    cards = (intent.get('last_grid') or {}).get('cards', []) if intent.get('outcome') == 'grid' else []
+    if requirements:
+        phrases = []
+        for r in requirements:
+            label = r['summary']
+            if r['status'] == 'unverified':
+                label += ' — 요청은 유지하지만 상품 정보로 확인하지 못했어요'
+            elif r['status'] == 'visual_estimate':
+                label += ' — 사진 유사도로 참고한 추정이에요'
+                if not r.get('visual_matches'):
+                    label += '. 이번 후보에서 충분히 가까운 모습은 찾지 못했어요'
+            elif r['status'] == 'partial':
+                label += ' — 일부 속성만 반영했고, 나머지 모습은 아직 확인하지 못했어요'
+            elif r['status'] == 'pending':
+                label += ' — 아직 추천에 반영하지 못했어요'
+            elif r['status'] == 'retained':
+                label += ' — 선택한 옷의 분위기를 계속 참고했어요'
+            elif r['status'] == 'noted':
+                label += ' — 말씀하신 맥락으로 남겨 두었어요'
+            elif r['status'] == 'tentative':
+                label += ' — 취향 해석으로 참고했어요'
+            elif r['status'] == 'catalog':
+                label += (' — 상품명에 해당 표현이 있는 후보는 제외했어요. 표기가 없는 상품의 실제 형태는 확인이 필요해요'
+                          if r['polarity'] == 'avoid' else ' — 상품명의 해당 표현을 우선 참고했어요')
+            elif r['status'] == 'exploring':
+                label = '필수 조건은 유지하고, 이전 후보와 스타일·종류·실루엣이 다른 방향을 찾아봤어요'
+            else:
+                edits = [c for c in changes if related(r, c, pi=True)]
+                values = [value_label(c['axis'], v) + (' 제외' if c.get('polarity') == 'avoid' else '')
+                          for c in edits for v in c.get('values', [])]
+                label += (' → ' + '·'.join(values) if values else '') + ' 방향으로 반영했어요'
+            if r.get('pi_coverage') == 'partial' and r['status'] == 'visual_estimate':
+                label += ' (PI로 표현한 속성 외의 모습은 추정이에요)'
+            if r.get('pi_coverage') == 'exact' and r.get('candidate_count') and r.get('pi_matches') is not None:
+                label += f" (이번 {r['candidate_count']}벌 중 {r['pi_matches']}벌의 등록된 속성이 맞아요)"
+            phrases.append(label)
+        text = ('선택하신 옷을 참고해, ' if intent.get('reference_turn') else '') + '\n'.join(phrases)
+        if not cards:
+            text += '\n현재 조건에서 새 후보를 찾지 못했어요.'
+        intent['notices'].insert(0, {'kind': 'refinement', 'text': text})
+    elif changes:
+        phrases = []
+        for change in changes[:3]:
+            values = '·'.join(value_label(change['axis'], v) for v in change['values'])
+            phrases.append(values + (' 제외' if change['polarity'] == 'avoid' else ''))
+        text = ('선택하신 옷의 분위기를 참고하고, ' if intent.get('reference_turn') else '말씀하신 내용을 ')
+        text += ', '.join(phrases) + ' 방향으로 반영했어요.'
+        if not cards:
+            text += ' 현재 조건에서 새 후보를 찾지 못했어요.'
+        else:
+            count = sum(all((not set(c['values']) & set(p['facts'].get(c['axis']) or [])) if c['polarity'] == 'avoid'
+                            else bool(set(c['values']) & set(p['facts'].get(c['axis']) or [])) for c in changes) for p in cards)
+            if count:
+                text += f' 이번 {len(cards)}벌 중 {count}벌이 이 속성들에 맞아요.'
+            else:
+                text = ('선택하신 옷을 기준으로 ' if intent.get('reference_turn') else '') + ', '.join(phrases)
+                text += ' 방향을 찾았지만, 기존 조건과 함께 맞는 새 후보는 없었어요. 아래는 기존 필수 조건을 지킨 대안이에요.'
+        intent['notices'].insert(0, {'kind': 'refinement', 'text': text})
+    elif intent.get('reference_turn'):
+        text = ('선택하신 옷을 기준으로 새 후보를 골랐어요. 구체적인 속성 수정은 아직 확인되지 않아, 원하는 방향을 살펴볼 후보예요.'
+                if cards else '선택하신 옷을 기준으로 현재 조건에 맞는 새 후보를 찾지 못했어요.')
+        intent['notices'].insert(0, {'kind': 'refinement', 'text': text})
+
+    if intent.get('dialogue_issue'):
+        intent['notices'].append({'kind': 'clarification', 'text': intent['dialogue_issue']})
+
+
+def active_requirements(intent: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in intent.get('requirements', []) if r.get('active', True)]
+
+
+def record_requirements(intent: dict[str, Any], out: dict[str, Any], evidence: list[dict[str, str]]) -> None:
+    """Keep every expressed clause, including unsupported physical requests, outside the fixed PI dictionary."""
+    ledger = intent.setdefault('requirements', [])
+    rows = list(out.get('requirements', []))
+    semantic = [c for c in out.get('kept_calls', []) if c['name'] not in ('ask_question', 'track_requirement')]
+    for c in semantic:
+        a = c['args']; quote = a.get('quote')
+        if not quote or any(related(r, a, pi=c['name'] in ('update_pi', 'critique')) for r in rows):
+            continue
+        rows.append({'target_id': a.get('target_id'), 'quote': quote,
+                     'dimension': a.get('axis') or ('style' if c['name'] == 'add_impression' else a.get('target', c['name'])),
+                     'summary': ('·'.join(value_label(a['axis'], v) for v in a.get('values', []))
+                                 if a.get('axis') and a.get('values') else quote),
+                     'polarity': a.get('polarity', 'prefer'),
+                     'verification': 'conversation', 'terms': [], 'en': a.get('en')})
+    # Character coverage keeps an unhandled second clause visible even when one substring was interpreted.
+    for span in evidence:
+        remaining = span['text']
+        for r in rows:
+            remaining = remaining.replace(r['quote'], '\n')
+        for situation in out.get('parse', {}).get('situations', []):
+            if situation.get('quote'):
+                remaining = remaining.replace(situation['quote'], '\n')
+        for k, part in enumerate(remaining.splitlines()):
+            part = part.strip(' ,.!?')
+            if len(re.sub(r'\s', '', part)) < 8:
+                continue
+            rows.append({'target_id': None, 'quote': part[:400],
+                         'dimension': f"unresolved:{intent['turn']}:{span['id']}:{k}",
+                         'summary': '“' + part[:120] + '”', 'polarity': 'prefer',
+                         'verification': 'conversation', 'terms': [], 'en': None})
+    for row in rows:
+        if row['target_id'] is None and len(intent.get('targets', [])) == 1:
+            row = dict(row, target_id=intent['targets'][0]['target_id'])
+        key = (row['target_id'], row['dimension'])
+        for old in ledger:
+            if (old['target_id'], old['dimension']) == key and old.get('active', True):
+                old['active'] = False
+                state = prefs.ensure(intent)
+                for bucket in ('confirmed_preferences', 'required_constraints'):
+                    for item in prefs.active(state, bucket, kind='visual'):
+                        if item.get('quote') == old['quote'] and item['turn'] < intent['turn']:
+                            prefs.reject(state, item['id'], quote=row['quote'], turn=intent['turn'])
+                intent['visual_conditions'] = [c for c in intent.get('visual_conditions', [])
+                                               if c.get('quote') != old['quote'] or c.get('turn') == intent['turn']]
+        entry = dict(row, id=f"req-{len(ledger)+1}", turn=intent['turn'], active=True, status='pending')
+        linked = [c for c in semantic if related(row, c['args'], pi=c['name'] in ('update_pi', 'critique'))
+                  and (c['name'] != 'add_impression' or row['dimension'].casefold() in ('style', 'feeling', 'mood'))]
+        entry['mechanisms'] = list(dict.fromkeys(c['name'] for c in linked))
+        entry['pi_axes'] = sorted(requirement_axes(row))
+        has_pi = any(c['name'] in ('update_pi', 'critique') for c in linked)
+        entry['pi_coverage'] = row.get('pi_coverage', 'exact') if has_pi else 'none'
+        linked_axes = {c['args'].get('axis') for c in linked if c['name'] in ('update_pi', 'critique')}
+        if entry['pi_coverage'] == 'exact' and not set(entry['pi_axes']) <= linked_axes:
+            entry['pi_coverage'] = 'partial'
+        if entry['pi_coverage'] == 'none':
+            entry['mechanisms'] = [n for n in entry['mechanisms'] if n not in ('update_pi', 'critique')]
+        if row['polarity'] == 'explore':
+            intent['explore_direction'] = True
+            intent.pop('refinement', None)
+            entry['status'] = 'exploring'
+        elif row['verification'] == 'physical':
+            entry['status'] = 'unverified'
+        elif row['polarity'] == 'retain' and row['verification'] == 'conversation':
+            entry['status'] = 'retained' if intent.get('reference_turn') else 'noted'
+        elif 'add_impression' in entry['mechanisms']:
+            entry['status'] = 'tentative'
+        elif entry['pi_coverage'] == 'exact':
+            entry['status'] = 'applied'
+        elif entry['pi_coverage'] == 'partial':
+            entry['status'] = 'partial'
+        elif row.get('terms') and row['verification'] in ('appearance', 'catalog'):
+            entry['status'] = 'catalog'
+        elif row['verification'] == 'appearance':
+            entry['status'] = 'unverified'
+        if (row['verification'] in ('appearance', 'catalog') and row['polarity'] in ('prefer', 'avoid')
+                and 'add_impression' not in entry['mechanisms']):
+            # Explicit requests on an axis outrank older guesses even when no exact PI value exists.
+            for hyp in prefs.active(prefs.ensure(intent), 'hypotheses', row['target_id'], kind='pi'):
+                if hyp['axis'] in requirement_axes(row) and hyp['turn'] < intent['turn']:
+                    hyp['status'], hyp['replaced_by'] = 'superseded', entry['id']
+        ledger.append(entry)
+        intent.setdefault('requirement_turn', []).append(entry['id'])
+
+
+def catalog_hit(product: dict[str, Any], requirement: dict[str, Any]) -> bool:
+    # Only seller title: absence of a word is UNKNOWN, not proof the garment lacks the feature.
+    title = re.sub(r'[\W_]+', '', str(product.get('title') or '').casefold())
+    return any(re.sub(r'[\W_]+', '', term.casefold()) in title for term in requirement.get('terms', []))
+
+
+def catalog_allowed(intent: dict[str, Any], product: dict[str, Any]) -> bool:
+    return not any(r['polarity'] == 'avoid' and r['verification'] in ('appearance', 'catalog')
+                   and r['target_id'] in (None, product['target_id']) and catalog_hit(product, r)
+                   for r in active_requirements(intent))
+
+
+def requirement_priority(intent: dict[str, Any], product: dict[str, Any]) -> tuple:
+    rows = [r for r in active_requirements(intent) if r['target_id'] in (None, product['target_id'])
+            and r.get('terms') and r['verification'] in ('appearance', 'catalog') and r['polarity'] in ('prefer', 'retain')]
+    return tuple(-int(catalog_hit(product, r)) for r in sorted(rows, key=lambda r: -r['turn']))
+
+
+def refresh_requirements(intent: dict[str, Any], cards: list[dict[str, Any]], visual: Any = None) -> None:
+    """Actual evidence coverage, not the model's assertion that a condition has been met."""
+    state = prefs.ensure(intent)
+    items = [p for bucket in ('required_constraints', 'confirmed_preferences') for p in prefs.active(state, bucket)]
+    for r in active_requirements(intent):
+        if r['verification'] == 'physical' or r['status'] == 'exploring':
+            continue
+        r['catalog_hits'] = [c['product_id'] for c in cards if catalog_hit(c, r)]
+        matching = [p for p in items if related(r, p, pi=p.get('kind') == 'pi')]
+        pi = [p for p in matching if p.get('kind') == 'pi']
+        # Old checkpoints have no coverage fields; rebuild conservatively using dimension-aware links.
+        r.setdefault('pi_axes', sorted(requirement_axes(r)))
+        r.setdefault('pi_coverage', 'exact' if pi else 'none')
+        if r['pi_coverage'] == 'exact' and pi and not set(r['pi_axes']) <= {p['axis'] for p in pi}:
+            r['pi_coverage'] = 'partial'
+            r['status'] = 'partial'
+        r.pop('pi_matches', None)
+        r.pop('candidate_count', None)
+        if pi and r.get('pi_coverage') == 'exact':
+            def matches(card, item):
+                facts = card.get('facts', {}).get(item['axis']) or []
+                if not facts:
+                    return False  # absent catalog facts are unknown, including for a negative request
+                overlap = bool(set(item['values']) & set(facts))
+                return not overlap if item.get('polarity') == 'avoid' else overlap
+            r['pi_matches'] = sum(all(matches(c, p) for p in pi) for c in cards)
+            r['candidate_count'] = len(cards)
+        r['catalog_conflicts'] = []  # excluded by catalog_allowed before ranking
+        if r['status'] == 'catalog' and not r['catalog_hits'] and r['polarity'] != 'avoid':
+            r['status'] = 'unverified'
+        if r['status'] == 'applied':
+            matching = [p for p in items if related(r, p, pi=p.get('kind') == 'pi')]
+            if not pi:
+                r['status'] = 'unverified'
+        if r['verification'] == 'appearance' and r.get('en') and r['status'] in ('pending', 'unverified', 'partial', 'visual_estimate'):
+            looks = [p for p in items if p.get('kind') == 'visual' and p.get('quote') == r['quote']
+                     and p.get('en') == r.get('en')]
+            verdicts = [visual(c, p) for c in cards for p in looks] if visual else []
+            r['visual_matches'] = verdicts.count('match')
+            r['visual_unknown'] = verdicts.count('unknown')
+            r['status'] = 'visual_estimate' if any(v in ('match', 'violate') for v in verdicts) else ('partial' if pi else 'unverified')
+
+
+def compact_card_reasons(intent: dict[str, Any], cards: list[dict[str, Any]], notices: list[dict[str, Any]]) -> None:
+    """Common inference once per group; each card describes a distinguishing product fact."""
+    if len(cards) < 2:
+        return
+    reason_parts = [[p for p in (c.get('why') or '').split(' / ') if p] for c in cards]
+    common = [p for p in dict.fromkeys(p for parts in reason_parts for p in parts)
+              if sum(p in parts for parts in reason_parts) >= 2]
+    if not common:
+        return
+    already_explained = [value_label(c['axis'], v) for c in intent.get('turn_changes', [])
+                         if c.get('axis') for v in c.get('values', [])]
+    group = [p for p in common if not (p.startswith(('말씀하신 ', '수정 요청을 ')) and any(v in p for v in already_explained))]
+    if group:
+        notices.append({'kind': 'rationale', 'text': '공통 추천 근거: ' + ' / '.join(group)})
+    axes = ('Type', 'Style', 'Fit', 'Length', 'Texture', 'Color')
+    for card, parts in zip(cards, reason_parts):
+        unique = [p for p in parts if p not in common]
+        if unique:
+            card['why'] = ' / '.join(unique[:2])
+            continue
+        facts = card.get('facts') or {}
+        differences = []
+        for axis in axes:
+            vals = facts.get(axis) or []
+            if vals and any((other.get('facts') or {}).get(axis) != vals for other in cards):
+                differences.append('·'.join(value_label(axis, v) for v in vals))
+        card['why'] = ' · '.join(differences[:2]) or None

@@ -1,5 +1,6 @@
 # 0030 · 팀별 B·L1·L2 구현은 공통 계약과 근거 기반 선호 상태를 따른다
 
+- Superseded in part by: [ADR 0031](0031-pipeline-and-panel-study.md) (2026-12-02). 조건 구성·RQ2·패널 금지를 대체하며 아래 당시 결정 본문은 보존한다
 - Status: Accepted (조건 구성·점수 대체·문서/협업 구조). 후보 정렬 세부안과 실행 예산은 공통 구현 PR·파일럿에서 고정
 - Date: 2026-12-02
 - Related Work: 현재 사용자 요청 "그렇게 올려줘", 팀 구현 [#79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79), 연구 설계 [#74](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/74), [PR #75](https://github.com/jongrionro-debug/HCI_HANDSOME/pull/75), 조건 재정의 [#77](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/77)

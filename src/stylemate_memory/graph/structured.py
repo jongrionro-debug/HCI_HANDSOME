@@ -4,7 +4,7 @@ The engine keeps flow control, the model call and publishing. This module turns 
 transitions of the evidence state (preferences.py), builds the recommendation screen straight from that state
 (grid.plan_from_state, no preference score) and plans at most one question (questions.study_*).
 
-L1 and L2 run the same code here. L2 only passes visual hooks (vision.py) into plan(); nothing in this module
+L1 and L2 run the same code here. Both conditions pass visual hooks (vision.py) into plan(); nothing in this module
 loads or calls SigLIP. The normal LUMI path (no condition) still runs the earlier score loop until the final
 LUMI profile is moved onto this core.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from . import dialogue
 from . import grid as grid_plan
 from . import intent as it
 from . import preferences as prefs
@@ -98,6 +99,21 @@ def absorb_wishes(intent: dict[str, Any], wishes: list[dict[str, Any]], replaces
                     prefs.observe(state, "skip", target_id=target_id, axis=binding["feature"], quote=quote, turn=turn)
             else:
                 for binding in wish["pi"]:
+                    if binding["feature"] == "Style":
+                        # An abstract adjective must not become confirmed merely because the model chose update_pi.
+                        named = [v for v in binding["values"] if v.lower() in quote.lower()
+                                 or value_label("Style", v).lower() in quote.lower()]
+                        references = (intent.get("refinement") or {}).get("product_ids", [])
+                        invariant = bool(references and any(w in quote for w in ("그대로", "유지")))
+                        if not named and not invariant:
+                            hid = prefs.suppose(state, target_id=target_id, axis="Style", values=list(binding["values"]),
+                                                source="text", quote=quote, evidence=evidence, scope=sc, turn=turn)
+                            if hid:
+                                ids.append(hid)
+                            _log(intent, "interpretation_demoted", axis="Style", quote=quote)
+                            continue
+                        if named:
+                            binding = binding | {"values": named}
                     ids.append(_say_pi(state, target_id, binding["feature"], list(binding["values"]), wish["polarity"],
                                        quote, evidence, sc, required, key in replaces, turn))
                 if wish.get("price") is not None:
@@ -146,7 +162,7 @@ def absorb_hypotheses(intent: dict[str, Any], hypotheses: list[dict[str, Any]], 
 
 
 def absorb_visual(intent: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
-    """An out-of-PI look ("큰 로고 없는") kept in the user's words. L1 cannot see it (judged unknown); L2 checks it."""
+    """An out-of-PI look ("큰 로고 없는") kept in the user's words. Both structured study conditions check it as an estimate."""
     state = _state(intent)
     for condition in conditions:
         polarity = "avoid" if condition["direction"] == "absent" else "prefer"
@@ -196,7 +212,7 @@ def critique(intent: dict[str, Any], view: dict[str, Any], note: dict[str, Any],
         return "no_move"
     try:
         prefs.correct(_state(intent), target_id=view["target_id"], axis=axis, values=values, quote=note.get("quote") or "",
-                      evidence=[f"product:{view['product_id']}"], scope={}, turn=intent["turn"])
+                      evidence=[f"product:{pid}" for pid in (intent.get("refinement") or {}).get("product_ids", [view["product_id"]])], scope={}, turn=intent["turn"])
     except prefs.StateError:
         return "no_move"
     return None
@@ -258,12 +274,13 @@ def pool(intent: dict[str, Any], products: list[dict[str, Any]], target_id: str)
 
 def eligible(intent: dict[str, Any], products: list[dict[str, Any]], target_id: str,
              visual: Callable[..., str] | None = None) -> list[dict[str, Any]]:
-    return grid_plan.passes_required(pool(intent, products, target_id), _state(intent), target_id, scope(intent), visual)
+    return [p for p in grid_plan.passes_required(pool(intent, products, target_id), _state(intent), target_id, scope(intent), visual)
+            if dialogue.catalog_allowed(intent, p)]
 
 
 def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed: str,
          hooks: dict[str, Any] | None = None) -> dict[str, Any]:
-    """This turn's recommendation screen from the evidence state. hooks (L2 only): visual, within, similar."""
+    """This turn's recommendation screen from the evidence state. hooks (L1/L2 shared): visual, within, similar."""
     hooks = hooks or {}
     state, sc = _state(intent), scope(intent)
     targets = intent["targets"]
@@ -289,7 +306,10 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
         reference = dict(members[0]) if members else None
         similar = hooks.get("similar") or (lambda p, _ref: max(grid_plan.pi_overlap(p, m) for m in members))
         result = grid_plan.plan_from_state(candidates, state, tid, sc, seed=f"{seed}:{tid}", turn=turn, size=quotas[tid],
-                                           visual=hooks.get("visual"), within=hooks.get("within"),
+                                           requirement_priority=lambda p: dialogue.requirement_priority(intent, p),
+                                           different_from=intent.get("previous_grid_facts", []) if intent.get("explore_direction") else None,
+                                           focus_axes=[c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")],
+                                           explore_hypotheses=not dialogue.results_first(intent), visual=hooks.get("visual"), affinity=None if hooks.get("reference") else dialogue.affinity(intent, products, tid), within=hooks.get("within"),
                                            reference=reference, similar=similar if reference else None)
         tested = prefs.find(state, result["hypothesis"])[1] if result["hypothesis"] else None
         exposures[tid] = [{"axis": tested["axis"], "value": v} for v in tested["values"]] if tested else []
@@ -306,41 +326,49 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
 
 
 def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | None:
-    """One short line tying a card to the state that placed it: what the user said or confirmed, then a reading
-    being tried. It names its source and never a number."""
-    state, tid = _state(intent), card["target_id"]
+    """Short evidence-aware explanation: one stated/confirmed preference and one tentative interpretation."""
+    state, tid, sc = _state(intent), card["target_id"], scope(intent)
     facts = card.get("facts") or {}
-
-    def hit(item: dict[str, Any]) -> str | None:
-        if item.get("kind") != "pi" or item["polarity"] != "prefer":
+    def hit(item):
+        if item.get("kind") != "pi" or item.get("polarity") != "prefer":
             return None
         return next((v for v in item["values"] if v in (facts.get(item["axis"]) or [])), None)
-
-    for bucket in SETTLED:
-        for item in prefs.active(state, bucket, tid, scope(intent)):
-            value = hit(item)
-            if value:
-                answered = any(ref.startswith(("obs-", "hyp-")) for ref in item["evidence_refs"])
-                return f"{'확인하신' if answered else '말씀하신'} {value_label(item['axis'], value)}"
-    if similar or card.get("slot") == "similar":
-        return "체크한 옷과 비슷해요"
-    for hyp in prefs.active(state, "hypotheses", tid, scope(intent), kind="pi"):
+    stated = []
+    items = [p for b in SETTLED for p in prefs.active(state, b, tid, sc)]
+    for item in sorted(items, key=lambda p: -p["turn"]):
+        value = hit(item)
+        if value:
+            answered = any(ref.startswith(("obs-", "hyp-")) for ref in item["evidence_refs"])
+            relative = any(ref.startswith("product:") for ref in item["evidence_refs"])
+            label = value_label(item['axis'], value)
+            from_panel = any(ref.startswith('panel:') for ref in item['evidence_refs'])
+            stated.append(f"패널에서 지정하신 {label}" if from_panel else f"수정 요청을 {label}으로 해석" if relative else f"{'확인하신' if answered else '말씀하신'} {label}")
+    tentative = []
+    moods = prefs.active(state, "confirmed_preferences", tid, sc, kind="feeling")
+    latest_mood_turn = max((m["turn"] for m in moods), default=0)
+    for hyp in sorted(prefs.active(state, "hypotheses", tid, sc, kind="pi"), key=lambda h: -h["turn"]):
+        if hyp["turn"] < latest_mood_turn:
+            continue
         value = hit(hyp)
         if not value:
             continue
         feeling = prefs.find(state, hyp["fea_ref"])[1] if hyp.get("fea_ref") else None
-        if feeling and feeling.get("quote"):
-            return f"‘{feeling['quote']}’ → {value_label(hyp['axis'], value)}"
-        if hyp.get("source") == "common_pi":
-            return f"고르신 옷에 있던 {value_label(hyp['axis'], value)}"
-        if hyp.get("source") == "siglip_style":
-            return f"고르신 옷들의 사진에서 본 {value_label(hyp['axis'], value)}"
+        quote = feeling.get("quote") if feeling else hyp.get("quote")
+        if quote:
+            tentative.append(f"‘{quote}’ 표현을 {value_label(hyp['axis'], value)}로 해석 · 추정")
+        elif hyp.get("source") in ("common_pi", "siglip_style"):
+            tentative.append(f"선택하신 옷에서 {value_label(hyp['axis'], value)} 취향을 추정")
+    note = (intent.get("study_visual") or {}).get(tid) or {}
+    if not tentative and card["product_id"] in note.get("top", []):
+        tentative.append(f"‘{note['quote']}’ 느낌과 사진이 가까워요 · 추정" if note.get("quote") else "선택하신 사진과 분위기가 가까워요 · 추정")
+    parts = stated[:1] + tentative[:1]
+    if not tentative and len(stated) > 1:
+        parts += stated[1:2]
+    if not parts and (similar or card.get("slot") == "similar" or intent.get("refinement")):
+        parts = ["선택한 옷의 분위기를 참고한 후보예요"]
     if card.get("slot") == "contrast":
-        return "다른 느낌도 하나 넣어 봤어요"
-    note = (intent.get("study_visual") or {}).get(tid) or {}  # L2 only: what the photos put first inside a tier
-    if card["product_id"] in note.get("top", []):
-        return f"‘{note['quote']}’ 느낌" if note.get("lead") == "text" and note.get("quote") else "고르신 옷들과 느낌이 비슷해요"
-    return None
+        parts = (parts[:1] + ["다른 해석도 살펴보는 탐색 후보예요"])
+    return " / ".join(dict.fromkeys(parts)) or None
 
 
 # --- question ------------------------------------------------------------------------------------------------------
@@ -357,7 +385,15 @@ def candidates(intent: dict[str, Any], products: list[dict[str, Any]],
         tid = target["target_id"]
         found = questions.study_candidates(state, eligible(intent, products, tid, visual), tid, sc,
                                            reason_ids=reason.get("ids", []) if reason.get("target_id") == tid else ())
-        out += [c for c in found if c["id"] not in asked]
+        checked_feelings = set()
+        for hyp in state["hypotheses"]:
+            if hyp.get("fea_ref") and f"check:{tid}:{hyp['id']}" in asked:
+                checked_feelings.add(hyp["fea_ref"])
+        for candidate in found:
+            hyp = prefs.find(state, candidate["hypothesis_id"])[1] if candidate.get("hypothesis_id") else None
+            if candidate["id"] in asked or (hyp and hyp.get("fea_ref") in checked_feelings):
+                continue
+            out.append(candidate)
     if proactive >= questions.PROACTIVE_LIMIT or intent.get("show_hint"):
         out = [c for c in out if c["kind"] not in OPEN_KINDS]  # "그냥 보여 주세요", or enough open questions already
     if intent.get("all_bad"):  # "다른 방향": an open axis first, so the next screen can move somewhere new
@@ -417,7 +453,7 @@ def build_question(intent: dict[str, Any], candidate: dict[str, Any], mode: str,
             prompt = "이 중에서는 어느 쪽이 더 끌려요? 여러 개 골라도 돼요."
         elif feeling and feeling.get("quote"):
             term = feeling["quote"]
-            prompt = f"'{term}'{questions.josa(term)} 어느 쪽에 가까워요? 여러 개 골라도 돼요."
+            prompt = f"‘{term}’라는 느낌을 {name}에서는 어느 쪽으로 볼까요? 여러 개 골라도 돼요."
         elif mode == "photo_chips":
             prompt = f"{name}{questions.josa(name)} 어떤 쪽이 좋으세요? 사진을 보고 마음에 드는 걸 모두 골라 주세요."
         else:

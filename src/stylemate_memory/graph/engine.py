@@ -32,6 +32,9 @@ from . import intent as it
 from . import memory as mem
 from . import questions
 from . import scoring
+from . import dialogue
+from . import preferences
+from . import panel as understanding
 from . import structured
 from . import study
 from . import vibe
@@ -68,7 +71,7 @@ class GraphEngine:
 
         self.bridge = bridge
         # Phase 4 (ADR 0026): SigLIP2 image vectors (STYLEMATE_IMAGE_EMBEDDINGS); None = PI facts only.
-        # Loaded on first use, and only for a request whose condition may use SigLIP (ADR 0030: B and L1 never do).
+        # Loaded on first use, and only for a request whose condition may use SigLIP (ADR 0030: B never does).
         self._vision: Any = _UNSET
         self._hooks: tuple[Any, dict[str, Any]] = (None, {})
         # Only turns serialize on this lock. Reads and deletes go through the
@@ -138,6 +141,9 @@ class GraphEngine:
                     intent["condition"] = event["start"]["condition"]
                 self.app.invoke({"intent": intent, "event": event}, config)
             else:
+                previous = snapshot.values.get('intent') or {}
+                if it.condition(previous) and previous.get('study_design') != conditions.DESIGN_VERSION:
+                    raise StyleMateError('context_blocked', '연구 설계가 바뀌었어요. 새 대화를 시작해 주세요.')
                 if snapshot.next and snapshot.next != ("wait_user",):
                     # A turn stopped mid-way (crash). Finish it first; store
                     # batches are idempotent, so re-running is safe.
@@ -273,9 +279,33 @@ class GraphEngine:
             event.get("action") == "shortlist_remove" and bool((intent["last_grid"] or {}).get("compare"))))
         if event.get("start") and not intent.get("started"):
             self._start(intent, event["start"])
+        if not (event['type']=='adjust' and event.get('action')=='panel_cancel'):
+            understanding.settle_legacy_draft(intent, self.bridge.registry)
         scope = it.scope_of(intent)
         last = intent["last_grid"]
         graded = event["type"] == "feedback" and event.get("grid") and last and event["grid"]["set_id"] == last["set_id"]
+        if event["type"] == "save":
+            cards = (last or {}).get("cards", [])
+            saved_before = deepcopy(intent.get("shortlist", []))
+            before = {s["product_id"] for s in saved_before}
+            # Storage does not produce preference observations, pick history, model calls or another screen.
+            chosen = [c for c in cards if c["candidate_id"] in event["candidate_ids"]]
+            history = deepcopy(intent.get("pick_history", []))
+            self._note_picks(intent, cards, set(event["candidate_ids"]))
+            intent["pick_history"] = history
+            intent["shortlist"] = list({s["product_id"]: s for s in saved_before + intent["shortlist"]}.values())
+            for item in intent.get("shortlist", []):
+                if item["product_id"] not in before:
+                    item["storage_only"] = True
+            intent["chat_fresh"] = False
+            if event.get("command_id"):
+                intent["processed"] = (intent["processed"] + [event["command_id"]])[-200:]
+            return {"intent": intent}
+        dialogue.begin(intent, event, self._products(intent),
+                       self.bridge.registry.describe()["product_information"] if structured.on(intent) else None)
+        if structured.on(intent) and (event.get("grid") or {}).get("references"):
+            ids = (intent.get("refinement") or {}).get("product_ids", [])
+            self._guess_style(intent, [c for c in (last or {}).get("cards", []) if c["product_id"] in ids])
         if graded and structured.on(intent):
             self._structured_feedback(intent, event["grid"], last)
         elif graded:
@@ -350,6 +380,8 @@ class GraphEngine:
                 self._interpret(intent, event)
             if intent["questions"] and event.get("answers_question"):
                 intent["questions"].pop(0)
+        if structured.on(intent) and event["type"] == "answer":
+            dialogue.finish(intent)
         if event.get("command_id"):
             intent["processed"] = (intent["processed"] + [event["command_id"]])[-200:]
         return {"intent": intent}
@@ -384,7 +416,7 @@ class GraphEngine:
                                      [by_id[c]["product_id"] for c in signal["dislikes"] if c in by_id],
                                      signal.get("liked") or {})
             if not signal["all_bad"]:
-                self._guess_style(intent, fresh)  # L2 only
+                self._guess_style(intent, fresh)  # L1/L2 shared visual core
         self._note_similar(intent, signal, by_id)
         if intent["anchor"]:
             from . import preferences
@@ -585,10 +617,14 @@ class GraphEngine:
 
     # Chat panel edits wait for "이 조건으로 다시 찾기" (an explore) instead of redrawing the cards on every tap.
     PANEL_ACTIONS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "memory_off", "memory_on",
-                     "confirm", "hyp_drop", "vibe_reset", "vibe_text_off")
+                     "confirm", "hyp_drop", "vibe_reset", "vibe_text_off") + understanding.ACTIONS
 
     def _adjust(self, intent: dict[str, Any], event: dict[str, Any], scope: str) -> None:
         action, key = event["action"], event.get("key")
+        if action in understanding.ACTIONS:
+            if it.panel(intent) and structured.on(intent):
+                understanding.command(intent, event, self.bridge.registry)
+            return
         if action in self.PANEL_ACTIONS and not it.panel(intent):
             return  # ADR 0025 B/L1: there is no understanding panel to edit
         if action in self.PANEL_ACTIONS and grid_plan.ui_mode() == "chat":
@@ -810,16 +846,39 @@ class GraphEngine:
         warnings: list[str] = []
         names = ag.STUDY_TOOL_NAMES if study else ag.TOOL_NAMES  # condition B has its own shopping-agent path (ADR 0030)
         instructions = ag.STUDY_INSTRUCTIONS if study else ag.AGENT_INSTRUCTIONS
+        evidence = []
         for attempt in range(self.AGENT_ATTEMPTS):
             try:
                 payload, registry = ag.build_agent_payload(
                     sources, intent["targets"], bridge.registry, intent["situations"], open_view,
                     option_view, facts, self._screen(intent, open_question))
                 if study:
+                    evidence = payload["current_evidence"] = ag.evidence_spans(payload)
                     payload["readings"] = structured.readings(intent)
+                    payload["dialogue"] = dialogue.payload(intent, self._products(intent))
                 raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
                                  ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
+                if study and attempt == 0 and out["rejected"]:
+                    # Partial tool failures used to masquerade as a successful turn. Recover once, preserving
+                    # already validated tools; evidence/dictionary checks still run on every repaired proposal.
+                    repair_payload = dict(payload, repair={"rejected": out["rejected"],
+                        "previous_response": raw,
+                        "instruction": "Repair rejected tools using current_evidence IDs. Return missing/repaired tools only. "
+                                       "Preserve every independent clause including visual/physical requests."})
+                    try:
+                        repaired = self._call(intent, "agent_repair", instructions, repair_payload,
+                                             ag.agent_schema(names, questions.STUDY_MODES))
+                        repair_out = ag.convert(repaired, payload, registry, names)
+                        calls = out["kept_calls"] + repair_out["kept_calls"]
+                        unique = list({json.dumps(c, sort_keys=True, ensure_ascii=False): c for c in calls}.values())
+                        combined = {"situations": raw.get("situations", []), "tools": unique}
+                        out = ag.convert(combined, payload, registry, names)
+                        out["rejected"] += repair_out["rejected"]
+                        questions.log(intent, {"turn": intent["turn"], "event": "agent_recovery",
+                                              "remaining_rejected": repair_out["rejected"]})
+                    except StyleMateError as failure:
+                        questions.log(intent, {"turn": intent["turn"], "event": "agent_recovery", "error": failure.code})
                 parsed = validate_parse_v2(out["parse"], payload, registry, intent["situations"])
                 result, warnings = to_v1_extraction(parsed, payload, registry, intent["situations"])
                 error = None
@@ -834,6 +893,8 @@ class GraphEngine:
         if error is not None or out is None:
             intent["pending_error"] = (error or StyleMateError("provider_error")).code
             record(None, error or StyleMateError("provider_error"))
+            if study:
+                dialogue.record_requirements(intent, {"kept_calls": [], "requirements": []}, evidence)
             questions.log(intent, {"turn": intent["turn"], "event": "agent", "ok": False, "error": intent["pending_error"]})
             return  # the rule decides this turn's question (no ask_question preset)
         for candidate in result["candidates"]:
@@ -857,6 +918,12 @@ class GraphEngine:
         it.merge_parse(intent, parsed, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
+        if study:
+            physical_quotes = [r['quote'] for r in out.get('requirements', []) if r['verification'] == 'physical']
+            out['visual'] = [c for c in out['visual'] if not any(q in c['quote'] or c['quote'] in q for q in physical_quotes)]
+            for impression in out['impressions']:
+                if any(q in impression['quote'] or impression['quote'] in q for q in physical_quotes):
+                    impression['en'] = None
         if study:  # the user's words first, so no reading fills an axis they just named
             structured.absorb_wishes(intent, [w for w in intent["wishes"] if w["key"].startswith(f"{turn_tag}-")],
                                      {f"{turn_tag}-{key}" for key in out["replaces"]},
@@ -873,14 +940,45 @@ class GraphEngine:
         fixed = it.fixed_axes(intent)  # a value the user named now settles that axis: earlier readings of it go
         intent["hypotheses"] = [h for h in intent["hypotheses"] if h["axis"] not in fixed.get(h["target_id"], [])]
         self._agent_visual(intent, out["visual"])
-        for critique in out["critiques"][:1]:  # one "이것보다" per turn; a second one would fight the first
+        applied_axes = set()
+        for critique in out["critiques"]:  # independent axes in one sentence must all survive
+            if critique["axis"] in applied_axes:
+                rejected.append({"tool": "critique", "reason": "duplicate_axis"})
+                continue
+            applied_axes.add(critique["axis"])
             reason = self._agent_critique(intent, critique, scope)
             if reason:
                 rejected.append({"tool": "critique", "reason": reason})
-        for extra in out["critiques"][1:]:
-            rejected.append({"tool": "critique", "reason": "second_critique"})
         if out["ask"] is not None:
             intent["agent_ask"] = out["ask"]
+        dialogue.finish(intent)
+        if study:
+            edited = {c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")}
+            applied = {c["axis"] for c in out["critiques"]}
+            for missing in dialogue.ordinal_fallback(intent, event.get("chat_text") or ""):
+                literal_fit = missing["axis"] == "Fit" and any(w in (event.get("chat_text") or "") for w in ("레귤러", "슬림핏", "슬림 핏", "오버핏", "여유 핏"))
+                if missing["axis"] not in applied and (missing["axis"] not in edited or not literal_fit):
+                    issue = self._agent_critique(intent, missing, scope)
+                    questions.log(intent, {"turn": intent["turn"], "event": "reference_repair", "axis": missing["axis"], "result": issue or "applied"})
+            dialogue.finish(intent)
+            dialogue.record_requirements(intent, out, payload.get("current_evidence", []))
+            # PI coverage belongs to each semantic requirement, never to its whole source sentence.
+            # Partial mappings retain their visual residual even if a PI or feeling tool also ran.
+            existing = {(c['target_id'], c['target'], c.get('en')) for c in out['visual']}
+            state = preferences.ensure(intent)
+            existing.update((p['target_id'], p['text'], p.get('en'))
+                            for bucket in structured.SETTLED for p in preferences.active(state, bucket, kind='visual'))
+            for req in dialogue.active_requirements(intent):
+                if (req['verification'] == 'appearance' and req.get('en')
+                        and req.get('pi_coverage') != 'exact'):
+                    condition = {'target_id': req['target_id'], 'target': req['summary'][:40],
+                                 'direction': 'absent' if req['polarity'] == 'avoid' else 'present',
+                                 'strength': 'want', 'quote': req['quote'], 'en': req['en']}
+                    key = (condition['target_id'], condition['target'], condition['en'])
+                    if key not in existing:
+                        structured.absorb_visual(intent, [condition])
+                        self._agent_visual(intent, [condition])
+                        existing.add(key)
         quotes = [imp["quote"] for imp in out["impressions"] if imp["wish_key"] in kept]
         if quotes:
             intent["impression_note"] = quotes
@@ -956,15 +1054,30 @@ class GraphEngine:
 
     def _agent_critique(self, intent: dict[str, Any], critique: dict[str, Any], scope: str) -> str | None:
         """"이것보다 ~": the same move as relative_adjust. Returns a rejection reason, or None when applied."""
+        references = (intent.get("refinement") or {}).get("product_ids", [])
+        if references:
+            # Bind deictic words to the explicit selection, even when a model picked another visible ID.
+            critique = dict(critique, base_product_id=references[0])
         view = next((v for v in self._products(intent) if v["product_id"] == critique["base_product_id"]), None)
         if view is None:
             return "base_not_found"
+        if references and structured.on(intent):
+            views = [p for p in self._products(intent) if p["product_id"] in references]
+            if any(questions.v3_score(p, critique["axis"]) is None for p in views):
+                intent["dialogue_issue"] = f"기준 상품의 {ag.AXIS_WORDS[critique['axis']]} 비교 정보가 충분하지 않아요. 원하시는 정도를 말로 알려 주실 수 있을까요?"
+                return "reference_attribute_unknown"
+            if views:
+                view = (max if critique["direction"] > 0 else min)(views, key=lambda p: questions.v3_score(p, critique["axis"]))
+        if references:
+            questions.log(intent, {"turn": intent["turn"], "event": "reference_binding", "references": references,
+                                   "base_product_id": view["product_id"], "axis": critique["axis"]})
         base = questions.v3_score(view, critique["axis"])
         if base is None:
             return "no_base_score"
         if structured.on(intent):  # ADR 0030: the move replaces that axis' reading; no gain, no score target
             reason = structured.critique(intent, view, critique, self._scales())
             if reason:
+                intent["dialogue_issue"] = "기준 상품보다 그 방향으로 바꿀 수 있는 속성 값이 없어요. 원하시는 구체적인 느낌을 알려 주세요."
                 return reason
             kind = (view["facts"].get("Type") or [None])[0]
             intent["critique_note"] = {"target_id": view["target_id"], "axis": critique["axis"], "direction": critique["direction"],
@@ -983,6 +1096,8 @@ class GraphEngine:
 
     def _update_intent(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
+        if intent.get("event", {}).get("type") == "save":
+            return {"intent": intent}
         if it.condition(intent) == "B":
             baseline.clear_attributes(intent)
             study.note_input(intent, state["event"] or {})
@@ -994,6 +1109,10 @@ class GraphEngine:
 
     def _propose_hypotheses(self, state: GraphState) -> dict[str, Any]:
         intent = deepcopy(state["intent"])
+        if intent.get("event", {}).get("type") == "save":
+            return {"intent": intent}
+        if intent.get('event', {}).get('type') == 'adjust' and intent['event'].get('action') in understanding.ACTIONS:
+            return {'intent': intent}
         signature = it.fea_signature(intent)
         if intent["pending_error"]:
             return {"intent": intent}
@@ -1042,7 +1161,7 @@ class GraphEngine:
     @staticmethod
     def _route(state: GraphState) -> str:
         intent = state["intent"]
-        if intent["pending_error"]:
+        if intent["pending_error"] or intent["event"]["type"] == "save":
             return "hold"
         if intent.pop("rewind_failed", False):
             return "hold"
@@ -1059,6 +1178,8 @@ class GraphEngine:
                 "reason", "reason_skip", "novelty_no", "taste_no", "shortlist_remove", "visual_remove", "set_base",
                 "confirm", "hyp_drop"):
             return "hold"  # a liked-axis answer, a "no" or a shortlist removal keeps the grid
+        if intent['event']['type'] == 'adjust' and intent['event'].get('action') in understanding.ACTIONS:
+            return 'hold'
         if (intent["event"]["type"] == "adjust" and intent["event"].get("action") in GraphEngine.PANEL_ACTIONS
                 and grid_plan.ui_mode() == "chat"):
             return "hold"  # the panel's search button sends the edited conditions
@@ -1121,6 +1242,13 @@ class GraphEngine:
             intent["all_bad"] = False
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             return {"intent": intent}
+        if structured.on(intent) and intent.get("dialogue_issue") and not any(c.get("axis") for c in intent.get("turn_changes", [])):
+            intent["route_question"] = intent["dialogue_issue"]
+            intent["outcome"], intent["planned"] = "question", None
+            if intent.get("ask"):
+                self._chat_mark(intent, intent["ask"]["question_id"], {"choice": "closed"})
+                intent["ask"] = None
+            return {"intent": intent}
         if structured.on(intent) and intent.get("study_requeue"):
             hooks = self._visual_hooks(intent, products)
             question = structured.rephrase_unknown(intent, products, self._labels(), hooks.get("visual"))
@@ -1132,7 +1260,7 @@ class GraphEngine:
                 structured.note_screen(intent, 0)
                 return {"intent": intent}
         if structured.on(intent):  # ADR 0030 L1/L2: the screen comes straight from the evidence state
-            self._read_feelings(intent, products)  # L2 only
+            self._read_feelings(intent, products)  # L1/L2 shared visual core
             hooks = self._visual_hooks(intent, products)
             plan = structured.plan(intent, products, turn, f"{intent['request_id']}:{turn}", hooks)
             if hooks:
@@ -1142,6 +1270,7 @@ class GraphEngine:
             intent["anchor"] = None
             intent["outcome"] = "grid" if plan["status"] == "results" else plan["status"]
             intent["shortage"] = plan["shortage"]
+            dialogue.refresh_requirements(intent, plan["cards"], hooks.get("visual"))
             if plan["shortage"]:
                 notice = (f"현재 조건에서 새로 볼 수 있는 상품이 {len(plan['cards'])}벌 남았어요." if plan["cards"]
                           else "현재 조건에서 아직 보지 않은 상품이 없어요. 후보함을 비교하거나 조건을 바꿔 볼 수 있어요.")
@@ -1170,7 +1299,9 @@ class GraphEngine:
             return {}
         from . import vision as vision_mod
         key = (intent["request_id"], intent["turn"], (intent.get("preferences") or {}).get("seq"),
-               len(intent.get("shortlist", [])), bool(intent.get("anchor")))
+               tuple(s["product_id"] for s in intent.get("shortlist", []) if not s.get("storage_only")),
+               tuple((intent.get("refinement") or {}).get("product_ids", [])),
+               tuple(m["product_id"] for m in ((intent.get("anchor") or {}).get("group") or [intent["anchor"]] if intent.get("anchor") else [])))
         if self._hooks[0] != key:
             self._hooks = (key, vision_mod.complement(vision, intent, products))
         return self._hooks[1]
@@ -1252,8 +1383,10 @@ class GraphEngine:
         if value is None:
             return  # no clear winner: the selection stays an observation
         selection = next((o["id"] for o in reversed(state["observations"]) if o["kind"] == "selection"), None)
+        refs = (intent.get("refinement") or {}).get("product_ids", [])
+        evidence = [f"product:{pid}" for pid in refs] if refs else ([selection] if selection else [])
         new = preferences.suppose(state, target_id=target, axis="Style", values=[value], source="siglip_style",
-                                  evidence=[selection] if selection else [], scope=sc, turn=intent["turn"])
+                                  evidence=evidence, scope=sc, turn=intent["turn"])
         self._note_siglip(intent, ["no_common_pi"], model=vision.model, value=value, hypothesis=new,
                           products=[c["product_id"] for c in same])
 
@@ -1353,6 +1486,8 @@ class GraphEngine:
     def _compose_turn(self, state: GraphState) -> dict[str, Any]:
         result = self._compose_core(state)
         self._result_sentences(result["intent"])
+        if structured.on(result["intent"]):
+            dialogue.explain(result["intent"])
         self._record_chat(result["intent"])
         return result
 
@@ -1407,12 +1542,14 @@ class GraphEngine:
         tag = intent["event"].get("command_id") or f"auto-{intent['turn']}"
         views = {(v["product_id"], v["target_id"]): v for v in self._products(intent)}
         by_product = {pid: v for (pid, _), v in views.items()}
-        if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad") or said.get("similar"):
+        if said.get("text") or said.get("picks") or said.get("answer") or said.get("all_bad") or said.get("similar") or said.get("references"):
             user = {"id": f"u-{tag}", "role": "user", "text": said.get("text"), "answer": said.get("answer"),
                     "picks": list(said.get("picks") or []), "all_bad": bool(said.get("all_bad"))}
             if said.get("similar"):
                 user["similar"] = [{"product_id": pid, "image_id": (by_product.get(pid) or {}).get("image_id"),
                                     "image_version": (by_product.get(pid) or {}).get("image_version")} for pid in said["similar"]]
+            if said.get("references"):
+                user["references"] = said["references"]
             chat.append(user)
         ask = intent.get("ask")
         grid = intent["last_grid"] if intent.get("outcome") == "grid" else None
@@ -1439,7 +1576,9 @@ class GraphEngine:
                               "slot": card["slot"], "image_id": view.get("image_id"), "image_version": view.get("image_version"),
                               # published cards carry no v3 scores; the product view does ("이것보다 ~" check)
                               "why": self._card_why(intent, card | {"v3": view.get("v3")}, bool(said.get("similar"))),
-                              "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Fit", "Tone", "Color", "Length", "Texture")}})
+                              "facts": {a: list(v) for a, v in (card.get("facts") or {}).items() if a in ("Type", "Style", "Fit", "Tone", "Color", "Length", "Texture")}})
+            if structured.on(intent):
+                dialogue.compact_card_reasons(intent, cards, notices)
             entry |= {"kind": "compare" if grid.get("compare") else "cards", "set_id": grid["set_id"], "cards": cards,
                       # one thing to answer per screen: an open question (any mode) takes the place of the cards
                       "hidden_by_ask": bool(ask and not grid.get("compare"))}
@@ -1541,6 +1680,7 @@ class GraphEngine:
                         break
             notices.append({"kind": "critique", "text": ag.critique_sentence(note["axis"], note["direction"], found, note["kind"]),
                             "found": found})
+        intent.pop('panel_applied', None)  # older checkpoints may carry this; edits no longer emit dialogue
         quotes = intent.pop("impression_note", None)
         if quotes and fresh:
             notices.insert(0, {"kind": "impression", "text": ag.impression_sentence(quotes), "quotes": list(quotes)})
@@ -1624,7 +1764,8 @@ class GraphEngine:
             self._chat_mark(intent, intent["ask"]["question_id"], {"choice": "closed"})
             intent["ask"] = None
         preset = intent.pop("agent_ask", None)
-        if not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():  # look-alikes are shown, not hidden
+        # A refinement is answered with results first. Old hypotheses wait for a later browsing turn.
+        if not dialogue.results_first(intent) and not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():  # look-alikes are shown, not hidden
             products = self._products(intent)
             intent["ask"] = structured.plan_question(intent, products, self._labels(), preset,
                                                      self._visual_hooks(intent, products).get("visual"))

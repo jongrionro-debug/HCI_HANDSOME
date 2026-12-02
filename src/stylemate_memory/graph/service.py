@@ -24,6 +24,7 @@ from . import vibe
 from . import questions
 from . import scoring
 from . import structured
+from . import panel as understanding
 from .labels import VALUE_LABELS_KO, value_label
 from .summary_text import POLISH_INSTRUCTIONS, polish_payload, polish_schema, validate_polish
 
@@ -262,7 +263,7 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
             and not intent.get("pending_error")):
         last = {"set_id": None, "cards": []}  # Earlier cards remain history, not the active recommendation.
     prompt = intent["reason_prompt"]
-    # ADR 0030 L1/L2: no score table is read; the research screens have no understanding panel to show chips in.
+    # Research L1/L2 never read score chips; L2 receives a separate canonical-state panel below.
     chips = [] if structured.on(intent) else [
         chip | {"value_label_ko": value_label(chip["feature"], chip["value"]), "evidence": _chip_evidence(intent, chip)}
         for chip in scoring.chips(intent, scope, labels)]
@@ -290,6 +291,9 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
                 + [{"key": w["key"], "feature": "Price", "label_ko": labels.get("Price", "가격"), "values_ko": [_price_label(w["price"])],
                     "polarity": "prefer", "strength": "hard", "hard": True, "fixed": True} for w in intent["wishes"] if w.get("price")],
         "panel_dirty": bool(intent.get("panel_dirty")),
+        "study_ui": it.condition(intent) in conditions.RESEARCH,
+        "study_design": intent.get('study_design'),
+        **({'understanding': understanding.view(intent, service.registry)} if structured.on(intent) and it.panel(intent) else {}),
         "situations": [{"key": s["key"], "value": s["value"], "raw": s["raw"]} for s in intent["situations"]],
         "converged": intent["converged"], "shortage": intent.get("shortage", False),
         "hidden_count": len(intent["hidden"]), "unresolved_hard_fea": intent["unresolved_hard_fea"],
@@ -407,7 +411,9 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         rewindable = set()
     result = []
     for entry in intent.get("chat", []):
-        view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks", "similar")}
+        view = {k: v for k, v in entry.items() if k not in ("cards", "ask", "picks", "similar", "references")}
+        if entry.get("references"):
+            view["references"] = [{"product_id": s["product_id"], "title": title(s["product_id"]), "image_url": url(s)} for s in entry["references"]]
         if entry.get("similar"):  # "비슷한 옷 보기": the cards the user pointed at (not picked)
             items = entry["similar"] if isinstance(entry["similar"], list) else [entry["similar"]]
             view["similar"] = [{"product_id": s["product_id"], "title": title(s["product_id"]), "image_url": url(s)} for s in items]
@@ -800,7 +806,7 @@ def summary_command(service: Any, snapshot: dict[str, Any], command: dict[str, A
 ADJUST_ACTIONS = ("pin", "unpin", "remove", "unhide", "reason", "memory_off", "memory_on", "differ", "memory_full",
                   "novelty_yes", "novelty_no", "taste_yes", "taste_no", "link_off", "link_on",
                   "reason_skip", "shortlist_remove", "shortlist_compare", "visual_remove", "set_base", "confirm", "hyp_drop",
-                  "said_remove", "said_hard", "said_soft", "rewind", "vibe_reset", "vibe_text_off")
+                  "said_remove", "said_hard", "said_soft", "rewind", "vibe_reset", "vibe_text_off") + understanding.ACTIONS
 
 
 def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, Any], command_id: str) -> bool:
@@ -830,6 +836,11 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
             raise StyleMateError("stale_context")
         by_id = {c["candidate_id"]: c for c in last["cards"]}
         shown = set(by_id)
+        if (not isinstance(action["selections"], list) or any(not isinstance(s, dict)
+                or set(s) != {"candidate_id", "target_id", "part_ref"}
+                or not isinstance(s["candidate_id"], str) or not isinstance(s["target_id"], str)
+                for s in action["selections"])):
+            raise StyleMateError("invalid_input")
         selected = [s["candidate_id"] for s in action["selections"]]
         liked = action.get("liked", {})
         raw = action["similar"]  # one candidate (grid screen) or the checked cards (chat "담지 않고 비슷한 옷 보기")
@@ -841,6 +852,23 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
                 or not isinstance(action["all_bad"], bool)
                 or len(action["selections"]) > 8 or not isinstance(liked, dict) or not _valid_liked(liked, by_id, set(selected))):
             raise StyleMateError("invalid_input")
+        mode, references = action.get("mode", "browse"), action.get("references", [])
+        if (mode not in ("browse", "request", "save") or not isinstance(references, list)
+                or not all(isinstance(cid, str) and cid in shown for cid in references)
+                or len(references) > 8 or len(set(references)) != len(references)):
+            raise StyleMateError("invalid_input")
+        if mode == "request" and (not references or selected or similar or action["all_bad"] or action["dislikes"]
+                                   or not isinstance(action["text"], str) or not action["text"].strip()):
+            raise StyleMateError("invalid_input")
+        if references and mode != "request":
+            raise StyleMateError("invalid_input")
+        if mode == "save":
+            if not selected or action["text"] or references or similar or action["all_bad"] or action["dislikes"] or liked or any(s["part_ref"] is not None for s in action["selections"]):
+                raise StyleMateError("invalid_input")
+            if len(set(selected)) != len(selected) or any(s["target_id"] != by_id[s["candidate_id"]]["target_id"] for s in action["selections"]):
+                raise StyleMateError("invalid_input")
+            run_turn(service, request_id, command_id, {"type": "save", "candidate_ids": selected})
+            return True
         # Earlier picks shown again (slot "kept") are carried, not re-recorded as new evidence.
         fresh = [s for s in action["selections"] if by_id[s["candidate_id"]].get("slot") != "kept"]
         if action["all_bad"] and fresh:
@@ -860,12 +888,19 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
             "answers_question": bool(text), "chat_text": text, "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
             "grid": {"set_id": action["candidate_set_id"], "selected": selected,
             "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": action["all_bad"],
-            "liked": {cid: list(axes) for cid, axes in liked.items() if axes}}})
+            "liked": {cid: list(axes) for cid, axes in liked.items() if axes}, "references": references}})
         return True
     if op == "graph_summary":
         summary_command(service, snapshot, command, command_id)
         return True
     if op == "adjust_intent":
+        if action["action"] in understanding.ACTIONS:
+            understanding.validate_command(service._graph.intent(request_id) or {}, action, service.registry)
+        elif it.condition(service._graph.intent(request_id) or {}) == 'L2' and action['action'] in (
+                'pin','unpin','remove','said_remove','said_hard','said_soft','visual_remove','confirm','hyp_drop','vibe_reset','vibe_text_off'):
+            raise StyleMateError('invalid_input', '현재 패널의 수정 기능을 사용해 주세요.')
+        elif 'edit' in action:
+            raise StyleMateError('invalid_input')
         if action["action"] not in ADJUST_ACTIONS:
             raise StyleMateError("invalid_input")
         if action["action"] in ("memory_off", "memory_on"):
@@ -884,7 +919,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
                                  and not any(s["product_id"] == action["key"] for s in shortlist)):
                 raise StyleMateError("invalid_input")
         run_turn(service, request_id, command_id, {"type": "adjust", "action": action["action"], "key": action["key"],
-                                                   "feature": action["feature"]})
+                                                   "feature": action["feature"], **({"edit": action["edit"]} if "edit" in action else {})})
         return True
     if op == "answer_question":
         intent = service._graph.intent(request_id)

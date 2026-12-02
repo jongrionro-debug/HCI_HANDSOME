@@ -894,7 +894,7 @@ def study_candidates(state: dict[str, Any], pool: list[dict[str, Any]], target_i
     skipped = {o["axis"] for o in prefs.active(state, "observations", target_id, scope) if o["kind"] == "skip" and o["axis"]}
     blocked = set(asked_axes) | skipped | set(SKIP_AXES)
     out: list[dict[str, Any]] = []
-    hyps = sorted(prefs.active(state, "hypotheses", target_id, scope, kind="pi"), key=lambda h: (h["turn"], h["id"]))
+    hyps = sorted(prefs.active(state, "hypotheses", target_id, scope, kind="pi"), key=lambda h: (-h["turn"], h.get("source", "").startswith("siglip"), h["id"]))
     shared = [h for h in hyps if h["id"] in set(reason_ids)]
     if len(shared) >= REASON_MIN_SHARED:
         shared = shared[:MAX_CHIPS]
@@ -905,7 +905,7 @@ def study_candidates(state: dict[str, Any], pool: list[dict[str, Any]], target_i
         counts = _value_counts(pool, hyp["axis"])
         own = [v for v in hyp["values"] if counts[v]]
         others = [v for v, _ in counts.most_common() if v not in hyp["values"]][:MAX_OPTIONS - len(own)]
-        if not own or not others or hyp["axis"] in skipped:
+        if not own or not others or hyp["axis"] in skipped or hyp["axis"] in prefs.fixed_axes(state, target_id, scope):
             continue  # the pool cannot tell this reading apart; asking would not change the candidates
         values = own + others
         modes, images = _modes(hyp["axis"], values, pool)

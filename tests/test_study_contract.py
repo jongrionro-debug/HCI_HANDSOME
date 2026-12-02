@@ -33,21 +33,22 @@ def plan(state, **kw):
 class ConditionTableTests(unittest.TestCase):
     def test_profiles_follow_adr_0030(self):
         rows = {n: (p.structured, p.vision, p.panel, p.memory) for n, p in conditions.PROFILES.items()}
-        self.assertEqual(rows, {"B": (False, False, False, False), "L1": (True, False, False, False),
-                                "L2": (True, True, False, False), "LUMI": (True, True, True, False)})
+        self.assertEqual(rows, {"B": (False, False, False, False), "L1": (True, True, False, False),
+                                "L2": (True, True, True, False), "LUMI": (True, True, True, False)})
         self.assertEqual(it.CONDITIONS, ("B", "L1", "L2"))
         self.assertIs(conditions.profile(None), conditions.PROFILES["LUMI"])
         with self.assertRaises(ValueError):
             conditions.profile("L3")
 
-    def test_no_research_condition_has_the_panel(self):
+    def test_only_l2_research_condition_has_the_panel(self):
         for name in conditions.RESEARCH:
-            self.assertFalse(it.panel({"condition": name}), name)
+            self.assertEqual(it.panel({"condition": name}), name == "L2", name)
         self.assertTrue(it.panel({"condition": None}))
 
     def test_vision_readiness_fails_loudly(self):
         catalog = [("A", "v1"), ("B", "v1"), ("C", "v2")]
-        self.assertEqual(conditions.readiness("L1", catalog=catalog), [])
+        self.assertTrue(conditions.readiness("L1", catalog=catalog))
+        self.assertEqual(conditions.readiness("L1", catalog=catalog, embedded=catalog, text_encoder=True), [])
         self.assertEqual(conditions.readiness("B", catalog=catalog), [])
         problems = conditions.readiness("L2", catalog=catalog, embedded=[("A", "v1"), ("C", "v1")], text_encoder=False)
         self.assertEqual(len(problems), 2)
@@ -147,6 +148,16 @@ class CandidateOrderTests(unittest.TestCase):
         self.assertNotIn("A", [c["product_id"] for c in cards])
         self.assertEqual(cards[0]["product_id"], "G")  # Knit, Beige, Minimal: the most shared values within budget
         self.assertEqual({c["slot"] for c in cards}, {"similar"})
+
+    def test_latest_edit_precedes_older_soft_preferences_but_never_required_constraints(self):
+        prefs.say(self.s, target_id="t", axis="Color", values=["Beige"], quote="베이지")
+        prefs.say(self.s, target_id="t", axis="Style", values=["Minimal"], quote="미니멀")
+        prefs.say(self.s, target_id="t", axis="Fit", values=["Relaxed"], quote="여유 있게")
+        cards = plan(self.s, size=7, focus_axes=["Fit"])["cards"]
+        self.assertTrue(all("Relaxed" in c["facts"].get("Fit", []) for c in cards[:3]))
+        prefs.say(self.s, target_id="t", axis="Color", values=["Beige"], quote="베이지는 꼭", required=True)
+        cards = plan(self.s, size=7, focus_axes=["Fit"])["cards"]
+        self.assertTrue(all(c["facts"].get("Color") == ["Beige"] for c in cards))
 
     def test_the_research_core_never_calls_scoring(self):
         with no_scoring():

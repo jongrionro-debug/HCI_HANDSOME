@@ -11,6 +11,7 @@ from typing import Any, Iterable
 
 RESEARCH = ("B", "L1", "L2")
 FINAL = "LUMI"
+DESIGN_VERSION = "pipeline-panel-1"
 
 SHORTLIST_DONE = 3     # research end: three different products in the shortlist (#74 / #75)
 CARDS_PER_TURN = 4     # at most four recommendations per screen; a question-only turn is allowed
@@ -28,12 +29,12 @@ class Profile:
 
 PROFILES = {
     "B": Profile("B", structured=False, vision=False, panel=False, memory=False, agent="baseline"),
-    "L1": Profile("L1", structured=True, vision=False, panel=False, memory=False, agent="structured"),
-    "L2": Profile("L2", structured=True, vision=True, panel=False, memory=False, agent="structured"),
+    "L1": Profile("L1", structured=True, vision=True, panel=False, memory=False, agent="structured"),
+    "L2": Profile("L2", structured=True, vision=True, panel=True, memory=False, agent="structured"),
     FINAL: Profile(FINAL, structured=True, vision=True, panel=True, memory=False, agent="structured"),
 }
 
-# L2 visual complement, pilot assumptions fixed here (ADR 0030 decision 4). SigLIP never adds to a preference
+# Shared L1/L2 visual complement, pilot assumptions fixed here (ADR 0030 decision 4). SigLIP never adds to a preference
 # score: it orders candidates only inside one state tier, judges out-of-PI looks with an explicit "unsure"
 # (vision.YES_Z / NO_Z, calibrated in ADR 0026), and proposes readings that stay unconfirmed hypotheses.
 VISUAL = {

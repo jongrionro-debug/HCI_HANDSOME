@@ -268,7 +268,7 @@ class AgentEngineTests(AgentHarness):
         intent = self.intent()
         self.assertEqual([t["axis"] for t in intent.get("v3_targets", [])], ["Tone"])
         notice = next(n for n in self.svc.state()["graph"]["notices"] if n["kind"] == "critique")
-        self.assertTrue(notice["text"].startswith("톤만 더 밝은"), notice)
+        self.assertTrue(notice["text"].startswith("톤이 더 밝은"), notice)
         # the card line names the words that moved it, never "자주 고르신" (no product was picked)
         whys = [c.get("why") for c in next(e for e in reversed(self.svc.state()["graph"]["chat"]) if e.get("cards"))["cards"]]
         self.assertIn("‘훨씬 밝게’ 반영", whys)
@@ -286,8 +286,8 @@ class AgentEngineTests(AgentHarness):
 
     def test_critique_sentence_when_nothing_moves(self):
         self.assertEqual(ag.critique_sentence("Tone", 1, False, "카디건"), "그 방향으로는 더 없어요.")
-        self.assertEqual(ag.critique_sentence("Fit", 1, True, "카디건"), "핏만 더 여유 있는 카디건을 찾았어요.")
-        self.assertEqual(ag.critique_sentence("Length", -1, True, "셔츠"), "기장만 더 짧은 셔츠를 찾았어요.")
+        self.assertEqual(ag.critique_sentence("Fit", 1, True, "카디건"), "핏이 더 여유 있는 후보를 찾았어요.")
+        self.assertEqual(ag.critique_sentence("Length", -1, True, "셔츠"), "기장이 더 짧은 후보를 찾았어요.")
 
     # ---- ask_question --------------------------------------------------------------------------------------
     def _ask_after(self, pick):

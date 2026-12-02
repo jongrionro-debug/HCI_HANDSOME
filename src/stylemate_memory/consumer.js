@@ -9,7 +9,7 @@ const MODE_SWITCH_LABEL = { text_options: "글로 고를게요", photo_chips: "�
 // Image questions take the place of the 8-card grid while they are open (3-mapping 9절).
 const IMAGE_ASK_MODES = ["select_images", "photo_chips", "explain_images", "relative_adjust"];
 const imageAsk = ask => Boolean(ask && IMAGE_ASK_MODES.includes(ask.mode));
-const blankDraft = () => ({ text: "", selections: [], reaction: "text_only", question: null, hypothesis: null,
+const blankDraft = () => ({ references: [], text: "", selections: [], reaction: "text_only", question: null, hypothesis: null,
   dislikes: [], similar: null, allBad: false, liked: {}, version: 0 });
 const purposeLabel = {
   confirm_content: "이번 내용이 맞는지 확인", confirm_bindings: "이 속성 해석이 맞는지 확인",
@@ -70,8 +70,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   })();
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
+  let understandingCollapsed = false;
+  let panelEditor = null;
+  let panelDetails = null;
+  const studyUi = () => Boolean(state?.graph?.study_ui || state?.graph?.panel === false);
   let chatLength = 0;
   let chatThinking = false;
+  let silentPanel = false;
   let trayOpen = null;  // shortlist item shown large
   let wrapOpen = false;  // chat [마치기] sheet
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
@@ -119,7 +124,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const gridSignal = d => d.selections.some(s => !isKept(s.candidate_id)) || keptIds().some(id => !d.selections.some(s => s.candidate_id === id))
     || Object.values(d.liked).some(axes => axes.length) || d.dislikes.length || d.similar || d.allBad;
   const LIKE_HIDDEN = new Set(["Brand", "Price"]);
-  const canSubmit = d => canFeedback() && (graphMode() && state.graph.set_id ? Boolean(gridSignal(d) || d.text.trim())
+  const canSubmit = d => canFeedback() && (chatMode() && studyUi() ? Boolean(d.text.trim() || d.similar || d.allBad) : graphMode() && state.graph.set_id ? Boolean(gridSignal(d) || d.text.trim())
     : Boolean(d.selections.length || d.text.trim() || ["none", "unsure", "question_skipped"].includes(d.reaction)));
   const button = (action, label, extra = "", off = disabled()) => `<button type="button" data-action="${action}" ${off ? "disabled" : ""} ${extra}>${label}</button>`;
   const safeImage = card => {
@@ -575,8 +580,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         </aside></div>`;
   }
   function chatCtx() {
-    return { state, esc, button, busy, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
-      startGarment, drawerOpen, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+    return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
+      startGarment, drawerOpen, understandingCollapsed, panelEditor, panelDetails, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
       pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
@@ -591,7 +596,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const selection = focused?.selectionStart !== undefined ? [focused.selectionStart, focused.selectionEnd] : null;
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
-      const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop };
+      const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
       root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
@@ -603,6 +608,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (thread && kept.thread != null) thread.scrollTop = kept.thread;
       const side = root.querySelector(".c-side");
       if (side && kept.side != null) side.scrollTop = kept.side;
+      const library = root.querySelector(".c-library");
+      if (library && kept.library != null) library.scrollTop = kept.library;
       if (pendingEdit && chatShown() && canFeedback() && state.graph?.set_id && state.graph.set_id !== pendingEdit.after) {
         const d = draft(); d.text = pendingEdit.text; d.version += 1;
         pendingEdit = null;
@@ -680,7 +687,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (next.graph && next.operation === "running" && !next.cards.length) ghostCards = state?.cards?.length ? state.cards : ghostCards;
     else ghostCards = null;
     state = next;
-    if (previousRequest !== requestId()) { generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
+    if (!busy && state.operation !== "running") silentPanel = false;
+    if (previousRequest !== requestId()) { understandingCollapsed = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
     if (state.graph) {
       const keys = new Set(state.graph.chips.map(chip => chip.key));
       if (seenChips.request === requestId() && state.operation !== "running") freshChips = new Set([...keys].filter(k => !seenChips.keys.has(k)));
@@ -688,20 +696,25 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (state.operation !== "running") seenChips = { request: requestId(), keys };
     }
     const nextSet = uniqueRef("candidate_set");
-    if (!sameRef(previousSet, nextSet)) {
+    const preserveDuringWrite = studyUi() && state.operation === "running";
+    if (!preserveDuringWrite && !sameRef(previousSet, nextSet)) {
       const d = draft();
       const kept = state.cards.filter(c => isKept(c.candidate_id)).map(c => ({ target_id: c.target_id, candidate_id: c.candidate_id, part_ref: null }));
       if (d.selections.length && !kept.length) notice = "후보가 바뀌어 이미지 선택을 해제했어요. 작성하던 글은 그대로예요.";
       else if (kept.length) notice = "";
-      d.selections = kept; d.hypothesis = null; d.dislikes = []; d.similar = null; d.allBad = false; d.liked = {};
+      d.references = []; d.selections = kept; d.hypothesis = null; d.dislikes = []; d.similar = null; d.allBad = false; d.liked = {};
       d.reaction = kept.length ? "selected" : d.reaction === "selected" ? "text_only" : d.reaction;
       part = null; finalPreview = null;
     }
     const d = draft();
-    const validSelections = d.selections.filter(selection => {
+    const validSelections = preserveDuringWrite ? d.selections : d.selections.filter(selection => {
       const card = state.cards.find(c => c.candidate_id === selection.candidate_id && c.target_id === selection.target_id);
       return card && (!selection.part_ref || (selection.part_ref.image_id === card.image_id && selection.part_ref.image_version === card.image_version));
     });
+    if (!preserveDuringWrite) {
+      const current = new Set(state.cards.map(c => c.candidate_id));
+      d.references = (d.references ?? []).filter(id => current.has(id));
+    }
     if (validSelections.length !== d.selections.length) {
       d.selections = validSelections;
       if (!d.selections.length && d.reaction === "selected") d.reaction = "text_only";
@@ -746,6 +759,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       expected: action.op === "start_request" ? null : clone(state.expected), action: clone(action),
     };
     readSequence += 1;
+    silentPanel = outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action);
     busy = true; localError = null; notice = ""; clearTimeout(pollTimer); render();
     try {
       const result = await adapter.command(clone(outgoing));
@@ -774,6 +788,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       return null;
     } finally {
       busy = false;
+      if (state?.operation !== "running") silentPanel = false;
       render(); schedulePoll();
       if (document.activeElement === document.body) {
         const target = previousFocus ? document.getElementById(previousFocus) : root.querySelector(".review input, .review button, #free-text, #workspace");
@@ -781,11 +796,27 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       }
     }
   }
+  function referenceIds(d = draft()) {
+    const visible = new Set(state.cards.map(c => c.candidate_id));
+    return [...new Set([...(d.references ?? []), ...d.selections.map(s => s.candidate_id)])].filter(id => visible.has(id));
+  }
+  async function similarSelected() {
+    const d = draft(), ids = referenceIds(d), refs = comparison();
+    if (!canFeedback() || !ids.length || !refs.round || !refs.set) return;
+    const set = state.graph.set_id, version = d.version, text = d.text.trim();
+    const action = {op:"grid_feedback",round_id:refs.round.id,candidate_set_id:set,selections:[],dislikes:[],all_bad:false,
+      text:text || null,question_id:null,similar:text ? null : ids,
+      ...(text ? {mode:"request",references:ids} : {})};
+    await send(action, {submitted:{version}});
+  }
   function feedbackAction() {
     const d = draft();
     const refs = comparison();
     if (graphMode() && state.graph.set_id && refs.round && refs.set?.id === state.graph.set_id) return {
-      op: "grid_feedback", round_id: refs.round.id, candidate_set_id: refs.set.id, selections: clone(d.selections),
+      op: "grid_feedback", round_id: refs.round.id, candidate_set_id: refs.set.id,
+      ...(chatMode() && studyUi() && d.text.trim() && (d.references.length || d.selections.length) ? {
+        mode: "request", references: [...new Set([...d.references, ...d.selections.map(s => s.candidate_id)])], selections: []
+      } : { selections: clone(d.selections) }),
       dislikes: [...d.dislikes], similar: d.similar, all_bad: d.allBad, text: d.text.trim() ? d.text : null, question_id: null,
       liked: Object.fromEntries(Object.entries(d.liked).filter(([id, axes]) => axes.length && d.selections.some(s => s.candidate_id === id))) };
     if (d.hypothesis && state.comparison) return { op: "respond_comparison",
@@ -855,6 +886,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "select": {
         if (!card) return;
         d.hypothesis = null;
+        if (d.references?.includes(card.candidate_id)) {
+          d.references = d.references.filter(id => id !== card.candidate_id); d.version += 1; render(); break;
+        }
         const selected = d.selections.findIndex(s => s.candidate_id === card.candidate_id);
         d.allBad = false;
         if (selected >= 0) { d.selections.splice(selected, 1); delete d.liked[card.candidate_id]; }
@@ -950,6 +984,16 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
       case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "panel-toggle": understandingCollapsed = !understandingCollapsed; render(); break;
+      case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
+      case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
+      case "panel-command":
+        await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
+        break;
+      case "panel-apply": case "panel-cancel":
+        panelEditor = null; panelDetails = null;
+        await send({op:'adjust_intent',action:b.dataset.action==='panel-apply'?'panel_apply':'panel_cancel',key:null,feature:null});
+        break;
       case "wrap-cancel": wrapOpen = false; render(); break;
       case "wrap-end": {  // ADR 0024: closes the conversation, nothing is saved
         const result = await send({ op: "end_request" });
@@ -973,13 +1017,39 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         askTyping = askTyping?.key === b.dataset.key ? null : { key: b.dataset.key, text: "" };
         render(); root.querySelector("#ask-text")?.focus(); break;
       }
-      case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
-      case "similar-go": {  // "담지 않고 비슷한 옷 보기": the checked cards become the anchor, not picks (no tray, no learning)
-        if (!canFeedback() || !d.selections.length) return;
-        d.similar = d.selections.map(s => s.candidate_id); d.selections = []; d.liked = {}; d.allBad = false;
-        d.version += 1; render();
-        root.querySelector("#feedback-form")?.requestSubmit(); break;
+      case "reference-input": {
+        if (!canFeedback() || !referenceIds(d).length) break;
+        d.references = referenceIds(d); d.selections = []; d.liked = {}; d.version += 1;
+        render(); root.querySelector("#free-text")?.focus(); break;
       }
+      case "reference-remove": {
+        d.references = d.references.filter(id => id !== b.dataset.card); d.version += 1; render(); root.querySelector("#free-text")?.focus(); break;
+      }
+      case "card-save": {
+        if (!card || !canFeedback()) break;
+        const saved = (state.graph?.shortlist ?? []).some(item => item.product_id === card.product_id);
+        let result;
+        if (saved) {
+          result = await send({op:"adjust_intent",action:"shortlist_remove",key:card.product_id,feature:null});
+        } else {
+          const refs = comparison();
+          if (!refs.round || !refs.set) break;
+          result = await send({op:"grid_feedback",round_id:refs.round.id,candidate_set_id:refs.set.id,
+            selections:[{candidate_id:card.candidate_id,target_id:card.target_id,part_ref:null}],
+            dislikes:[],similar:null,all_bad:false,text:null,question_id:null,mode:"save"});
+        }
+        if (result && result.outcome !== "rejected") {
+          notice = saved ? "후보함에서 뺐어요." : "후보함에 저장했어요."; render();
+        }
+        break;
+      }
+      case "tray-view": trayOpen = "all"; render(); root.querySelector('.c-library [data-action="tray-close"].c-btn')?.focus(); break;
+      case "tray-remove": {
+        await send({op: "adjust_intent", action: "shortlist_remove", key: b.dataset.product, feature: null});
+        root.querySelector('.c-library [data-action="tray-close"].c-btn')?.focus(); break;
+      }
+      case "hyp-axis": hypAxis = hypAxis === b.dataset.feature ? null : b.dataset.feature; render(); break;
+      case "similar-go": await similarSelected(); break;
       case "all-bad-go": {  // "다른 방향으로 보기": this set is all off, widen in one tap (no toggle + submit)
         if (!canFeedback()) return;
         d.allBad = true; d.selections = []; d.dislikes = []; d.similar = null; d.liked = {}; d.reaction = "text_only";
@@ -1000,7 +1070,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         render(); break;
       }
       case "tray-open": trayOpen = b.dataset.product; render(); root.querySelector('.c-detail [data-action="tray-close"].c-btn')?.focus(); break;
-      case "tray-close": trayOpen = null; render(); break;
+      case "tray-close": trayOpen = null; render(); root.querySelector('[data-action="tray-view"]')?.focus(); break;
       case "tray-more": trayAll = !trayAll; render(); break;
       case "tray-decide": {
         trayOpen = null;
@@ -1125,6 +1195,14 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       root.querySelector("#feedback-form")?.requestSubmit();
       return;
     }
+    if (form.dataset.form === 'panel-edit' && canFeedback()) {
+      const value=form.querySelector('[name="value"]').value.trim();
+      if (value) {
+        const key=form.dataset.panelKey; panelEditor=null;
+        await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
+      }
+      return;
+    }
     if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
       const pending = chatPendingStart;
       const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
@@ -1197,6 +1275,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (previous?.stage.hasPointerCapture(previous.id)) previous.stage.releasePointerCapture(previous.id);
   }
   function onKeydown(event) {
+    if (event.key === "Tab" && trayOpen) {
+      const dialog = root.querySelector('.c-library, .c-detail');
+      const nodes = [...(dialog?.querySelectorAll('button:not([disabled]), a[href], input, textarea') ?? [])];
+      if (nodes.length && ((event.shiftKey && document.activeElement === nodes[0]) || (!event.shiftKey && document.activeElement === nodes.at(-1)))) {
+        event.preventDefault(); (event.shiftKey ? nodes.at(-1) : nodes[0]).focus();
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "start-text" && chatPendingShown()) {
       event.preventDefault();
       if (chatPendingStart.text.trim()) root.querySelector('[data-form="chat-start"]')?.requestSubmit();
@@ -1209,7 +1294,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     }
     if (event.key === "Escape" && wrapOpen) { wrapOpen = false; render(); return; }
     if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
-    if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); return; }
+    if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); root.querySelector('[data-action="tray-view"]')?.focus(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
@@ -1244,6 +1329,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     onDragEnd();
     if (!zone || !moving || zone.dataset.drop === moving.from || !canFeedback()) return;
     event.preventDefault();
+    if (moving.kind === 'intent') {
+      if (!['must','liked'].includes(zone.dataset.drop)) return;
+      await send({op:'adjust_intent',action:'panel_edit',key:moving.key,feature:null,
+                  edit:{operation:zone.dataset.drop==='must'?'required':'optional',value:null}});
+      return;
+    }
     for (const action of PANEL_MOVES[moving.kind]?.[zone.dataset.drop] ?? []) {
       await send({ op: "adjust_intent", action, key: moving.key, feature: null });
     }

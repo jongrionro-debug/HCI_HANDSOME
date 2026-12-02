@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import intent as it
+from . import conditions
 
 LOG_LIMIT = 1000
 
@@ -33,7 +34,8 @@ def note_input(intent: dict[str, Any], event: dict[str, Any]) -> None:
     entry = {"event": "input", "command_id": event["command_id"], "type": event.get("type"), "action": event.get("action"),
              "key": event.get("key") if event.get("type") == "adjust" else None,
              "text": isinstance(event.get("chat_text"), str) and bool(event["chat_text"].strip()),
-             "start": bool(event.get("start"))}
+             "start": bool(event.get("start")),
+             "panel_operation": (event.get("edit") or {}).get("operation")}
     log(intent, entry)
 
 
@@ -74,15 +76,25 @@ def summarize(intent: dict[str, Any], final: dict[str, Any] | None = None,
         return None
     log_ = intent.get("study_log", [])
     inputs = [e for e in log_ if e["event"] == "input"]
-    panel = [e for e in inputs if e["type"] == "adjust" and e["action"] in PANEL_EDITS]
+    panel_attempts = [e for e in inputs if e["type"] == "adjust" and e["action"] in PANEL_EDITS]
+    panel = panel_attempts if conditions.profile(condition).panel and intent.get("study_design") == conditions.DESIGN_VERSION else []
     qlog = intent.get("question_log", [])
     answers = [e for e in qlog if e.get("event") == "answer"]
     product_id, facts = _final_facts(intent, final)
     edits: dict[str, int] = {}
     for e in panel:
         edits[e["action"]] = edits.get(e["action"], 0) + 1
+    applied: dict[str, int] = {}
+    for entry in log_:
+        if entry['event'] in ('panel_applied','panel_saved'):
+            for change in entry.get('changes', []):
+                op = change['edit']['operation']
+                applied[op] = applied.get(op, 0) + 1
+    prof = conditions.profile(condition) if intent.get('study_design') == conditions.DESIGN_VERSION else None
     return {
-        "request_id": intent["request_id"], "condition": condition,
+        'visual_enabled': prof.vision if prof else None, 'panel_enabled': prof.panel if prof else None,
+        'panel_applied_operations': applied,
+        "request_id": intent["request_id"], "condition": condition, "study_design": intent.get("study_design"),
         "started_at": log_[0]["at"] if log_ else None, "ended_at": log_[-1]["at"] if log_ else None,
         "duration_s": _seconds(log_[0]["at"], log_[-1]["at"]) if log_ else None,
         "result_sets": intent["turn"], "inputs": len(inputs), "text_inputs": sum(e["text"] for e in inputs),
@@ -92,14 +104,18 @@ def summarize(intent: dict[str, Any], final: dict[str, Any] | None = None,
         "questions_asked": sum(e.get("event") in ("ask", "baseline_question") for e in qlog),
         "questions_answered": sum(e["choice"] not in ("skip", "unsure") for e in answers),
         "questions_skipped": sum(e["choice"] in ("skip", "unsure") for e in answers),
-        "hypotheses_confirmed": edits.get("confirm", 0), "hypotheses_dropped": edits.get("hyp_drop", 0),
+        "hypotheses_confirmed": edits.get("confirm", 0) + applied.get("confirm",0), "hypotheses_dropped": edits.get("hyp_drop", 0),
         # RQ2: the panel edits (L2 only has a panel)
-        "panel_edits": len(panel), "panel_edits_by_action": edits,
+        "panel_attempts": len(panel_attempts), "panel_edits": len(panel), "panel_edits_by_action": edits,
         "panel_first_edit_turn": panel[0]["turn"] if panel else None,
+        "panel_apply_count": edits.get("panel_apply", 0),
+        "panel_save_count": sum(e["event"]=="panel_saved" for e in log_),
+        "panel_interaction": intent.get("panel_interaction"),
+        "panel_cancel_count": edits.get("panel_cancel", 0),
         # RQ1 main: the final product against the intent card
         "final_product_id": product_id,
         "must_fit": _fit(facts, (card or {}).get("must")), "want_fit": _fit(facts, (card or {}).get("want")),
     }
 
 
-PANEL_EDITS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "confirm", "hyp_drop")
+PANEL_EDITS = ("pin", "unpin", "remove", "said_remove", "said_hard", "said_soft", "visual_remove", "confirm", "hyp_drop", "panel_edit", "panel_apply", "panel_cancel")

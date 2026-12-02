@@ -1,3 +1,4 @@
+const researchUi = g => Boolean(g?.study_ui || g?.panel === false);
 /** Chat screen (Phase 3, STYLEMATE_UI=chat). Markup only: state, sending and events stay in consumer.js.
  * Every control reuses an existing action (select, answer-q, ask-pick, adjust, end ...) so the server contract
  * is the grid screen's. Bubbles come from graph_view.chat; the latest card set and the open question are live.
@@ -115,15 +116,15 @@ function recap(x, g) {
       <span class="c-wrap-label">결정한 옷</span>${f.brand ? `<span class="c-final-brand">${esc(f.brand)}</span>` : ""}<strong>${esc(f.title)}</strong>
       ${price ? `<span class="c-final-price">${price}</span>` : ""}
       ${f.url ? `<a class="c-btn ghost" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}</div></article>`
-    : '<p class="c-wrap-none">아직 결정한 옷은 없어요.</p>';
+    : researchUi(g) ? `<p class="c-wrap-none">후보함에 ${g.shortlist?.length ?? 0}벌을 남겼어요.</p>` : '<p class="c-wrap-none">아직 결정한 옷은 없어요.</p>';
   const tray = (g.shortlist ?? []).filter(s => s.product_id !== f?.product_id);
-  const trayHtml = tray.length ? `<div class="c-wrap-sec"><span class="c-wrap-label">후보함 ${tray.length}벌</span><ul class="c-wrap-tray">${tray.slice(-6).map(item =>
+  const trayHtml = tray.length ? `<div class="c-wrap-sec"><span class="c-wrap-label">후보함 ${tray.length}벌</span><ul class="c-wrap-tray">${(researchUi(g) ? tray : tray.slice(-6)).map(item =>
     `<li>${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer" title="${esc(item.title)}">` : `<span title="${esc(item.title)}">`}${item.image_url ? `<img src="${esc(item.image_url)}" alt="${esc(item.title)}">` : ""}${item.url ? "</a>" : "</span>"}</li>`).join("")}</ul></div>` : "";
   const named = (g.said ?? []).map(s => `${esc(s.label_ko)} ${esc(s.values_ko.join("·"))}${s.polarity === "avoid" ? " 빼기" : ""}`);
   const picked = (g.chips ?? []).filter(c => c.pinned || c.confirmed).map(c => `${esc(c.label_ko)} ${esc(c.value_label_ko ?? c.value)}`);
   const situation = (g.situations ?? []).map(s => esc(s.raw || s.value)).join(" · ");
   const pills = [...named, ...picked].map(t => `<li class="c-p confirmed"><span class="c-p-text">${t}</span></li>`).join("");
-  const understood = (situation || pills) && g.panel !== false ? `<div class="c-wrap-sec"><span class="c-wrap-label">이해한 것</span>
+  const understood = (situation || pills) && !researchUi(g) ? `<div class="c-wrap-sec"><span class="c-wrap-label">이해한 것</span>
     ${situation ? `<p class="c-situ"><span>상황</span>${situation}</p>` : ""}${pills ? `<ul class="c-ps">${pills}</ul>` : ""}</div>` : "";
   return `${decided}${trayHtml}${understood}`;
 }
@@ -131,6 +132,21 @@ function recap(x, g) {
 /** A shortlist item, large: photo, brand, title, price, link, decide. */
 export function trayDetail(x) {
   const { esc, button } = x;
+  if (x.trayOpen === "all") {
+    const items = x.state.graph?.shortlist ?? [];
+    return `<div class="sheet-backdrop">${button("tray-close", "", 'class="c-sheet-scrim" aria-label="닫기"', false)}
+      <section class="sheet c-library" role="dialog" aria-modal="true" aria-labelledby="c-library-title">
+      <div class="c-library-head"><div><h2 id="c-library-title">후보함 <span>${items.length}벌</span></h2>
+        <p class="c-hint">저장한 옷이에요. 담기와 삭제는 추천 취향을 바꾸지 않아요.</p></div>
+        ${button("tray-close", "닫기", 'id="c-library-close" class="c-btn ghost"', false)}</div>
+      ${items.length ? `<ul class="c-library-grid">${items.map(item => `<li>
+        ${item.image_url ? `<img src="${esc(item.image_url)}" alt="${esc(item.title)}">` : ""}
+        ${item.brand ? `<span class="c-card-brand">${esc(item.brand)}</span>` : ""}<strong>${esc(item.title)}</strong>
+        <div class="c-library-actions">${/^https?:\/\//.test(item.url ?? "") ? `<a class="c-btn ghost" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}
+          ${button("tray-remove", "후보함에서 제거", `data-product="${esc(item.product_id)}" class="c-btn quiet"`, !x.canFeedback())}</div></li>`).join("")}</ul>`
+        : '<p class="c-library-empty">아직 저장한 옷이 없어요. 추천 사진을 선택하고 후보함에 담아 보세요.</p>'}
+      </section></div>`;
+  }
   const item = (x.state.graph?.shortlist ?? []).find(s => s.product_id === x.trayOpen);
   if (!item) return "";
   const price = item.price_krw ? `${Number(item.price_krw).toLocaleString("ko-KR")}원` : "";
@@ -140,7 +156,7 @@ export function trayDetail(x) {
       <div class="c-detail-body">${item.brand ? `<span class="c-final-brand">${esc(item.brand)}</span>` : ""}
         <h2 id="c-detail-title">${esc(item.title)}</h2>${price ? `<span class="c-final-price">${price}</span>` : ""}
         ${item.url ? `<a class="c-btn ghost" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">29CM에서 보기</a>` : ""}
-        <div class="c-detail-actions">${button("tray-decide", "이걸로 결정할게요", `data-product="${esc(item.product_id)}" class="c-btn primary"`, !x.canFeedback())}
+        <div class="c-detail-actions">${!researchUi(x.state.graph) ? button("tray-decide", "이걸로 결정할게요", `data-product="${esc(item.product_id)}" class="c-btn primary"`, !x.canFeedback()) : button("tray-view", "후보함 전체 보기", 'class="c-btn primary"', false)}
           ${button("tray-close", "닫기", 'class="c-btn quiet"', false)}</div></div>
     </section></div>`;
 }
@@ -163,7 +179,7 @@ export function chatScreen(x) {
         ${composer(x, g)}
       </main>
       ${x.drawerOpen ? button("drawer", "", 'class="c-scrim" aria-label="패널 닫기"', false) : ""}
-      <aside class="c-side" id="c-side" aria-label="${g.panel === false ? "후보함" : "이해한 것과 후보함"}" data-open="${x.drawerOpen}">${g.panel === false ? "" : understood(x, g)}${tray(x, g)}</aside>
+      <aside class="c-side" id="c-side" aria-label="${g.panel === false ? "후보함" : "이해한 것과 후보함"}" data-open="${x.drawerOpen}">${g.understanding ? understandingPanel(x, g) : g.panel === false ? "" : understood(x, g)}${tray(x, g)}</aside>
     </div>
     ${x.overlays()}</div>`;
 }
@@ -191,6 +207,7 @@ function bubble(x, g, entry) {
       p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
     if (entry.similar?.length) parts.push(`<div class="c-picked"><span class="c-picked-thumbs">${entry.similar.slice(0, 4).map(s =>
       s.image_url ? `<img src="${esc(s.image_url)}" alt="${esc(s.title)}">` : "").join("")}</span><span>${entry.similar.length > 1 ? `이 ${entry.similar.length}벌과` : "이 옷과"} 비슷한 걸 보여 주세요</span></div>`);
+    if (entry.references?.length) parts.push(`<div class="c-picked"><span>${entry.references.length}벌을 기준으로 요청</span><span class="c-picked-thumbs">${entry.references.map(p => p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
     if (entry.all_bad) parts.push("<p>다른 방향으로 볼래요</p>");
     if (entry.text) parts.push(`<p>${esc(entry.text)}</p>`);
     if (!parts.length) return "";
@@ -201,7 +218,7 @@ function bubble(x, g, entry) {
     ? `<p class="c-say">${highlight(esc(n.text))}</p>`
     : n.kind === "visual" ? `<p class="c-note">${esc(n.text)}</p>` : `<p class="c-say">${esc(n.text)}</p>`).join("");
   const text = entry.text ? `<p class="c-say">${esc(entry.text)}</p>` : "";
-  const empty = entry.empty ? `<p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "조건에 맞는 옷이 없어요. 조건을 바꾸거나 칩을 풀어 보세요."}</p>
+  const empty = entry.empty ? `<p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "현재 조건에서 새로 볼 수 있는 옷이 없어요. 원하는 조건을 바꾸거나 후보함을 열어 보세요."}</p>
     ${entry.empty === "hidden_empty" && liveSet(x, g, entry) ? x.button("adjust", "숨긴 옷 다시 보기", 'data-adjust="unhide" class="c-btn ghost"', !x.canFeedback()) : ""}` : "";
   // An image question takes the place of the cards only while it is open: skipped or answered, the live set shows again.
   // One thing to answer per screen: while a question is open its cards wait; skipped or answered, they show again.
@@ -250,19 +267,23 @@ function recCards(x, g, entry) {
   const d = x.draft();
   const inTray = new Set((g.shortlist ?? []).map(s => s.product_id));
   const cards = entry.cards.map(card => {
-    const picked = live ? d.selections.some(s => s.candidate_id === card.candidate_id) : inTray.has(card.product_id);
+    const picked = live ? (d.selections.some(s => s.candidate_id === card.candidate_id) || (d.references ?? []).includes(card.candidate_id)) : inTray.has(card.product_id);
     const image = card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : '<span class="c-noimg">사진 없음</span>';
     const badge = card.slot === "novel" ? '<span class="c-new">새로운 스타일</span>' : "";
     const frame = `${image}${badge}<span class="c-check" aria-hidden="true">✓</span>`;
     const pic = live
-      ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "빼기" : "담기"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
+      ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "선택 해제" : "선택"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
       : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
-    const decide = live ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
+    const decide = live && !researchUi(g) ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
     const brand = card.brand ? `<span class="c-card-brand">${esc(card.brand)}</span>` : "";
-    return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${card.why ? `<span class="c-card-match">${esc(card.why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${decide}</article>`;
+    const saved = inTray.has(card.product_id);
+    const save = live && researchUi(g) ? button("card-save", saved ? "후보함에 담김 · 빼기" : "후보함에 담기",
+      `data-card="${esc(card.candidate_id)}" class="c-btn ghost c-save" aria-pressed="${saved}" aria-label="${esc(card.title)} ${saved ? '후보함에서 빼기' : '후보함에 담기'}"`, !x.canFeedback()) : "";
+    return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${card.why ? `<span class="c-card-match">${esc(card.why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${save}${decide}</article>`;
   }).join("");
   if (!live) return `<div class="c-cards past">${cards}</div>`;
-  const count = d.selections.length;
+  const count = researchUi(g) ? new Set([...d.selections.map(s => s.candidate_id), ...(d.references ?? [])]).size : d.selections.length;
+  if (!researchUi(g)) {
   // Two choices in one row: the same direction (with picks or not) or a different direction.
   const next = count
     ? `<button type="submit" form="feedback-form" class="c-btn primary" data-submit="grid" ${x.canSubmit(d) ? "" : "disabled"}>${count}벌 담고 더 보기</button>`
@@ -275,6 +296,13 @@ function recCards(x, g, entry) {
     : button("all-bad-go", `${ICON_TURN}다른 방향으로 보기`, 'class="c-btn ghost" title="이번 옷들은 별로예요. 다른 스타일로 넓혀 볼게요"', !x.canFeedback());
   return `<div class="c-cards">${cards}</div>
     <div class="c-next" role="group" aria-label="이번 추천">${next}${other}</div>`;
+  }
+  const actions = count
+    ? `${button("similar-go", "선택한 옷들과 비슷하게 더 보기", 'class="c-btn primary" title="사진에서 선택한 옷들을 기준으로 새 후보를 찾아요. 후보함 저장은 상품별 버튼으로 선택해 주세요."', !x.canFeedback())}
+       ${button("reference-input", `${PEN}직접 입력`, 'class="c-btn ghost" title="선택한 옷을 기준으로 요청하기"', !x.canFeedback())}`
+    : `${button("explore", (g.panel_dirty && !g.understanding) ? "바뀐 조건으로 보기" : "같은 방향으로 더 보기", 'class="c-btn ghost"', !x.canFeedback() || Boolean(d.text))}
+       ${button("all-bad-go", "다른 방향으로 보기", 'class="c-btn ghost"', !x.canFeedback())}`;
+  return `<div class="c-cards">${cards}</div><div class="c-next" role="group" aria-label="이번 추천">${actions}</div>`;
 }
 
 function factLine(x, facts) {
@@ -400,6 +428,7 @@ function finalBubble(x, g) {
 }
 
 function thinking(x) {
+  if (x.silentPanel) return "";
   const op = x.state.operation;
   const waiting = x.pending ? x.busy : x.busy || op === "running" || op === "interpretation_pending" || !x.state.graph;
   if (!waiting) return "";
@@ -416,8 +445,12 @@ function composer(x, g) {
   const ask = g.ask;
   const hint = ask && IMAGE_MODES.includes(ask.mode) ? "사진 대신 말로 답해도 돼요" : ask?.mode === "relative_adjust" ? "이것보다 어떻게 바꿀까요?" : "편하게 말씀해 주세요. 예: 소매가 너무 길지 않았으면 해요";
   return `<form data-form="feedback" id="feedback-form" class="c-composer" aria-label="메시지 보내기">
+    ${(d.references ?? []).length ? `<div class="c-reference-bar" aria-label="요청 기준 상품"><span>이 옷들을 기준으로 요청해요</span>${d.references.map(id => {
+      const card = x.state.cards.find(c => c.candidate_id === id);
+      return card ? `<span class="c-reference-item">${card.image_url ? `<img src="${esc(card.image_url)}" alt="${esc(card.title)}">` : ""}${x.button("reference-remove", "×", `data-card="${esc(id)}" aria-label="${esc(card.title)} 기준에서 제외"`, !x.canFeedback())}</span>` : "";
+    }).join("")}</div>` : ""}
     <label for="free-text" class="visually-hidden">메시지</label>
-    <textarea id="free-text" rows="1" maxlength="4000" placeholder="${esc(hint)}" ${x.canFeedback() ? "" : "disabled"}>${esc(d.text)}</textarea>
+    <textarea id="free-text" rows="1" maxlength="4000" placeholder="${esc(hint)}" ${x.canFeedback() || x.silentPanel ? "" : "disabled"}>${esc(d.text)}</textarea>
     <button type="submit" class="c-send" data-submit="grid" aria-label="보내기" ${x.canSubmit(d) ? "" : "disabled"}>${SEND_ICON}</button></form>`;
 }
 
@@ -498,6 +531,49 @@ function understood(x, g) {
 
 // Proposed ADR 0027 (vibe layer): the feeling the user said and the one learned from picked photos. Words are a
 // hint, the photos are the meaning; a said feeling starts the search and gives way to the photos as they are picked.
+function understandingPanel(x, g) {
+  const {esc, button} = x;
+  const panel = g.understanding;
+  const collapsed = x.understandingCollapsed;
+  const off = !x.canFeedback();
+  const action = (op, label, item) => button('panel-command', label,
+    `data-panel-op="${op}" data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off);
+  const chip = (item, zone) => `<li class="c-intent-item c-p ${item.required ? 'fixed' : item.can_confirm ? 'hyp' : 'confirmed'}"
+      data-intent-key="${esc(item.key)}" data-drag="intent" data-key="${esc(item.key)}" data-from="${zone}" draggable="${!off}">
+    ${button('panel-detail',`${item.can_confirm ? '<span class="c-chip-state">추정</span>' : item.group==='unverified' ? '<span class="c-chip-state">미확인</span>' : ''}${esc(item.chip_label || item.label)}${item.pending ? '<span class="c-chip-pending" aria-label="아직 적용하지 않은 수정안"></span>' : ''}`,
+      `data-panel-key="${esc(item.key)}" class="c-p-text" aria-expanded="${x.panelDetails===item.key}" title="근거와 수정 보기"`,off)}
+    ${button('panel-command',item.required ? '↓' : '↑',`data-panel-op="${item.required ? 'optional':'required'}" data-panel-key="${esc(item.key)}" class="c-chip-move" aria-label="${esc(item.label)}: ${item.required ? '있으면 좋은 것으로 이동':'꼭 있어야 하는 것으로 이동'}"`,off)}
+    ${button('panel-command','×',`data-panel-op="remove" data-panel-key="${esc(item.key)}" class="c-p-x" aria-label="${esc(item.label)} 조건 제거"`,off)}</li>`;
+  const zone = (key,label,items,hint) => `<div class="c-intent-zone c-zone" data-drop="${key}" aria-label="${label}">
+    <h3>${label}</h3><ul class="c-ps">${items.map(item=>chip(item,key)).join('')}</ul>
+    <p class="c-zone-empty">${hint}</p></div>`;
+  const must = panel.items.filter(item=>item.required);
+  const liked = panel.items.filter(item=>!item.required && item.group==='stated');
+  const unchecked = panel.items.filter(item=>!item.required && item.group!=='stated');
+  const sections = zone('must','꼭 있어야 하는 것',must,'이곳으로 옮기면 필수 조건이 돼요.')
+    +zone('liked','있으면 좋은 것',liked,'이곳으로 옮기면 선호 조건으로 참고해요.')
+    +(unchecked.length ? `<div class="c-intent-unchecked"><h3>아직 확인 중인 것</h3><ul class="c-ps">${unchecked.map(item=>chip(item,item.group)).join('')}</ul>
+      <p class="c-zone-empty">추정은 원하는 곳으로 옮기면 확인한 선호가 돼요. 미확인 정보는 계속 구분해요.</p></div>`:'');
+  const selected = panel.items.find(item=>item.key===x.panelDetails || item.key===x.panelEditor);
+  const details = selected ? `<div class="c-intent-detail" aria-label="선택한 조건의 근거와 수정">
+    <strong>${esc(selected.label)}</strong><span class="c-intent-state">${esc(selected.status)}</span>
+    ${selected.quote ? `<blockquote>근거: “${esc(selected.quote)}”</blockquote>`:''}
+    ${selected.edit_note ? `<p class="c-intent-state">${esc(selected.edit_note)}</p>`:''}
+    <div class="c-intent-actions">${selected.can_confirm ? action('confirm','맞아요',selected):''}
+      ${button('panel-editor','내용 수정',`data-panel-key="${esc(selected.key)}" class="c-btn quiet"`,off)}</div>
+    ${x.panelEditor===selected.key ? `<form data-form="panel-edit" data-panel-key="${esc(selected.key)}" class="c-intent-form">
+      <label for="panel-value">${selected.choices.length?'바꿀 속성':'원하는 내용'}</label>
+      ${selected.choices.length ? `<select id="panel-value" name="value">${selected.choices.map(o=>`<option value="${esc(o.value)}" ${selected.values.includes(o.value)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`
+        : `<input id="panel-value" name="value" maxlength="400" value="${esc(selected.label)}" required>`}
+      <button type="submit" class="c-btn light" ${off?'disabled':''}>저장</button></form>`:''}</div>`:'';
+  return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && !x.canFeedback())}" aria-labelledby="c-understanding-title">
+    <div class="c-panel-head"><h2 id="c-understanding-title">지금까지 이해한 것</h2>
+    ${button('panel-toggle',collapsed?'펼치기':'접기',`class="c-btn quiet" aria-expanded="${!collapsed}" aria-controls="c-understanding-content"`,false)}</div>
+    <div id="c-understanding-content" ${collapsed?'hidden':''}>
+      <p class="c-intent-help">칩을 옮기면 기억해 두었다가 다음 대화나 더 보기에 반영해요. 칩을 누르면 근거를 볼 수 있어요.</p>${sections}${details}
+    </div></section>`;
+}
+
 function vibeBlock(x, g) {
   const v = g.vibe;
   if (!v) return "";
@@ -530,7 +606,7 @@ function tray(x, g) {
     ? button("tray-more", x.trayAll() ? "최근 것만 보기" : `이전에 담은 ${recent.length - TRAY_RECENT}벌 더 보기`, `class="c-tray-more" aria-expanded="${x.trayAll()}"`, false) : "";
   return `<section class="c-panel" aria-labelledby="c-tray"><div class="c-panel-head"><h2 id="c-tray">후보함</h2><span>${items.length}벌</span></div>
     ${items.length ? `<ul class="c-tray">${shown.map(item => `<li>${button("tray-open", `<span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}</span>
-      <span class="c-tray-title">${esc(item.title)}</span>`, `data-product="${esc(item.product_id)}" class="c-tray-open" aria-label="${esc(item.title)} 자세히 보기"`, false)}${button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback())}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
+      <span class="c-tray-title">${esc(item.title)}</span>`, `data-product="${esc(item.product_id)}" class="c-tray-open" aria-label="${esc(item.title)} 자세히 보기"`, false)}${!researchUi(g) ? button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback()) : ""}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`).join("")}</ul>`
       : '<p class="c-hint">대화 속 옷을 눌러 담으면 여기에 모여요.</p>'}${more}
-    ${button("adjust", "후보 비교하기", 'data-adjust="shortlist_compare" class="c-btn primary c-wide"', !x.canFeedback() || items.length < 2)}</section>`;
+    ${researchUi(g) ? button("tray-view", "후보함 보기", 'class="c-btn primary c-wide"', false) : button("adjust", "후보 비교하기", 'data-adjust="shortlist_compare" class="c-btn primary c-wide"', !x.canFeedback() || items.length < 2)}</section>`;
 }

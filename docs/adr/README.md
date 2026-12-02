@@ -65,3 +65,9 @@ ADR은 구조·계약·운영·연구 방향에 오래 영향을 주는 선택�
 - [0027 · 말로 못 하는 느낌은 사진과 말한 느낌으로 배우고 PI로 번역하지 않는다 (느낌 층, Proposed)](0027-vibe-layer.md)
 
 - [0030 · 팀별 B·L1·L2 구현은 공통 계약과 근거 기반 선호 상태를 따른다](0030-study-conditions.md)
+
+- [0031 · 전체 추천 파이프라인과 편집 가능한 이해 패널의 효과를 분리한다](0031-pipeline-and-panel-study.md)
+
+- [0032 · 패널 편집은 조용히 저장하고 다음 대화에서 사용한다](0032-silent-panel-edits.md)
+
+- [0033 · 요구별 PI 표현 범위와 확정 연구 질문](0033-requirement-coverage-and-research-questions.md)

@@ -1,14 +1,22 @@
 # LUMI · HCI_HANDSOME
 
-LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품을 탐색하는 패션 추천 연구 프로젝트다. 새 연구는 일반 LLM 쇼핑(B), FEA·PI 구조화(L1), 시각 임베딩 보완(L2)을 비교한다.
+LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품을 탐색하는 패션 추천 연구 프로젝트다. 새 연구는 일반 LLM 쇼핑(B), FEA·PI·SigLIP 통합 추천(L1), 동일 코어와 편집 패널(L2)을 비교한다.
 
 현재 구현·동작·실행·검증의 유일한 문서 정본은 [docs/project.md](docs/project.md)다. 과거 결정과 승인·대체 관계는 [docs/adr/](docs/adr/), 개발 작업 규칙은 [AGENTS.md](AGENTS.md)에서 관리한다. 연구 설계 원문인 중간보고서와 현재 구현의 범위도 project.md에서 구분한다.
+
+## 연구 질문
+
+**RQ1. 의도 추정 구조화 모듈은 패션 아이템 추천 성능을 향상 시키는가?** (B ↔ L1)
+
+**RQ2. 의도 해석 패널은 사용자의 자기 선호 이해와 시스템 사용에 대한 통제감을 향상시키는가?** (L1 ↔ L2)
+
+[확정 RQ와 비교·평가 범위](docs/specs/research-questions.md)를 별도 문서로 제공한다.
 
 ## B·L1·L2 팀 구현 시작
 
 **B 쇼핑 에이전트 프로토타입을 실행할 수 있다.** [B 실행 안내](docs/project.md#b-쇼핑-에이전트-써-보기)에 따라 상품 DB·이미지와 로컬 API 키를 연결한다. B는 원문 검색·사진 확인·LLM 비교/추천을 사용하며 FEA·PI·SigLIP은 사용하지 않는다.
 
-새 설계의 L1/L2 전환과 공통 연구 계약 적용은 구현 전이다. 현재 `?condition=L1|L2`의 뜻은 이전 패널 구분이므로 새 조건과 같다고 보지 않는다.
+현재 연구 설계는 `pipeline-panel-1`이다. `?condition=L1`은 전체 추천 코어, `?condition=L2`는 동일 코어와 조회·편집 패널이다. 게시 상태와 실제 API 검증은 [현재 구현](docs/project.md)에서 구분한다.
 
 1. [B·L1·L2 공동 구현 명세](docs/specs/study-systems.md): 조건표·입출력·점수 대신 값/상태/근거·담당/브랜치·완료 기준
 2. [공통 파이프라인](docs/specs/agent-pipeline.md): LLM 제안과 코드 검증·선호 갱신·질문·시각 보완
@@ -17,7 +25,7 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 구현 작업은 [상위 #79](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/79) 아래 [B #80](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/80) · [L1/공통 코어 #81](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/81) · [L2 #82](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/82)로 나눴다. 담당 계정은 아직 미배정이다.
 
-이후 연구용 전환은 공통 계약 PR을 먼저 합친 뒤 같은 기준 SHA에서 `feat/study-b`, `feat/study-l1`, `feat/study-l2`로 나눠 작업한다. B 담당은 게시된 프로토타입을 공통 계약에 연결한다. L1/L2는 같은 구조화 코어를 공유한다. 목표 설계에서 모델·카탈로그·UI는 공통이며 연구 조건에는 이해 패널과 장기 기억이 없다. 최종 LUMI에만 패널을 추가한다.
+세 조건은 같은 저장소의 조건 프로필로 실행한다. L1/L2는 같은 구조화 코어를 공유하고, L2에만 이해 패널을 제공한다. 모델·카탈로그·기본 UI는 공통이며 장기 기억은 사용하지 않는다. [ADR 0031](docs/adr/0031-pipeline-and-panel-study.md)을 따른다.
 
 ## 시작하기
 

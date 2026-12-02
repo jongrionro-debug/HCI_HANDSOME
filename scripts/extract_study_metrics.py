@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
         writer.writeheader()
         for row in rows:
-            writer.writerow(row | {"panel_edits_by_action": json.dumps(row["panel_edits_by_action"], sort_keys=True)})
+            writer.writerow(row | {key: json.dumps(row[key], sort_keys=True) for key in ("panel_edits_by_action", "panel_applied_operations")})
     return 0
 
 
