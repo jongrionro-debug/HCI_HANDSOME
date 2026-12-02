@@ -1,5 +1,7 @@
 # 0021 · 통합 PI map v5.1을 실행 사전과 카탈로그로 쓴다
 
+- Superseded in part by: [ADR 0034](0034-latest-unified-catalog.md). 최신 데이터 스냅샷과 분포를 대체하며 축·출처 상태 계약은 유지한다.
+
 - Status: Proposed
 - Date: 2026-11-28
 - Related Work: 2026-11-28 사용자 요청(최종 PI map·데이터 연결), 후속 [#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)

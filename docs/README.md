@@ -38,6 +38,7 @@
 ## 이 프로젝트의 상세 문서
 
 - [현재 구현·실행·연구 평가](project.md)
+- [최신 DB 연결·세 조건 실행](specs/catalog-setup.md): `lumi-pi-unified 2.zip`의 검증값, 실행 카탈로그 변환, 시각 벡터와 B/L1/L2 연결
 - [확정 연구 질문](specs/research-questions.md): RQ1·RQ2 원문, B↔L1·L1↔L2 비교와 평가 범위
 - [상품·PI 수집](specs/crawling.md): 29CM·Shopify 상품의 PI 원문 값·이미지 수집 경로, value 정리·저장 위치 계약
 - [B·L1·L2 공동 구현 명세](specs/study-systems.md): 팀원이 먼저 읽을 조건·입출력·근거 기반 선호 상태·구현 역할·분기/검증 계약. 목표와 현재 코드·검증 범위를 구분

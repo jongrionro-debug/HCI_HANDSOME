@@ -109,7 +109,7 @@ L2 패널은 [panel.py](../src/stylemate_memory/graph/panel.py)가 공통 선호
 - **질문 간격(채팅)**: 상황을 보낸 직후 첫 화면은 추천부터 보이고 선제형 질문은 없다(사용자 말에서 나온 단어 정렬 같은 반응형은 예외). 질문 바로 다음 화면은 반응형 질문을 포함해 항상 추천이다(연속 질문 없음). 단어 해석은 한 축에 한 번만 묻는다. 선제형 질문 뒤에는 추천 화면이 최소 한 번 온다(연달아 묻지 않음). 축 순위 점수가 0.3 미만이면 묻지 않는다(사용자가 말한 축은 예외). 에이전트도 사용자가 충분히 말한 턴에는 선제형 질문을 건너뛴다. 수치는 `가정`이며 grid 화면은 질문 설계 v1(3-mapping) 그대로다.
 - **이해한 것 패널**: 상황 한 줄 + `꼭`·`좋아하는 것`(칩을 끌거나 눌러 서로 옮김)·`맞는지 확인`(속성 탭을 눌러 추정 값을 확인·빼기). 패널에서 고친 조건은 카드 아래 [바뀐 조건으로 보기]를 누를 때 반영된다(카드가 없을 때만 패널에 같은 버튼). 후보함은 최근 4벌만 펼치고 [이전에 담은 N벌 더 보기]로 연다. [후보 비교하기]도 최근 4벌이다. 출처는 칩 툴팁, 사진에서 오른 값은 최근 4개만.
 - **담지 않고 비슷한 옷 보기**: 카드를 체크하면 카드 아래 두 번째 버튼이 [다른 방향으로 보기]에서 [담지 않고 비슷한 옷 보기]로 바뀐다. 누르면 체크한 옷들이 내 말풍선에 붙고(후보함에 넣지 않고 점수도 바꾸지 않음), 다음 4장은 그 옷들 중 가장 가까운 것과 겹치는 값·주색, SigLIP2 벡터가 있으면 이미지 중심과의 유사도 순으로 고른다(하드 조건 안, 그 턴은 질문 없음, `grid_feedback.similar`에 후보 ID 목록).
-- **이미지 판단(Phase 4, [ADR 0026](adr/0026-siglip2-vision.md))**: `STYLEMATE_IMAGE_EMBEDDINGS`에 SigLIP2(`google/siglip2-so400m-patch16-256`) 이미지 벡터 파일이 있으면 채팅 순위에 이미지 유사도(비슷한 옷 기준·후보함 최근 4벌 중심)를 더하고, 시각 조건("큰 로고 없는")을 상품마다 예/아니오/불확실로 판정해 꼭이면 빼고 원함이면 감점한다. 공통 값이 없는 두 벌 이상을 고르면 사진에 가까운 스타일을 패널 "맞는지 확인"에 가설로 올린다(질문 없음). 지금 카탈로그(`lumi-pi-v5.1`, 10,202개)용 파일은 GitHub Release [`embeddings-siglip2-v2`](https://github.com/jongrionro-debug/HCI_HANDSOME/releases/tag/embeddings-siglip2-v2)에 있다(9,202개용 v1은 [`embeddings-siglip2-v1`](https://github.com/jongrionro-debug/HCI_HANDSOME/releases/tag/embeddings-siglip2-v1)). 깃 기록에는 넣지 않으며, 받는 법과 sha256은 Release 설명에 있다(`gh release download embeddings-siglip2-v2 -p siglip2-so400m-256.npz -D <저장소 밖 경로>`). 카탈로그가 바뀌면 `scripts/build_image_embeddings.py --reuse`로 다시 만들고(선택 extra `vision`) 새 Release로 올린다. 파일이 없으면 PI 사실만 쓴다.
+- **이미지 판단(Phase 4, [ADR 0026](adr/0026-siglip2-vision.md))**: `STYLEMATE_IMAGE_EMBEDDINGS`에 SigLIP2(`google/siglip2-so400m-patch16-256`) 이미지 벡터 파일이 있으면 채팅 순위에 이미지 유사도(비슷한 옷 기준·후보함 최근 4벌 중심)를 더하고, 시각 조건("큰 로고 없는")을 상품마다 예/아니오/불확실로 판정해 꼭이면 빼고 원함이면 감점한다. 공통 값이 없는 두 벌 이상을 고르면 사진에 가까운 스타일을 패널 "맞는지 확인"에 가설로 올린다(질문 없음). 이전 카탈로그(`lumi-pi-v5.1`, 10,202개)용 파일은 GitHub Release [`embeddings-siglip2-v2`](https://github.com/jongrionro-debug/HCI_HANDSOME/releases/tag/embeddings-siglip2-v2)에 있다(9,202개용 v1은 [`embeddings-siglip2-v1`](https://github.com/jongrionro-debug/HCI_HANDSOME/releases/tag/embeddings-siglip2-v1)). 깃 기록에는 넣지 않으며, 받는 법과 sha256은 Release 설명에 있다(`gh release download embeddings-siglip2-v2 -p siglip2-so400m-256.npz -D <저장소 밖 경로>`). 현재 17,438개 카탈로그에는 [새 준비 절차](specs/catalog-setup.md#3-l1l2용-siglip-이미지-벡터-준비)를 쓴다. `--reuse`는 이미지 SHA-256과 모델이 같은 벡터만 재사용하며, 구형 캐시는 원래 카탈로그의 해시/버전 증명이 필요하다. 시각 보완 없는 실행은 기존 호환 경로에만 해당하며, 연구 L1/L2는 전수 준비가 없으면 중단한다.
 - **느낌 층(제안, [ADR 0027](adr/0027-vibe-layer.md))**: 실험 조건이 없는 일반 LUMI에서 이미지 벡터가 있으면, 말한 느낌("포근한", 에이전트의 영어 묘사 `en`)과 담은 사진을 품목 풀 안에서 표준화한 하나의 느낌 점수로 합쳐 ADR 0026의 후보함 항 대신 더한다. 말 비중은 k/(k+담은 수)로 줄고, 색만 다른 같은 옷이 수렴 칸을 채우지 않게 하며, [다른 방향으로 보기]의 카드는 기록만 하고 기본으로는 반영하지 않는다(시뮬레이션 근거는 ADR 0027). 이해 패널의 "느낌" 칸에 말한 느낌(×)·말/사진 비율·무드 단어·가까운 사진·[느낌 지우기]를 보인다. PI 값으로 번역하지 않는다. B·L1·L2와 `STYLEMATE_VIBE=off`에서는 ADR 0026 그대로다.
 - **카드 근거·브랜드**: 카드마다 브랜드와 근거 한 줄이 보인다. 근거는 출처가 분명한 것만 쓴다: 말씀하신 값("말씀하신 스웨터·니트") > 단어 해석("‘깔끔한’ → 미니멀") > "이것보다 ~"로 실제 그 방향인 옷("‘좀 더 어두운 색감’ 반영") > 질문에서 확인한 값("확인하신 네이비") > 담은 옷 2벌 이상이 공유한 값("고르신 옷에 많던 네이비") > 체크한 옷과 비슷함 > 느낌 점수(ADR 0027: "‘포근한’ 느낌" / "고르신 옷들과 느낌이 비슷해요"). 점수만 오른 값은 근거로 쓰지 않는다. 가격은 카드에 넣지 않는다.
 - **말한 값의 세기**: 채팅에서 말로 이름 붙인 값(종류 포함)은 `좋아하는 것`(가중 2의 선호)이고, "꼭·만·무조건·반드시·절대·빼고·말고"가 있을 때만 `꼭`(하드 필터)이다. 패널에서 끌어 옮길 수 있다.
@@ -198,7 +198,7 @@ PI 분류와 FEA 30개 태그의 출처는 Park, H., Kim, S., Choi, Y., &amp; An
 
 | 버전 | 정본 | 범위 |
 |---|---|---|
-| `lumi-pi-v5.1` (기본) | [lumi-pi-v5.1.json](../output/feature-map/lumi-pi-v5.1.json) | 통합 PI map의 12축(+Brand) 영어 value, 29CM 상·하의·아우터·스커트(품목 `Top`·`Bottom`·`Outer`·`Skirt`), 모델 보완값도 비교. 품목군별 값은 `values_by_garment_type`, 기장 점수는 품목군별 표(`value_shape.scale`)다. 2026-11-28 로컬 9,202개(상의 4,156·하의 2,246·아우터 2,000·스커트 800)를 적재해 Map과 네 품목군의 질문 루프를 확인했다([ADR 0021](adr/0021-pi-v5-1-runtime.md)). 2026-12-01 남성 아우터 2차 1,000개를 더해 10,202개(아우터 3,000)를 적재하고 Map을 만들었다(사전 변화는 새 브랜드 56개뿐) |
+| `lumi-pi-v5.1` (기본) | [lumi-pi-v5.1.json](../output/feature-map/lumi-pi-v5.1.json) | 통합 12축(+Brand), FEA 30개 태그. 최신 `lumi-pi-unified 2.zip`의 17,438개(상의 6,037·하의 3,603·아우터 6,000·스커트 1,798)로 값·분포·품목별 사전을 재생성했다. 스커트 Knee 기장과 1,396개 브랜드를 포함한다. 모델 해석은 inferred로 유지한다. [최신 DB 연결](specs/catalog-setup.md) |
 | `lumi-pi-v3` | [lumi-pi-v3.json](../output/feature-map/lumi-pi-v3.json) | PI v3 12축(+Brand) 영어 value, 상·하의(품목 `Top`·`Bottom`), 모델 보완값도 비교. Silhouette은 하의 전용. 축마다 `value_shape`(형태·채우는 경로)를 둔다. 2026-11-25 로컬 1,748개(상의 1,098·하의 650)로 적재·Map과 graph 시작 그리드(상·하의 각 8장)를 확인했다 |
 | `park-2025-source-v1` | [park-2025-feature-map.json](../output/feature-map/park-2025-feature-map.json) | 논문 차용 값, Pants만, confirmed 상품 값만 비교. 단위 테스트·오프라인 평가의 fixture 사전이자 FEA 분류의 출처 정본 |
 
@@ -271,6 +271,8 @@ TargetMap은 사전의 모든 PI/FEA 항목을 반환하며 미정 PI `values`�
 상품 공급 갱신은 서버를 중지한 뒤 가져오기/Map 생성 후 다시 시작한다. Python 서비스의 `import_catalog`·`build_catalog_maps`는 같은 DB executor에서 직렬화한다. 실행 중 별도 프로세스의 카탈로그 쓰기와 서로 다른 상품 DB의 version 계보를 기존 요청에 혼용하는 운영은 지원하지 않는다. 카탈로그 참조에는 상품·이미지 ID 각각 256개 상한이 있어 큰 데이터셋 연결 전 범위 검토가 필요하다.
 
 ## 로컬 실행
+
+**최신 패키지는 `lumi-pi-unified 2.zip`(17,438개)이다.** 새로 연결할 때는 [최신 DB 설정 안내](specs/catalog-setup.md)를 따른다. 아래 과거 수집·호환 명령과 이미 만들어진 통합 패키지의 가져오기를 구분한다. 세 연구 조건에는 같은 카탈로그·이미지·벡터를 연결하고 대화 DB를 조건별 새 파일로 나눈다.
 
 저장소 루트에서 Python 3.11+로 실행한다. 기본 엔진 graph에는 선택 의존성 langgraph가 필요하므로 저장소 밖 venv에 설치한다. 메모리 DB·상품 DB는 서로 다른 **저장소 밖** 파일이어야 하며 이미지 root도 저장소 밖에 둔다.
 
@@ -505,7 +507,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | 미구현·미검증 범위 | 필요한 확인 |
 |---|---|
 | 질문 루프 | v1은 구현·기본 on([ADR 0020](adr/0020-question-loop-v1.md)). 최종 카탈로그로 축 중요도 생성·팀 검토, 실제 DeepSeek 방식 선택 품질, 글 답 보강, 말과 선택 충돌 질문([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
-| 상품 카탈로그 | 통합 v5.1 10,202개는 연결됨([ADR 0021](adr/0021-pi-v5-1-runtime.md), 남성 아우터 2차 1,000개 포함). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
+| 상품 카탈로그 | 통합 v5.1 최신 17,438개를 별도 SQLite/Map으로 연결한다([설정 안내](specs/catalog-setup.md)). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
