@@ -34,6 +34,9 @@ class ChatScriptGateway(FakeModelGateway):
         if instructions in (ag.AGENT_INSTRUCTIONS, ag.STUDY_INSTRUCTIONS):  # L1/L2 use the study core's instructions
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
+            if "밝은 톤으로" in text:
+                tools.append(tool("update_pi", target_id=None, axis="Tone", values=["Light"], polarity="prefer",
+                                  strength="soft", quote="밝은 톤", content="밝은 톤", applies=REQUEST, price=None))
             if "니트" in text:
                 tools.append(tool("update_pi", target_id=None, axis="Type", values=["Sweater"], polarity="prefer",
                                   strength="soft", quote="니트", content="니트를 찾는다.", applies=REQUEST, price=None))
@@ -47,6 +50,13 @@ class ChatScriptGateway(FakeModelGateway):
                                   fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
                                   hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft",
                                   applies=REQUEST))
+            if "빈티지와 스트릿함이 살아있으면" in text:
+                for phrase in ("빈티지와 스트릿함이 살아있으면", "빈티지한거로"):
+                    tools.append(tool("add_impression",target_id=None,quote=phrase,content=phrase,
+                                      fea=[{"category":"Expressive","subcategory":"Role","tag":"Working professional"}],
+                                      hypotheses=[],strength="soft",applies=REQUEST,en=None))
+                tools.append(tool("update_pi",target_id=None,axis="Style",values=["Vintage"],polarity="prefer",
+                                  strength="soft",quote="빈티지한거로 볼래",content="빈티지",applies=REQUEST,price=None,replaces=True))
             if "밝게" in text and payload["screen_products"]:
                 tools.append(tool("critique", base_product_id=payload["screen_products"][0]["product_id"], axis="Tone",
                                   direction="up", step="small", quote="밝게"))

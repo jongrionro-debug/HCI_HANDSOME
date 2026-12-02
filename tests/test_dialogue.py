@@ -350,6 +350,126 @@ class DialogueTests(StructuredHarness):
                             for p in self.active('confirmed_preferences')))
 
 
+    def test_reply_outline_keeps_caveats_without_repeating_color_lists_or_success_counts(self):
+        from stylemate_memory.graph import dialogue
+        changes=[{'axis':'Color','values':['Black','Charcoal','Ecru','Grey','Navy','White'],
+                  'quote':'무채색','target_id':'top','polarity':'prefer'}]
+        rows=[{'target_id':'top','dimension':'color','summary':'무채색','quote':'무채색','polarity':'prefer',
+               'status':'applied','pi_coverage':'exact','pi_matches':4,'candidate_count':4},
+              {'summary':'소매 길이','status':'unverified','polarity':'prefer'}]
+        reply=dialogue.reply_outline({'reference_turn':True},[{}]*4,rows,changes)
+        self.assertIn('참고해',reply['summary'])
+        self.assertEqual(reply['sections'][0]['items'],['색상: 검정 · 차콜 등 6가지'])
+        self.assertTrue(any('소매 길이' in item and '확인하지 못' in item
+                            for section in reply['sections'] if section['title']=='확인할 점' for item in section['items']))
+        self.assertNotIn('4벌 중 4벌',str(reply))
+        rows[0]['pi_matches']=0
+        reply=dialogue.reply_outline({},[{}]*4,rows,changes)
+        self.assertTrue(any('0벌' in item for section in reply['sections'] for item in section['items']))
+
+
+    def test_unselected_relative_text_uses_latest_group_and_applies_a_real_direction(self):
+        from statistics import median
+        from stylemate_memory.graph import questions
+        def model(payload):
+            self.assertEqual(payload['dialogue']['reference_context']['source'],'latest_grid')
+            self.assertEqual(set(p['product_id'] for p in payload['dialogue']['reference_products']),set(previous))
+            # Even a broad absolute update cannot replace the user's comparison.
+            return turn(named('Tone',['Light'],'어두운',replaces=True))
+        self.start_results(model,turn(named('Color',['Navy'],'네이비',replaces=True)),
+                           turn(named('Tone',['Light'],'밝은 톤',replaces=True)))
+        previous=[c['product_id'] for c in self.cards()]
+        products={p['product_id']:p for p in self.svc._graph._products(self.intent())}
+        base=median(questions.v3_score(products[pid],'Tone') for pid in previous)
+        before=deepcopy(self.intent())
+        self.feedback(text='좀 더 어두운 색감으로')
+        relative=next(i for i in self.active('confirmed_preferences',kind='pi') if i['axis']=='Tone')
+        self.assertEqual(relative['relative']['base'],base)
+        self.assertEqual(set(relative['relative']['product_ids']),set(previous))
+        self.assertEqual(self.graph()['shortlist'],before['shortlist'])
+        self.assertEqual(self.intent().get('pick_history'),before.get('pick_history'))
+        self.assertTrue(self.cards())
+        self.assertTrue(all(questions.v3_score(products[c['product_id']],'Tone') < base for c in self.cards()))
+        user=self.graph()['chat'][-2]
+        self.assertEqual(user['comparison_basis'],{'source':'latest_grid','count':4})
+        self.assertFalse(user.get('references'))
+        self.assertFalse(user.get('picks'))
+        self.assertIsNone(self.graph()['ask'])
+        active_rows=[r for r in self.intent()['requirements'] if r.get('active',True)]
+        self.assertTrue(any(r['quote']=='좀 더 어두운 색감으로' and r['status']=='applied' for r in active_rows))
+        self.assertFalse(any(r['quote']=='좀 더 어두운 색감으로' and r['status']=='pending' for r in active_rows))
+        self.say('네이비로 보여줘')
+        self.assertIsNone(self.intent().get('refinement'))
+        self.assertTrue(all(questions.v3_score(products[c['product_id']],'Tone') < base for c in self.cards()))
+        self.say('밝은 톤으로 보여줘')
+        self.assertFalse(next(i for i in self.active('confirmed_preferences',kind='pi') if i['axis']=='Tone').get('relative'))
+        self.assertTrue(all(c['facts']['Tone']==['Light'] for c in self.cards()))
+
+    def test_explicit_selection_overrides_implicit_comparison_group(self):
+        def model(payload):
+            self.assertEqual(payload['dialogue']['reference_context']['source'],'selection')
+            self.assertEqual([p['product_id'] for p in payload['dialogue']['reference_products']],[chosen['product_id']])
+            return turn(tool('critique',base_product_id=chosen['product_id'],axis='Tone',direction='down',step='small',quote='더 어둡게'))
+        self.start_results(model)
+        chosen=next(c for c in self.cards() if c['facts']['Tone']!=['Dark'])
+        self.reference([chosen],'이 옷보다 더 어둡게')
+        self.assertEqual(self.intent()['refinement']['source'],'selection')
+        self.assertFalse(self.graph()['chat'][-2].get('comparison_basis'))
+        self.assertEqual(len(self.graph()['chat'][-2]['references']),1)
+
+    def test_automatic_binding_skips_absolute_browsing_and_hidden_question_grids(self):
+        from stylemate_memory.graph import dialogue
+        self.start_results()
+        products=self.svc._graph._products(self.intent())
+        for text,asking in [('네이비로',False),('더 보여줘',False),('좀 더 어두운 색감으로',True)]:
+            context=deepcopy(self.intent());context['chat_in']={}
+            if asking:context['ask']={'question_id':'visible-question'}
+            dialogue.begin(context,{'type':'feedback','chat_text':text,'grid':None},products)
+            self.assertFalse(context.get('refinement'))
+        self.assertFalse(dialogue.relative_moves('더 어둡지 않게'))
+        self.assertFalse(dialogue.relative_moves('더 어두운 건 빼고'))
+
+    def test_relative_comparison_handles_within_dark_labels_without_false_matches(self):
+        from stylemate_memory.graph import dialogue
+        context={'preferences':prefs.new_state(),'turn':1,'refinement':{'product_ids':['a','b','c','d']}}
+        reference={'target_id':'top','product_id':'a','facts':{'Tone':['Dark']},'v3':{'axes':{'Tone':{'score':12}}}}
+        note={'axis':'Tone','direction':-1,'step':'step_small','quote':'더 어둡게',
+              'group_comparison':{'base':12,'direction':-1,'source':'latest_grid','product_ids':['a','b','c','d']}}
+        self.assertIsNone(structured.critique(context,reference,note,{}))
+        for score,expected in [(9,True),(12,False),(15,False),(None,False)]:
+            product={'target_id':'top','v3':{'axes':{'Tone':{'score':score}}}}
+            self.assertEqual(dialogue.relative_allowed(context,product),expected)
+
+    def test_next_comparative_request_uses_the_new_grid_and_empty_results_stay_honest(self):
+        from statistics import median
+        from stylemate_memory.graph import questions
+        self.start_results(turn(),turn(),turn())
+        products={p['product_id']:p for p in self.svc._graph._products(self.intent())}
+        for _ in range(3):  # the fixture has just three distinct tone levels
+            previous=[c['product_id'] for c in self.cards()]
+            base=median(questions.v3_score(products[pid],'Tone') for pid in previous)
+            self.feedback(text='좀 더 어둡게')
+            self.assertEqual(self.intent()['refinement']['product_ids'],previous)
+            if self.intent()['outcome']!='grid':
+                self.assertFalse(self.graph()['chat'][-1].get('cards'))
+                self.assertTrue(any('찾지 못' in n['text'] for n in self.intent()['notices']))
+                break
+            self.assertFalse(set(previous)&{c['product_id'] for c in self.cards()})
+            self.assertTrue(all(questions.v3_score(products[c['product_id']],'Tone')<base for c in self.cards()))
+        else:
+            self.fail('three-level fixture must report no darker new candidate')
+
+    def test_group_direction_comes_from_the_literal_request_even_if_model_chooses_wrong_direction(self):
+        def model(payload):
+            return turn(tool('critique',base_product_id=previous[0],axis='Tone',direction='up',step='small',quote='더 어둡게'))
+        self.start_results(model)
+        previous=[c['product_id'] for c in self.cards()]
+        self.feedback(text='전부보다 더 어둡게')
+        relative=next(i['relative'] for i in self.active('confirmed_preferences',kind='pi') if i['axis']=='Tone')
+        self.assertEqual(relative['direction'],-1)
+        self.assertEqual(relative['aggregation'],'all')
+
+
     def test_exploration_changes_product_directions_not_only_product_ids(self):
         from stylemate_memory.graph import grid
         products = [{'product_id': str(i), 'target_id': 'top', 'facts': {'Type': [kind], 'Style': [style], 'Fit': ['Regular']}}

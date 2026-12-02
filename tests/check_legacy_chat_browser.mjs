@@ -119,8 +119,8 @@ try {
       continue;
     }
     const all = ["explain_images", "reason_chips"];
-    if (all.every(m => modes.has(m)) && await page.locator('.c-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
-      await page.click('.c-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
+    if (all.every(m => modes.has(m)) && await page.locator('.c-shortlist-side [data-adjust="shortlist_compare"]:not([disabled])').count()) {
+      await page.click('.c-shortlist-side [data-adjust="shortlist_compare"]');  // the panel's "후보 비교하기" path
       await settle(page);
       continue;
     }
@@ -154,7 +154,7 @@ try {
     if (await cards.count() && !critiqued) {  // #52: "이것보다 ~" in the input box replaces the base-product screen
       critiqued = true;
       await say(page, "이것보다 조금 더 밝게");
-      const notice = await page.locator(".c-say").allInnerTexts();
+      const notice = await page.locator(".c-assistant .c-reply-summary, .c-assistant .c-say").allInnerTexts();
       assert.ok(notice.some(t => /톤이 더 밝은|그 방향으로는 더 없어요/.test(t)), "critique sentence");
       continue;
     }
@@ -204,7 +204,7 @@ try {
   // mobile: one column, the panel opens as a drawer
   await page.setViewportSize({ width: 390, height: 844 });
   await noOverflow(page);
-  await page.click(".c-drawer-btn");
+  await page.click('[data-action="drawer"]');
   await page.waitForTimeout(350);
   assert.equal(await page.locator('.c-side[data-open="true"]').count(), 1);
   await snap(page, "mobile-drawer", false);

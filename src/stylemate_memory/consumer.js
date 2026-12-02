@@ -70,6 +70,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   })();
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
+  let shortlistOpen = false;
   let understandingCollapsed = false;
   let panelEditor = null;
   let panelDetails = null;
@@ -581,7 +582,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function chatCtx() {
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
-      startGarment, drawerOpen, understandingCollapsed, panelEditor, panelDetails, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
       pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
@@ -596,7 +597,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const selection = focused?.selectionStart !== undefined ? [focused.selectionStart, focused.selectionEnd] : null;
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
-      const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
+      const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, shortlist: root.querySelector(".c-shortlist-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
       root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
@@ -608,6 +609,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (thread && kept.thread != null) thread.scrollTop = kept.thread;
       const side = root.querySelector(".c-side");
       if (side && kept.side != null) side.scrollTop = kept.side;
+      const shortlist = root.querySelector(".c-shortlist-side");
+      if (shortlist && kept.shortlist != null) shortlist.scrollTop = kept.shortlist;
       const library = root.querySelector(".c-library");
       if (library && kept.library != null) library.scrollTop = kept.library;
       if (pendingEdit && chatShown() && canFeedback() && state.graph?.set_id && state.graph.set_id !== pendingEdit.after) {
@@ -688,7 +691,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     else ghostCards = null;
     state = next;
     if (!busy && state.operation !== "running") silentPanel = false;
-    if (previousRequest !== requestId()) { understandingCollapsed = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
+    if (previousRequest !== requestId()) { understandingCollapsed = false; shortlistOpen = false; drawerOpen = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
     if (state.graph) {
       const keys = new Set(state.graph.chips.map(chip => chip.key));
       if (seenChips.request === requestId() && state.operation !== "running") freshChips = new Set([...keys].filter(k => !seenChips.keys.has(k)));
@@ -983,7 +986,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
-      case "drawer": drawerOpen = !drawerOpen; render(); break;
+      case "drawer": drawerOpen = !drawerOpen; shortlistOpen = false; render(); break;
+      case "shortlist-drawer": shortlistOpen = !shortlistOpen; drawerOpen = false; render(); break;
+      case "panels-close": drawerOpen = false; shortlistOpen = false; render(); break;
       case "panel-toggle": understandingCollapsed = !understandingCollapsed; render(); break;
       case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
       case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
@@ -1295,6 +1300,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (event.key === "Escape" && wrapOpen) { wrapOpen = false; render(); return; }
     if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
     if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); root.querySelector('[data-action="tray-view"]')?.focus(); return; }
+    if (event.key === "Escape" && shortlistOpen) { shortlistOpen = false; render(); root.querySelector('[data-action="shortlist-drawer"]')?.focus(); return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
