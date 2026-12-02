@@ -12,6 +12,10 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 [확정 RQ와 비교·평가 범위](docs/specs/research-questions.md)를 별도 문서로 제공한다.
 
+## 최신 DB 연결
+
+현재 데이터는 **`lumi-pi-unified 2.zip`의 17,438개 상품·이미지**다. [압축 해제 → SQLite/Map → SigLIP 준비 → B·L1·L2 실행 안내](docs/specs/catalog-setup.md)를 따른다. 기존 소규모 임베딩 Release만으로 새 L1/L2를 실행할 수 없다. 원본 ZIP·이미지·실행 DB는 팀 공유 파일로 별도 전달한다.
+
 ## B·L1·L2 팀 구현 시작
 
 **B 쇼핑 에이전트 프로토타입을 실행할 수 있다.** [B 실행 안내](docs/project.md#b-쇼핑-에이전트-써-보기)에 따라 상품 DB·이미지와 로컬 API 키를 연결한다. B는 원문 검색·사진 확인·LLM 비교/추천을 사용하며 FEA·PI·SigLIP은 사용하지 않는다.

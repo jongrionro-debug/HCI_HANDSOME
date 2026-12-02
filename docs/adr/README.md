@@ -71,3 +71,5 @@ ADR은 구조·계약·운영·연구 방향에 오래 영향을 주는 선택�
 - [0032 · 패널 편집은 조용히 저장하고 다음 대화에서 사용한다](0032-silent-panel-edits.md)
 
 - [0033 · 요구별 PI 표현 범위와 확정 연구 질문](0033-requirement-coverage-and-research-questions.md)
+
+- [0034 · 최신 통합 패키지 17,438개를 공통 데이터로 사용](0034-latest-unified-catalog.md)
