@@ -111,13 +111,30 @@ class SameCoreTests(HybridHarness):
         products = self.svc._graph._products(intent_l2)
         hooks = vision_mod.complement(fake_vision(), intent_l2, products)
         screen_l2 = [c["product_id"] for c in structured.plan(intent_l2, products, 9, "one-seed", hooks)["cards"]]
-        self.make_vision = lambda: __import__("tests.test_structured", fromlist=["Bomb"]).Bomb()
+        self.make_vision = fake_vision
         intent_l1, state_l1 = self.run_script("L1")
         self.assertEqual(state_l1, state_l2)
         # with the same seed and no visual signal, L2 recommends exactly what L1 does
-        screen_l1 = [c["product_id"] for c in structured.plan(intent_l1, products, 9, "one-seed")["cards"]]
+        hooks_l1 = vision_mod.complement(fake_vision(), intent_l1, products)
+        screen_l1 = [c["product_id"] for c in structured.plan(intent_l1, products, 9, "one-seed", hooks_l1)["cards"]]
         self.assertEqual(screen_l1, screen_l2)
         self.assertEqual(len(screen_l1), 4)
+
+    def test_visual_feeling_has_the_same_state_and_ranking_with_or_without_the_panel(self):
+        from stylemate_memory.graph import vision as vision_mod
+        self.script = (turn(named('Type',['Sweater'],'니트'), feeling('단정한',[],en='a soft casual knit')),
+                       turn(named('Fit',['Regular'],'레귤러',replaces=True)))
+        i1,s1=self.run_script('L1')
+        products=self.svc._graph._products(i1)
+        self.assertTrue(self.siglip())
+        h1=vision_mod.complement(fake_vision(),i1,products)
+        first=[c['product_id'] for c in structured.plan(i1,products,9,'shared-visual-seed',h1)['cards']]
+        i2,s2=self.run_script('L2')
+        h2=vision_mod.complement(fake_vision(),i2,products)
+        second=[c['product_id'] for c in structured.plan(i2,products,9,'shared-visual-seed',h2)['cards']]
+        self.assertEqual(s1,s2)
+        self.assertEqual(first,second)
+        self.assertTrue(self.graph()['panel'])
 
 
 class SharedBrowsingAndTermHelpTests(HybridHarness):
@@ -169,7 +186,8 @@ class VisualPathTests(HybridHarness):
         self.assertEqual([c["slot"] for c in self.cards()], ["main", "main", "main", "contrast"])
         self.assertIn("feeling", self.siglip()[-1]["paths"])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]]
-        self.assertIn("‘포근한’ → 베이지", why)  # the reason line names the reading being tried, not a score
+        reasons = [n['text'] for e in self.graph()['chat'] for n in e.get('notices', []) if n.get('kind') == 'rationale']
+        self.assertEqual(sum("‘포근한’ 표현을 베이지로 해석 · 추정" in (text or "") for text in reasons + why), 1)  # the reason line names the reading being tried, not a score
         self.clear_question()
         self.say("네이비로 보여 주세요")
         colours = self.colours()

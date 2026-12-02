@@ -38,8 +38,9 @@
 ## 이 프로젝트의 상세 문서
 
 - [현재 구현·실행·연구 평가](project.md)
+- [확정 연구 질문](specs/research-questions.md): RQ1·RQ2 원문, B↔L1·L1↔L2 비교와 평가 범위
 - [상품·PI 수집](specs/crawling.md): 29CM·Shopify 상품의 PI 원문 값·이미지 수집 경로, value 정리·저장 위치 계약
-- [B·L1·L2 공동 구현 명세](specs/study-systems.md): 팀원이 먼저 읽을 조건·입출력·근거 기반 선호 상태·구현 역할·분기/검증 계약. 목표와 현재 코드를 구분하며 새 설계는 구현 전
+- [B·L1·L2 공동 구현 명세](specs/study-systems.md): 팀원이 먼저 읽을 조건·입출력·근거 기반 선호 상태·구현 역할·분기/검증 계약. 목표와 현재 코드·검증 범위를 구분
 - [대화형 에이전트 파이프라인](specs/agent-pipeline.md): 새 연구 경로에서 LLM·코드·도구의 역할, 상태 갱신·질문·시각 보완. 이전 점수/기억 흐름은 당시 ADR와 Git 이력에 보존
 - [교차 점검 시나리오](specs/agent-scenario.md): 같은 입력과 반례를 B·L1·L2에서 점검하는 합성 예시. 실제 API 결과와 구분
 - [질문 설계 작업 공간](../research/question-design/README.md): 1 질문 방식·2 답 해석·반영·3 언제 어떤 방식을 근거 카드로 정하고 [questions.py](../src/stylemate_memory/graph/questions.py) 계약에 구현하는 파트별 작업 공간과 브랜치 협업 규칙([ADR 0017](adr/0017-question-design-research-workspace.md)). 결정 문서는 확정 전 초안

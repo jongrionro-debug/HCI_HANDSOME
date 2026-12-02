@@ -90,7 +90,7 @@
 .chat-ui .c-avatar { flex: 0 0 auto; width: 32px; height: 32px; border-radius: 11px; background: var(--c-chrome); display: flex; align-items: center; justify-content: center;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 4px 10px -4px rgba(11,21,48,.5); }
 .chat-ui .c-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-.chat-ui .c-say { font-size: 15.5px; line-height: 1.65; padding-top: 4px; max-width: 720px; }
+.chat-ui .c-say { white-space: pre-line; font-size: 15.5px; line-height: 1.65; padding-top: 4px; max-width: 720px; }
 .chat-ui .c-say mark { background: linear-gradient(transparent 60%, #d9e5ff 60%); color: inherit; font-weight: 600; }
 .chat-ui .c-note { align-self: flex-start; display: inline-flex; gap: 8px; font-size: 13px; color: var(--c-muted); background: var(--c-chip); padding: 6px 12px; border-radius: 999px; }
 .chat-ui .c-user { max-width: min(520px, 85%); background: var(--c-chrome); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); color: #fff; padding: 12px 18px; border-radius: 22px 22px 6px 22px; display: flex; flex-direction: column; gap: 8px; font-size: 15.5px; line-height: 1.65; }
@@ -473,3 +473,59 @@
 .chat-ui .c-vibe-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .chat-ui .c-vibe-reset { align-self: flex-start; padding: 2px 0; background: none; border: 0; font: inherit; font-size: 12px; color: var(--c-muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .chat-ui .c-vibe-reset:disabled { opacity: .5; cursor: default; }
+
+/* Contextual requests and storage-only shortlist. */
+.chat-ui .c-next { flex-wrap: wrap; gap: 10px; }
+.chat-ui .c-reference-bar { flex: 1 0 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 4px; font-size: 13px; color: var(--c-muted); }
+.chat-ui .c-composer { flex-wrap: wrap; }
+.chat-ui .c-reference-item { display: inline-flex; align-items: center; gap: 4px; background: var(--c-chip); border-radius: 10px; padding: 4px; }
+.chat-ui .c-reference-item img { width: 32px; height: 42px; object-fit: cover; border-radius: 6px; }
+.chat-ui .c-reference-item button { padding: 4px 8px; }
+.chat-ui .c-library { position: relative; z-index: 1; background: var(--c-surface); width: min(1050px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow-y: auto; padding: 28px; }
+.chat-ui .c-library-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.chat-ui .c-library-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; list-style: none; margin: 0; padding: 0; }
+.chat-ui .c-library-grid li { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.chat-ui .c-library-grid img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 16px; }
+.chat-ui .c-library-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.chat-ui .c-library-empty { padding: 48px 8px; color: var(--c-muted); }
+.chat-ui .c-card-match { white-space: normal; line-height: 1.6; }
+@media (max-width: 600px) {
+  .chat-ui .c-library { padding: 18px; max-height: calc(100dvh - 24px); }
+  .chat-ui .c-library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .chat-ui .c-next .c-btn { flex: 1 1 140px; }
+}
+
+.chat-ui .sheet-backdrop { z-index: 120; }
+
+.chat-ui .c-composer { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: end; }
+.chat-ui .c-reference-bar { grid-column: 1 / -1; }
+.chat-ui .c-composer textarea { min-width: 0; width: 100%; }
+.chat-ui .c-library-head > .c-btn { flex-shrink: 0; white-space: nowrap; }
+
+.chat-ui .c-card .c-save { width: 100%; margin-top: auto; font-size: 13px; }
+.chat-ui .c-card .c-save[aria-pressed="true"] { background: var(--c-accent-soft); color: var(--c-accent-ink); }
+
+/* The panel treatment changes only the explanation/editor, not the research shopping controls. */
+.chat-ui .c-understanding [hidden] { display: none; }
+.chat-ui .c-understanding .c-panel-head { align-items: center; }
+.chat-ui .c-intent-help, .chat-ui .c-intent-state { color: var(--c-muted); font-size: 12px; line-height: 1.6; }
+.chat-ui .c-intent-zone { margin: 14px -8px 0; padding: 12px 8px; min-height: 100px; border-color: var(--c-line-2); }
+.chat-ui .c-intent-zone h3, .chat-ui .c-intent-unchecked h3 { font-size: 13px; font-weight: 650; margin-bottom: 10px; }
+.chat-ui .c-intent-zone .c-ps, .chat-ui .c-intent-unchecked .c-ps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; margin-bottom: 8px; }
+.chat-ui .c-intent-item { max-width: 100%; flex-wrap: nowrap; border-radius: 20px; gap: 3px; }
+.chat-ui .c-intent-item .c-p-text { flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; padding: 3px 0; }
+.chat-ui .c-intent-item .c-chip-state { font-size: 10px; opacity: .7; }
+.chat-ui .c-chip-move { flex-shrink: 0; min-width: 26px; min-height: 30px; border-radius: 50%; font-size: 15px; }
+.chat-ui .c-chip-move:hover:not(:disabled) { background: rgba(127,127,140,.18); }
+.chat-ui .c-intent-unchecked { margin-top: 20px; }
+.chat-ui .c-intent-detail { margin-top: 16px; padding: 12px; border: 1px solid var(--c-line-2); border-radius: 12px; background: #f5f7fb; }
+.chat-ui .c-intent-detail strong, .chat-ui .c-intent-detail .c-intent-state { display: block; font-size: 12px; }
+.chat-ui .c-intent-detail blockquote { margin: 8px 0; padding-left: 8px; border-left: 2px solid #bdcbe1; font-size: 12px; color: var(--c-muted); }
+.chat-ui .c-intent-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-ui .c-intent-actions .c-btn { font-size: 12px; min-height: 30px; padding: 0 7px; }
+.chat-ui .c-intent-form { display: grid; gap: 7px; margin-top: 9px; }
+.chat-ui .c-intent-form input, .chat-ui .c-intent-form select { max-width: 100%; min-width: 0; width: 100%; padding: 8px; border: 1px solid var(--c-line); border-radius: 7px; background: white; }
+.chat-ui .c-intent-apply { position: sticky; bottom: 0; background: #fff; padding: 12px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-ui .c-intent-apply p { width: 100%; font-size: 12px; }
+
+.chat-ui .c-chip-pending { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .6; margin-left: 2px; }

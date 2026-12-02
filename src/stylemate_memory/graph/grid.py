@@ -276,6 +276,7 @@ def fresh_products(pool: list[dict[str, Any]], intent: dict[str, Any], *,
     blocked.update((intent.get('baseline') or {}).get('shown_ids') or [])
     blocked.update(c['product_id'] for c in (intent.get('last_grid') or {}).get('cards', []))
     blocked.update(s['product_id'] for s in intent.get('shortlist', []))
+    blocked.update((intent.get("refinement") or {}).get("product_ids", []))
     blocked.update(intent.get('hidden') or [])
     blocked.update((intent.get('chat_in') or {}).get('picks') or [])
     blocked.update((intent.get('chat_in') or {}).get('similar') or [])
@@ -445,6 +446,11 @@ def _signature(product: dict[str, Any]) -> tuple:
 def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
                     *, seed: str, turn: int, size: int = CHAT_SIZE,
                     visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
+                    requirement_priority: Callable[[dict[str, Any]], tuple] | None = None,
+                    different_from: list[dict[str, Any]] | None = None,
+                    focus_axes: tuple[str, ...] | list[str] = (),
+                    explore_hypotheses: bool = True,
+                    affinity: Callable[[dict[str, Any]], float] | None = None,
                     within: Callable[[dict[str, Any]], float] | None = None,
                     reference: dict[str, Any] | None = None,
                     similar: Callable[[dict[str, Any], dict[str, Any]], float] | None = None) -> dict[str, Any]:
@@ -472,8 +478,12 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         j = judged_by[product["product_id"]]
         conf = j["confirmed_preferences"]
         closeness = -near(product, reference) if near else 0.0
-        return (len(j["required_constraints"]["unknown"]), closeness, len(conf["violate"]), -len(conf["match"]),
-                len(conf["unknown"]), -(within(product) if within else 0.0), _spread(seed, product))
+        focus = {i["id"] for i in items["confirmed_preferences"] if i.get("axis") in focus_axes}
+        return (len(j["required_constraints"]["unknown"]),
+                requirement_priority(product) if requirement_priority else (), closeness,
+                len(focus & set(conf["violate"])), -len(focus & set(conf["match"])), len(focus & set(conf["unknown"])),
+                len(conf["violate"]), -len(conf["match"]), len(conf["unknown"]),
+                -(affinity(product) if affinity else 0.0), -(within(product) if within else 0.0), _spread(seed, product))
 
     rank_keys = {p['product_id']: key(p) for p in kept}
     ordered = sorted(kept, key=lambda p: rank_keys[p['product_id']])
@@ -489,13 +499,21 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         rest = [p for p in products if p["product_id"] not in used]
         if not rest:
             return []
-        best = min(rank_keys[p['product_id']][:5] for p in rest)
-        tier = [p for p in rest if rank_keys[p['product_id']][:5] == best]
+        best = min(rank_keys[p['product_id']][:9] for p in rest)
+        tier = [p for p in rest if rank_keys[p['product_id']][:9] == best]
+        if different_from:
+            def overlap(facts, other):
+                axes = ('Type', 'Style', 'Fit', 'Length', 'Texture')
+                return sum(bool(set(facts.get(a) or []) & set(other.get(a) or [])) for a in axes)
+            tier.sort(key=lambda p: (max((overlap(p['facts'], c['facts']) for c in chosen), default=0),
+                                     max((overlap(p['facts'], f) for f in different_from), default=0),
+                                     rank_keys[p['product_id']]))
         fresh = [p for p in tier if _signature(p) not in signatures]
         return fresh or tier  # diversity cannot promote a worse preference/required tier
 
     hyps = [h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
-            if any(p["facts"].get(h["axis"]) for p in kept)]
+            if explore_hypotheses and h["axis"] not in prefs.fixed_axes(state, target_id, scope)
+            and any(p["facts"].get(h["axis"]) for p in kept)]
     hyp = sorted(hyps, key=lambda h: (h["turn"], h["id"]))[turn % len(hyps)] if hyps and not reference else None
     main_n = size - (STUDY_EXPLORE_SLOTS if hyp else 0)
     while len(chosen) < main_n and free(ordered):

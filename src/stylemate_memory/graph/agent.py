@@ -24,7 +24,7 @@ from .questions import MODE_NAMES, SIGNALS
 
 TOOL_NAMES = ("update_pi", "add_impression", "add_visual_condition", "ask_question", "critique")
 # ADR 0030 structured core (L1/L2): the same tools plus an explicit correction flag and a way to turn down a reading.
-STUDY_TOOL_NAMES = TOOL_NAMES + ("reject_reading",)
+STUDY_TOOL_NAMES = TOOL_NAMES + ("reject_reading", "track_requirement")
 CRITIQUE_AXES = ("Fit", "Tone", "Length", "Weight")  # ordinal axes with a v3 score (ADR 0016)
 VISUAL_DIRECTIONS = ("present", "absent")
 VISUAL_STRENGTHS = ("must", "want")
@@ -62,11 +62,22 @@ def agent_schema(names: tuple[str, ...] = TOOL_NAMES, modes: tuple[str, ...] = M
         "critique": _object({"base_product_id": _string(128), "axis": {"type": "string", "enum": list(CRITIQUE_AXES)},
                              "direction": {"type": "string", "enum": list(DIRECTIONS)},
                              "step": {"type": "string", "enum": list(STEPS)}, "quote": _string(400)}),
+        "track_requirement": _object({"target_id": target, "quote": _string(400),
+            "dimension": _string(64), "summary": _string(160),
+            "polarity": {"type": "string", "enum": ["prefer", "avoid", "retain", "explore"]},
+            "verification": {"type": "string", "enum": ["appearance", "physical", "catalog", "conversation"]},
+            "terms": _strings(8), "en": _nullable(_string(120)),
+            "pi_axes": _strings(8), "pi_coverage": {"type": "string", "enum": ["exact", "partial", "none"]}}),
         "reject_reading": _object({"reading_id": _string(64), "quote": _string(400)}),
     }
     if "reject_reading" in names:  # study core: update_pi says whether it corrects an earlier word or adds to it
         tools["update_pi"]["properties"]["replaces"] = {"type": "boolean"}
         tools["update_pi"]["required"] = list(tools["update_pi"]["required"]) + ["replaces"]
+    if "track_requirement" in names:
+        for name, spec in tools.items():
+            if name != "ask_question":
+                spec["properties"]["evidence_id"] = _nullable(_string(64))
+                spec["required"].append("evidence_id")
     call = {"anyOf": [_object({"name": {"type": "string", "enum": [name]}, "args": args})
                       for name, args in tools.items() if name in names]}
     return _object({"situations": parse["situations"], "tools": {"type": "array", "items": call, "maxItems": MAX_TOOLS}})
@@ -123,6 +134,52 @@ sentences other than the ask_question prompt."""
 STUDY_INSTRUCTIONS = AGENT_INSTRUCTIONS + """
 A question about the meaning of a term is not a preference. Do not emit update_pi just because that term is named in a terminology question.
 Study core additions:
+- current_evidence lists exact, current-turn source spans with stable IDs. For EVERY semantic tool set
+  evidence_id to the narrowest supporting span ID, and quote to its exact original wording, NEVER paraphrase
+  or quote history. The host binds the original span if your copied quote differs. Separate clauses need
+  separate evidence, even within one sentence. History resolves context; only current words authorize edits.
+- track_requirement: record EVERY independent request/praise/negative/uncertain clause, alongside PI/impression/
+  critique tools when applicable. dimension is a stable semantic name (sleeve_length, body_length, neckline,
+  fabric_opacity, fabric_structure, style, color...). summary is a concise Korean request label, not formal reported speech ("짧은 소매", not "짧은 소매를 원한다"). polarity
+  prefer|avoid|retain|explore preserves negation and praise. verification appearance for visible appearance,
+  physical for opacity/comfort/actual measurements that photos cannot verify, catalog for explicit named facts,
+  conversation for exploratory intent. terms are ONLY exact product-name synonyms of the requested feature
+  (include the original feature name too, e.g. 목폴라: 목폴라, 터틀넥, 모크넥, 하프 폴라, turtleneck, mock neck), never broad garment words or desired opposites.
+  en is that same visible feature, not a changed meaning. Do not turn thin/transparent into heavy automatically.
+  Do not put sleeve and body requests into one Length critique: Top Length mixes sleeve and body categories.
+  A cropped BODY can use PI Length Cropped; slightly shorter long SLEEVES remain separate/unverified.
+  A physical request stays recorded even if no current tool can verify it. Do not invent product measurements.
+  pi_axes lists ONLY axes that express THIS requirement (pattern -> Pattern, garment_type -> Type).
+  pi_coverage exact means those PI values FULLY express this requirement; partial means some qualifiers remain;
+  none means PI cannot express it. Never reuse another clause's tool just because the quote overlaps.
+  For partial/none appearance, en describes the unrepresented visible requirement so SigLIP can complement it.
+  Pattern is its own axis, NOT Detail or Type. A generic patterned request does not name Stripe or Check:
+  keep it visual rather than arbitrarily choosing one. A named pattern can use Pattern if allowed for garment.
+  Neckline SHAPE (V-neck, crew neck, high neck) is NOT Detail Collar. Current PI has no neckline values:
+  use pi_axes=[], pi_coverage=none, appearance, accurate synonyms/en and a visual condition.
+  Knit garment -> Type Sweater; knit FABRIC/structure -> Texture Knit, not Type or a guessed Fabric.
+  Broad PI membership is never proof a more specific visible feature is satisfied.
+- "다른 느낌" without a named new style is track_requirement polarity=explore, verification=conversation,
+  dimension=exploration. Keep mandatory conditions and show different directions first, no generic axis question.
+- A new visual mood (e.g. 힙한) needs add_impression with en, even when a relative thickness request is also present.
+  Do not freeze an initial ambiguous "멋있게" into luxury or minimal: keep interpretations tentative.
+  Latest concrete visual direction takes priority over older vague mood, without discarding unrelated constraints.
+- PI-external visible preferences (e.g. high neck avoidance) also use add_visual_condition with matching direction.
+  Physical opacity/actual sleeve measurements are NOT visual certainty. Never use one critique for both body/sleeve.
+
+- dialogue.reference_products is the explicit subject of this turn. "이거/이 옷들" refers to THESE IDs,
+  not any other visible product. Handle every requested change, preserving the overall reference mood softly.
+  A saved shortlist is storage only, not evidence of preference. Do not infer preferences from it.
+- dialogue.history and preferences describe the conversation so far. Resolve short replies using the open
+  question and this context. New explicit corrections take priority over earlier guesses.
+- A reference refinement needs RESULTS first. Call ask_question with candidate_id=null, mode=null unless an
+  essential ambiguity prevents a useful result. Do not ask an old unrelated hypothesis after a correction.
+- For relative Fit/Tone/Length/Weight use critique with a reference ID. For relative styles such as "더 캐주얼하게",
+  use update_pi Style Casual, replaces=true; this need not go through FEA when the attribute is named.
+- Only explicitly requested invariants ("색은 그대로") become hard PI requirements copied from the reference.
+  Other reference characteristics are soft contextual similarity, never all confirmed automatically.
+- Negative/degree language must keep its meaning. Do not turn "너무 캐주얼해서 싫어" into a preferred casual feeling.
+  Give visual feelings an English LOOK description when visual, even when the Korean text is short.
 - update_pi.replaces: true when the user's words CORRECT what they said before on that attribute ("오버핏 말고 적당히
   여유 있게", "아니 가디건으로", "후드티로 바꿀래"): the earlier value of that attribute is replaced. false when the words
   ADD to it ("네이비도 좋아요") or name the attribute for the first time.
@@ -145,6 +202,39 @@ def build_agent_payload(sources: list[dict[str, Any]], targets: list[dict[str, A
     payload["facts"] = dict(facts)
     payload["screen_products"] = deepcopy(screen[:MAX_SCREEN])
     return payload, reg
+
+
+def evidence_spans(payload: dict[str, Any]) -> list[dict[str, str]]:
+    """Stable offsets into current user sources, not model-generated evidence."""
+    import re
+    spans = []
+    for i, source in enumerate(payload["sources"]):
+        if source["kind"] != "user_text":
+            continue
+        text = source["content"]
+        # Keep exact bytes/spacing; split punctuation and explicit clause connectives only.
+        for j, match in enumerate(re.finditer(r"[^.!?\n]+(?:[.!?]+|$)", text)):
+            for k, part in enumerate(re.split(r"(?=그리고\s|근데\s|하지만\s|좀 더\s)", match.group())):
+                if part.strip():
+                    spans.append({"id": f"e{i}-{j}-{k}", "source_id": source["source_id"], "text": part.strip()})
+    return spans
+
+
+def bind_evidence(raw: Any, payload: dict[str, Any]) -> Any:
+    """An explicit valid span ID can restore copying errors; never fuzzy-match or accept invented evidence."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tools"), list):
+        return raw
+    bound = deepcopy(raw)
+    spans = {s["id"]: s["text"] for s in payload.get("current_evidence", [])}
+    for call in bound["tools"]:
+        args = call.get("args") if isinstance(call, dict) else None
+        if not isinstance(args, dict) or "quote" not in args:
+            continue
+        evidence = spans.get(args.get("evidence_id"))
+        if evidence is not None and (not isinstance(args["quote"], str) or not args["quote"].strip()
+                                     or args["quote"] not in evidence):
+            args["quote"] = evidence[:400]
+    return bound
 
 
 def _user_ids(payload: dict[str, Any], quote: Any) -> list[str]:
@@ -189,6 +279,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
 
     Raises StyleMateError("invalid_output") only for a malformed answer as a whole (retried once by the engine).
     """
+    raw = bind_evidence(raw, payload) if "track_requirement" in names else raw
     if not isinstance(raw, dict) or set(raw) != {"situations", "tools"} or _forbidden(raw):
         raise StyleMateError("invalid_output")
     if not isinstance(raw["situations"], list) or not isinstance(raw["tools"], list):
@@ -203,6 +294,8 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
     reading_ids = {r["id"] for r in payload.get("readings") or []}
     ask: dict[str, Any] | None = None
     accepted: list[str] = []
+    kept_calls: list[dict[str, Any]] = []
+    requirements: list[dict[str, Any]] = []
     rejected: list[dict[str, str]] = []
 
     def drop(name: str, reason: str) -> None:
@@ -220,7 +313,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
         target_id = args.get("target_id")
         if target_id is None and len(targets) == 1:
             target_id = next(iter(targets))  # one item per request: a missing target means that item (FEA needs a garment)
-        if name in ("update_pi", "add_impression", "add_visual_condition") and target_id is not None and target_id not in targets:
+        if name in ("update_pi", "add_impression", "add_visual_condition", "track_requirement") and target_id is not None and target_id not in targets:
             drop(name, "unknown_target")
             continue
         if name == "update_pi":
@@ -248,6 +341,12 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                     drop(name, "value_not_for_garment")
                     continue
                 bindings, price = [{"feature": axis, "values": list(dict.fromkeys(values)), "match": "any"}], None
+            if "track_requirement" in names and axis != 'Price':
+                from .dialogue import pi_semantic_issue
+                issue = pi_semantic_issue(axis, values, args['quote'], pi)
+                if issue:
+                    drop(name, issue)
+                    continue
             key = f"w{len(wishes) + 1}"
             wishes.append({"key": key, "content": args.get("content") or args["quote"], "target_id": target_id,
                            "source_ids": ids, "quote": args["quote"], "origin": "explicit",
@@ -256,6 +355,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             if args.get("replaces") is True:
                 replaces.append(key)
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "add_impression":
             ids = _user_ids(payload, args.get("quote"))
             if not ids:
@@ -275,6 +375,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                                 "hypotheses": [h for h in hypotheses if isinstance(h, dict)],
                                 "en": english.strip()[:120] if isinstance(english, str) and english.strip() else None})
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "add_visual_condition":
             if not _user_ids(payload, args.get("quote")):
                 drop(name, "quote_not_in_text")
@@ -285,6 +386,10 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                 drop(name, "visual_shape")
                 continue
             named = _named_value(label, pi)
+            if named and "track_requirement" in names:
+                from .dialogue import pi_semantic_issue
+                if pi_semantic_issue(named[0], [named[1]], args['quote'], pi):
+                    named = None  # coarse label normalization must not swallow a specific visual request
             if named:  # a dictionary value: the PI path filters products now, no VLM needed
                 axis, value = named
                 wishes.append({"key": f"w{len(wishes) + 1}", "content": args["quote"], "target_id": target_id,
@@ -301,6 +406,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                            "strength": args["strength"], "quote": args["quote"],
                            "en": en.strip() if isinstance(en, str) and en.strip() else None})
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "ask_question":
             if ask is not None:
                 drop(name, "second_question")
@@ -313,6 +419,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
             ask = {"candidate_id": cid, "mode": mode, "signals": list(signals), "reason": "agent", "prompt": prompt[:120]}
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "reject_reading":
             if not _user_ids(payload, args.get("quote")):
                 drop(name, "quote_not_in_text")
@@ -322,7 +429,35 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                 continue
             rejections.append({"reading_id": args["reading_id"], "quote": args["quote"]})
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
+        elif name == "track_requirement":
+            if not _user_ids(payload, args.get("quote")):
+                drop(name, "quote_not_in_text")
+                continue
+            if (not isinstance(args.get("dimension"), str) or not args["dimension"].strip()
+                    or len(args["dimension"]) > 64 or not isinstance(args.get("summary"), str)
+                    or not 0 < len(args["summary"]) <= 160
+                    or args.get("polarity") not in ("prefer", "avoid", "retain", "explore")
+                    or args.get("verification") not in ("appearance", "physical", "catalog", "conversation")
+                    or not isinstance(args.get("terms"), list) or len(args["terms"]) > 8
+                    or any(not isinstance(t, str) or not 2 <= len(t.strip()) <= 80 for t in args["terms"])
+                    or args.get("en") is not None and (not isinstance(args["en"], str) or len(args["en"]) > 120)):
+                drop(name, "requirement_shape")
+                continue
+            if ('pi_axes' in args and (not isinstance(args['pi_axes'], list)
+                    or any(not isinstance(a, str) or a not in pi for a in args['pi_axes']))
+                    or args.get('pi_coverage', 'exact') not in ('exact', 'partial', 'none')):
+                drop(name, 'requirement_coverage_shape')
+                continue
+            requirements.append(dict(args, target_id=target_id))
+            accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "critique":
+            if "track_requirement" in names and args.get("axis") == "Length":
+                import re
+                if re.search(r"소매|팔", str(args.get("quote") or "")):
+                    drop(name, "sleeve_body_ambiguity")
+                    continue
             if not _user_ids(payload, args.get("quote")):
                 drop(name, "quote_not_in_text")
                 continue
@@ -335,9 +470,11 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             critiques.append({"base_product_id": args["base_product_id"], "axis": args["axis"],
                               "direction": DIRECTIONS[args["direction"]], "step": STEPS[args["step"]], "quote": args["quote"]})
             accepted.append(name)
+            kept_calls.append(deepcopy(call))
     return {"parse": {"situations": raw["situations"], "wishes": wishes, "questions": []},
             "impressions": impressions, "visual": visual, "ask": ask, "critiques": critiques,
-            "replaces": replaces, "rejections": rejections, "accepted": accepted, "rejected": rejected}
+            "replaces": replaces, "rejections": rejections, "accepted": accepted, "rejected": rejected,
+            "requirements": requirements, "kept_calls": kept_calls}
 
 
 # ---- result sentences (code templates; the agent never writes them) --------------------------------------
@@ -359,7 +496,7 @@ def critique_sentence(axis: str, direction: int, found: bool, kind_label: str | 
         return "그 방향으로는 더 없어요."
     noun = kind_label or "옷"
     adjective = ADJECTIVES[axis][1 if direction > 0 else 0]
-    return f"{AXIS_WORDS[axis]}만 {adjective} {noun}{_object_josa(noun)} 찾았어요."
+    return f"{AXIS_WORDS[axis]}이 {adjective} 후보를 찾았어요."
 
 
 def impression_sentence(quotes: list[str]) -> str:

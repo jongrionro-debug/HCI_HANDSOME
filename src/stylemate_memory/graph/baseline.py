@@ -22,6 +22,25 @@ You have only the tools listed here; no web access. Never invent product IDs, pr
 Maintain the user's wishes in an ordinary Korean summary, replacing ONLY corrected wishes while retaining others.
 request_texts is the chronological source of truth: a later correction replaces only its related request.
 Keep the original occasion, garment, any user-stated budget and unrelated wishes when the user changes a color or fit.
+request_reference_ids are the explicit subject of "this/these" in the current user message. Preserve their
+non-edited overall look softly, obey explicit invariants, and address every requested change. Explain actual
+matches and uncertainties in the per-product reason. Label a guessed preference as 추정; do not present
+it as something the user confirmed, without claiming other attributes stayed identical.
+Treat each independent clause in the latest message separately (praise/keep, avoid, requested change,
+uncertain physical detail, exploration), then combine them with the retained conversation wishes. A sleeve request
+and a body-length request are different requirements. Before finish, check every latest clause against actual
+searched/inspected products. message must explain what was applied, what is a tentative reading, and what
+could not be verified. Photos cannot prove opacity, exact sleeve length on the user, comfort or fabric firmness.
+Do not quietly drop unsupported requests or claim only one attribute changed. Keep unknown wishes in summary.
+For another-feeling requests, keep mandatory conditions and show different garment/style/silhouette directions
+before asking a generic preference question. Do not substitute an earlier vague "멋있게" for a newer "힙하게".
+A broad feature is not proof of a specific one: a collar is not necessarily V-neck; knit does not imply
+patterned. Preserve negation in both search and explanation (shirt avoidance means exclude shirts).
+Use exact title evidence and inspected photos when available; keep unknown details explicit. Never say
+all products satisfy a request merely because they share an unrelated broad category.
+Put shared rationale once in message; each product reason should give its specific difference or caveat.
+The shortlist is STORAGE ONLY. Never infer likes/dislikes from saving/removing items. Only explicit feedback
+or reference requests express preference. Address the current request before an unrelated follow-up question.
 interaction distinguishes current picks, the entire shortlist, similar-reference images and ordinary browsing.
 Picks do not prove why the item was liked. Similar references are not picks and must not enter the shortlist.
 
@@ -229,14 +248,17 @@ def payload(intent: dict[str, Any], event: dict[str, Any], products: list[dict[s
     shortlisted = list(dict.fromkeys(s['product_id'] for s in intent.get('shortlist', [])))
     picked = list((intent.get('chat_in') or {}).get('picks') or [])
     similar = list((intent.get('chat_in') or {}).get('similar') or [])
+    requested = list((intent.get('refinement') or {}).get('product_ids') or [])
     last = (intent.get('last_grid') or {}).get('cards', [])
     disliked = set((event.get('grid') or {}).get('dislikes') or [])
     rejected = list(dict.fromkeys(old.get('rejected_ids', []) +
                                  [c['product_id'] for c in last if c['candidate_id'] in disliked]))
-    references = list(dict.fromkeys(shortlisted + [c['product_id'] for c in last] + similar))
+    references = list(dict.fromkeys([c['product_id'] for c in last] + similar + requested))
     revisit = not similar and not re.search(r'비슷|유사|새로운|새\s*상품|다른\s*(?:옷|상품)', text) and bool(re.search(
         r'(?:아까|이전|처음|첫\s*후보|후보함|담았).{0,35}(?:다시|비교|보여|추천)|다시.{0,8}비교|'
         r'(?:다시).{0,15}(?:이전|아까|처음|후보함)|(?:revisit|compare.*(?:earlier|previous)|show.*again)', text, re.I))
+    if revisit:
+        references = list(dict.fromkeys(references + shortlisted))
     kind = ('similar' if similar else 'another_direction' if (event.get('grid') or {}).get('all_bad')
             else 'pick_and_more' if picked else 'start' if event.get('start')
             else 'text' if text else 'more')
@@ -244,6 +266,7 @@ def payload(intent: dict[str, Any], event: dict[str, Any], products: list[dict[s
             'previous_summary': old.get('summary'), 'history': chat, 'text': text, 'request_texts': notes,
             'event': event.get('type'), 'another_direction': kind == 'another_direction',
             'picked_ids': picked, 'shortlisted_ids': shortlisted, 'similar_ids': similar,
+            'request_reference_ids': requested,
             'interaction': {'kind': kind, 'revisit_allowed': revisit,
                             'picked_ids': picked, 'shortlisted_ids': shortlisted, 'similar_ids': similar,
                             'last_shown_ids': [c['product_id'] for c in last], 'rejected_ids': rejected,

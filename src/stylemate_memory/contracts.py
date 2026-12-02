@@ -746,18 +746,26 @@ class GridFeedbackUI(TypedDict):
     all_bad: bool             # "다 별로"
     text: str | None
     question_id: str | None
+    mode: NotRequired[Literal["browse", "request", "save"]]  # save is storage only; request uses references
+    references: NotRequired[list[str]]  # current candidate IDs, never implicit shortlist additions
     liked: NotRequired[dict[str, list[str]]]  # selected candidate ID -> PI axes the user liked on that image
+
+
+class PanelEditUI(TypedDict):
+    operation: Literal["confirm", "remove", "required", "optional", "replace"]
+    value: str | None
 
 
 class AdjustIntentUI(TypedDict):
     """ADR 0013 graph engine: understanding chip pin/unpin/remove, unhide, liked-axis reason."""
     op: Literal["adjust_intent"]
-    action: Literal["pin", "unpin", "remove", "unhide", "reason",
+    action: Literal["pin", "unpin", "remove", "unhide", "reason", "panel_edit", "panel_apply", "panel_cancel",
                     # ADR 0015: memory chips, "이번엔 다르게", novelty / taste-change answers, situation link
                     "memory_off", "memory_on", "differ", "memory_full", "novelty_yes", "novelty_no",
                     "taste_yes", "taste_no", "link_off", "link_on"]
     key: str | None
     feature: str | None
+    edit: NotRequired[PanelEditUI]  # panel_edit: {operation, value}; saved silently for the next conversation turn
 
 
 class AnswerQuestionUI(TypedDict):

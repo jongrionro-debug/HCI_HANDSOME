@@ -113,14 +113,14 @@ class Vision:
 def visual_prompts(condition: dict[str, Any]) -> tuple[str, str]:
     """English prompts for SigLIP2 (the agent gives `en`; the Korean target is the fallback, SigLIP2 is multilingual)."""
     thing = (condition.get("en") or condition.get("target") or "").strip()
-    return f"a photo of clothing with {thing}", f"a photo of plain clothing without {thing}"
+    return f"a photo of clothing with {thing}", f"a photo of clothing without {thing}"
 
 
 def style_prompt(value: str) -> str:
     return f"a photo of {value.lower()} style clothing"
 
 
-# --- ADR 0030 L2: the visual complement of the structured core (L1 never reaches this code) ---------------------
+# --- ADR 0030 L2: the visual complement of the structured core (shared by both structured conditions) ---------------------
 # Four paths, each counted when it really contributed to a turn (conditions.VISUAL["paths"]):
 #   similar           closeness to the "비슷한 옷" reference photos, or to the photos picked so far
 #   feeling           a said feeling's visual description against product photos (ordering, and a PI reading)
@@ -193,8 +193,12 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
         tid = target["target_id"]
         pools[tid] = structured.pool(intent, products, tid)
         said = [i for bucket in structured.SETTLED for i in prefs.active(state, bucket, tid, sc, kind="feeling") if i.get("en")]
-        picks = [by_key[(s["product_id"], tid)] for s in intent.get("shortlist", [])
-                 if s["target_id"] == tid and (s["product_id"], tid) in by_key]
+        if said:
+            # Latest visual direction wins over old ambiguous "멋있게"; unrelated structured conditions stay active.
+            latest = max(i["turn"] for i in said)
+            said = [i for i in said if i["turn"] == latest]
+        # The shortlist is storage, never a preference signal. Explicit requests supply their own references below.
+        picks = []
         fits[tid], parts = vibe.blend(vision, pools[tid], [i["en"] for i in said], picks)
         used += ["feeling"] * parts["text"] + ["similar"] * parts["photo"]
         if parts["lead"]:
@@ -202,6 +206,10 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             notes[tid] = {"top": top, "lead": parts["lead"], "quote": said[-1]["quote"] if parts["text"] else None}
     verdicts: dict[str, dict[str, str] | None] = {}
     anchor = intent.get("anchor")
+    if not anchor and (intent.get("refinement") or {}).get("product_ids"):
+        refs = [p for p in products if p["product_id"] in intent["refinement"]["product_ids"]]
+        if refs:
+            anchor = refs[0] | {"group": refs}
     members = [by_key[(m["product_id"], m["target_id"])] for m in ((anchor.get("group") or [anchor]) if anchor else [])
                if (m["product_id"], m["target_id"]) in by_key]
     centre = vision.centroid(members) if members else None
@@ -222,12 +230,15 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
         return "match" if (verdict == YES) == (item.get("polarity") != "avoid") else "violate"
 
     def within(product: dict[str, Any]) -> float:
-        return fits.get(product["target_id"], {}).get(product["product_id"], 0.0)
+        feeling = fits.get(product["target_id"], {}).get(product["product_id"], 0.0)
+        # A new verbal correction should not disappear behind reference-photo proximity.
+        return feeling + (0.25 * (vision.cosine(product, centre) or 0.0) if centre is not None else 0.0)
 
     def similar(product: dict[str, Any], _reference: dict[str, Any]) -> float:
         return vision.cosine(product, centre) or 0.0
 
-    return {"visual": visual, "within": within if any(fits.values()) else None,
+    return {"visual": visual, "within": within if centre is not None or any(fits.values()) else None,
+            "reference": centre is not None,
             "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model}
 
 

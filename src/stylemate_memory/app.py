@@ -554,8 +554,10 @@ class ConsumerService:
         optional = {"text"} if action["op"] == "respond_comparison" and "text" in action else set()
         if action["op"] == "start_request":
             optional = {k for k in ("gender", "situation", "condition") if k in action}
-        if action["op"] == "grid_feedback" and "liked" in action:
-            optional = {"liked"}
+        if action["op"] == "grid_feedback":
+            optional = {k for k in ("liked", "mode", "references") if k in action}
+        if action["op"] == "adjust_intent" and "edit" in action:
+            optional = {"edit"}
         if action["op"] == "answer_question" and "strengths" in action:
             optional = {"strengths"}
         _shape(action, shapes[action["op"]].__required_keys__ | optional)

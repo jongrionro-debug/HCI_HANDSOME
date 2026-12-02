@@ -705,6 +705,9 @@ class StudyConditionTests(unittest.TestCase):
     intent = PIV3RuntimeTests.intent
 
     def start(self, condition, ok=True):
+        if condition == 'L1':
+            from tests.test_structured import StructuredHarness
+            self.service._graph.vision = StructuredHarness.make_vision(None)
         action = {"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul",
                   "targets": [{"target_id": "t", "garment_type": "Top"}], "text": None, "gender": "men", "situation": None}
         if condition is not None:
@@ -783,14 +786,16 @@ class StudyConditionTests(unittest.TestCase):
         from stylemate_memory.graph import structured
         self.start("L2")
         g = self.service.state()["graph"]
-        self.assertEqual((g["condition"], g["panel"]), ("L2", False))
+        self.assertEqual((g["condition"], g["panel"]), ("L2", True))
         self.assertEqual((g["outcome"], g["question"]), ("question", structured.NOT_READY))
         self.assertEqual(self.service.state()["cards"], [])
         self.assertIsNone(g["ask"])
         intent = self.intent()
         self.assertTrue(intent["not_ready"])
         self.assertIn("not_ready", [e["event"] for e in intent["study_log"]])
-        self.pin()
+        result, _ = self.send({'op':'adjust_intent','action':'panel_edit','key':'state:missing','feature':None,
+                               'edit':{'operation':'remove','value':None}},ok=False)
+        self.assertEqual(result['outcome'],'rejected')
         self.assertEqual(self.intent()["pinned"], [])
 
     def test_normal_lumi_env_default_and_invalid_condition(self):
@@ -844,7 +849,9 @@ class StudyConditionTests(unittest.TestCase):
         self.assertEqual([r["request_id"] for r in rows], [rid])
         row = rows[0]
         self.assertEqual(row["condition"], "L1")
-        self.assertEqual(row["panel_edits_by_action"], {"pin": 1})
+        self.assertEqual(row["panel_edits_by_action"], {})
+        self.assertEqual(row["panel_edits"], 0)
+        self.assertEqual(row["panel_attempts"], 1)
         self.assertGreaterEqual(row["questions_asked"], 1)
         self.assertGreaterEqual(row["inputs"], 3)
         self.assertNotIn("seed_status", row)  # no seeded misinterpretation (2026-12-01 decision)

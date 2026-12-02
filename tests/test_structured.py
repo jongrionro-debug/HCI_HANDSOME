@@ -1,7 +1,7 @@
 """ADR 0030 L1: the structured FEA·PI core over the real graph engine, SQLite and chat screen contract.
 
 Scripted agent answers (no network), synthetic tops. The checks follow docs/specs/study-systems.md "검증과 완료
-기준": evidence state transitions, no score table, no SigLIP load or call, no panel, three shortlist items.
+기준": evidence state transitions, no score table, neutral visual fixtures, no panel in L1, three shortlist items.
 """
 import os
 from copy import deepcopy
@@ -55,7 +55,12 @@ class StructuredHarness(AgentHarness):
     condition = "L1"
 
     def make_vision(self):
-        return Bomb()  # L1 must not touch it; the L2 tests (tests/test_hybrid.py) return fake vectors
+        # Neutral vectors isolate the shared state tests while honoring both profiles' vision readiness.
+        import numpy as np
+        class NeutralVision(vision_mod.Vision):
+            def vector(self, product):
+                return np.array([1.0]) if product.get('image_id') else None
+        return NeutralVision([], np.zeros((0,1)), 'neutral-test-siglip', lambda phrases: [np.array([1.0]) for _ in phrases])
 
     def begin(self, text=None, *answers):
         self.service(StudyGateway(list(answers)))
@@ -132,7 +137,8 @@ class StateFromTextTests(StructuredHarness):
         plan = next(e for e in reversed(self.intent()["question_log"]) if e["event"] == "study_plan")
         self.assertEqual(plan["hypothesis"], self.active("hypotheses")[0]["id"])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]]
-        self.assertIn("‘단정한’ → 미니멀", why)
+        reasons = [n['text'] for e in self.graph()['chat'] for n in e.get('notices', []) if n.get('kind') == 'rationale']
+        self.assertEqual(sum("‘단정한’ 표현을 미니멀로 해석 · 추정" in (text or "") for text in reasons + why), 1)
 
     def test_correction_replaces_only_that_axis_and_addition_widens_it(self):
         self.begin("여유 있는 핏 베이지, 7만 원 이하",
@@ -203,6 +209,7 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertTrue(again is None or again["axis"] != ask["axis"])  # a skipped axis is not asked again
 
     def test_an_open_answer_confirms_that_axis_and_the_next_screen_has_no_question(self):
+        self.catalog_size = 32  # leave unseen matches after the first four cards, regardless of request seed
         self.begin()
         ask = self.graph()["ask"]
         option = ask["options"][0]
@@ -214,14 +221,20 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertEqual(match, sorted(match, reverse=True))  # matching products first; the rest are not removed
         self.assertTrue(match[0])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]][-4:]
-        self.assertEqual([bool(w and w.startswith("확인하신")) for w in why], match)
+        raw_why = [structured.why(self.intent(), c, False) for c in self.cards()]
+        self.assertEqual([bool(w and w.startswith("확인하신")) for w in raw_why], match)
+        entry = next(e for e in reversed(self.graph()['chat']) if e.get('cards'))
+        rendered = [n['text'] for n in entry.get('notices', [])] + [w for w in why if w]
+        self.assertEqual(sum('확인하신' in text for text in rendered), 1)
 
     def test_picks_are_observations_and_shared_values_become_reason_chips(self):
         self.begin()
         self.clear_question()
         cards = self.cards()
         pair = next((a, b) for a in cards for b in cards if a["product_id"] < b["product_id"]
-                    and sum(a["facts"][x] == b["facts"][x] for x in ("Type", "Color", "Fit", "Style", "Tone")) >= 2)
+                    and sum(a["facts"][x] == b["facts"][x] for x in ("Type", "Color", "Fit", "Style", "Tone")) >= 2
+                    and any(a["facts"][x] == b["facts"][x] and any(c["facts"][x] != a["facts"][x] for c in cards)
+                            for x in ("Type", "Color", "Fit", "Style", "Tone")))
         self.pick(*pair)
         self.assertEqual(self.active("confirmed_preferences") + self.active("required_constraints"), [])
         selection = next(o for o in self.state()["observations"] if o["kind"] == "selection")
@@ -266,7 +279,9 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertIn(disliked["product_id"], self.intent()["hidden"])  # that product only
         self.assertNotIn(disliked["product_id"], [c["product_id"] for c in self.cards()])
 
-    def test_similar_uses_pi_overlap_and_keeps_the_reference_out_of_the_shortlist(self):
+    def test_similar_uses_visual_core_and_keeps_the_reference_out_of_the_shortlist(self):
+        from tests.test_hybrid import fake_vision
+        self.make_vision = fake_vision
         self.begin()
         self.clear_question()
         ref = self.cards()[0]
@@ -274,9 +289,12 @@ class PicksAndQuestionsTests(StructuredHarness):
         cards = self.cards()
         self.assertEqual({c["slot"] for c in cards}, {"similar"})
         self.assertNotIn(ref["product_id"], [c["product_id"] for c in cards])
-        overlap = [sum(c["facts"][a] == ref["facts"][a] for a in ref["facts"]) for c in cards]
-        self.assertEqual(overlap, sorted(overlap, reverse=True))
-        self.assertGreaterEqual(overlap[0], 3)
+        vision=self.svc._graph.vision_for(self.intent())
+        by_id={p["product_id"]:p for p in self.svc._graph._products(self.intent())}
+        reference=vision.vector(by_id[ref["product_id"]])
+        similarities=[vision.cosine(by_id[c["product_id"]],reference) for c in cards]
+        self.assertTrue(any(e["event"] == "siglip" and "similar" in e["paths"] for e in self.intent()["question_log"]))
+        self.assertEqual(similarities, sorted(similarities, reverse=True))
         self.assertEqual(self.graph()["shortlist"], [])
         self.assertEqual(self.active("confirmed_preferences") + self.active("hypotheses"), [])
         self.assertEqual(self.state()["observations"][-1]["kind"], "similar_ref")
@@ -437,16 +455,12 @@ class BoundaryTests(StructuredHarness):
         self.send({"op": "adjust_intent", "action": "pin", "key": scoring.score_key("top", "request", "Type", "Sweater"),
                    "feature": None})
 
-    def test_l1_never_loads_or_calls_siglip_even_with_embeddings_configured(self):
-        with tempfile.NamedTemporaryFile(suffix=".npz") as handle, \
-                mock.patch.dict(os.environ, {"STYLEMATE_IMAGE_EMBEDDINGS": handle.name}), \
-                mock.patch.object(vision_mod, "load", side_effect=AssertionError("SigLIP loaded")), \
-                mock.patch.object(vision_mod, "siglip_text_encoder", side_effect=AssertionError("text encoder loaded")):
-            self.walk()  # the Bomb vision fails on any attribute access
-            self.assertIsNone(self.svc._graph.vision_for(self.intent()))
-            self.assertIsNone(self.graph()["vibe"])
-        events = {e["event"] for e in self.intent()["question_log"]}
-        self.assertFalse(events & {"visual_check", "describe_selection", "siglip"})
+    def test_l1_uses_the_same_visual_core_as_l2(self):
+        self.walk()
+        self.assertIsNotNone(self.svc._graph.vision_for(self.intent()))
+        self.assertIsNone(self.graph()['vibe'])  # no legacy additive vibe score layer
+        self.assertTrue(any(e['event']=='siglip' for e in self.intent()['question_log']))
+        self.assertFalse(self.graph()['panel'])
 
     def test_the_core_never_reads_the_score_table(self):
         with mock.patch.multiple(scoring, **{n: mock.Mock(side_effect=AssertionError(f"scoring.{n} called")) for n in BETA}), \
@@ -466,7 +480,7 @@ class BoundaryTests(StructuredHarness):
     def test_text_path_without_the_agent_fills_the_same_state(self):
         """parse_turn (fake gateway) goes through the same transitions; nothing needs the agent call."""
         self.service(FakeModelGateway())
-        self.svc._graph.vision = Bomb()
+        self.svc._graph.vision = self.make_vision()
         self.send({"op": "start_request", "mode": "shopping", "timezone": "Asia/Seoul", "condition": "L1",
                    "targets": [{"target_id": "top", "garment_type": "Top"}], "text": "출근할 때 입을 옷이에요", "gender": "women",
                    "situation": None})

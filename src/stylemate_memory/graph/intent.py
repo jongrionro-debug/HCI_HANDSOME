@@ -35,13 +35,13 @@ def new_intent(request_id: str, targets: list[dict[str, Any]]) -> dict[str, Any]
         # Question loop seam (graph/questions.py): the open question, asked axes and the decision log.
         "ask": None, "asked": [], "question_log": [], "answer_changed": False,
         # ADR 0025 study condition (B / L1 / L2), set once at the start; None = the normal LUMI.
-        "condition": None,
+        "condition": None, "study_design": conditions.DESIGN_VERSION,
     }
 
 
 
 # ADR 0030: the condition table lives in conditions.py. B = tool-using shopping agent (no FEA/PI or SigLIP);
-# L1/L2 share the structured core; no research condition has the panel. Every study condition runs without memory.
+# L1/L2 share the complete visual core; only L2 has the editable panel. All study conditions run without memory.
 CONDITIONS = conditions.RESEARCH
 
 
@@ -60,7 +60,7 @@ def infers(intent: dict[str, Any]) -> bool:
 
 
 def panel(intent: dict[str, Any]) -> bool:
-    """The "지금까지 이해한 것" panel and its edits: the normal / final LUMI only (ADR 0030, server side too)."""
+    """The "지금까지 이해한 것" panel and its edits: L2 and the final LUMI profile (ADR 0031, server side too)."""
     return conditions.profile(condition(intent)).panel
 
 

@@ -37,7 +37,12 @@ class ChatScriptGateway(FakeModelGateway):
             if "니트" in text:
                 tools.append(tool("update_pi", target_id=None, axis="Type", values=["Sweater"], polarity="prefer",
                                   strength="soft", quote="니트", content="니트를 찾는다.", applies=REQUEST, price=None))
-            if "깔끔한" in text:
+            if "단정하고 깔끔한 인상을" in text:
+                phrase="단정하고 깔끔한 인상을 주는 상의를 원해요."
+                tools.append(tool("add_impression", target_id=None, quote=phrase, content=phrase,
+                                  fea=[{"category":"Expressive","subcategory":"Role","tag":"Working professional"}],
+                                  hypotheses=[], strength="soft", applies=REQUEST, en=None))
+            elif "깔끔한" in text:
                 tools.append(tool("add_impression", target_id=None, quote="깔끔한", content="깔끔한 옷을 원한다.",
                                   fea=[{"category": "Expressive", "subcategory": "Role", "tag": "Working professional"}],
                                   hypotheses=[{"axis": "Style", "values": ["Minimal", "Casual"]}], strength="soft",
@@ -45,6 +50,13 @@ class ChatScriptGateway(FakeModelGateway):
             if "밝게" in text and payload["screen_products"]:
                 tools.append(tool("critique", base_product_id=payload["screen_products"][0]["product_id"], axis="Tone",
                                   direction="up", step="small", quote="밝게"))
+            if "캐주얼하게" in text:
+                tools.append(tool("update_pi", target_id=None, axis="Style", values=["Casual"], polarity="prefer",
+                                  strength="soft", quote="캐주얼하게", content="캐주얼한 스타일로 바꾸고 싶다.", applies=REQUEST, price=None, replaces=True))
+            if instructions == ag.STUDY_INSTRUCTIONS and "이 옷들 느낌은 좋고" in text:
+                tools.append(tool("track_requirement", target_id=None, quote="이 옷들 느낌은 좋고",
+                                  dimension="reference_mood", summary="선택한 옷들의 전체 분위기",
+                                  polarity="retain", verification="conversation", terms=[], en=None))
             return {"situations": [], "tools": tools}
         if "candidate_id" in schema.get("properties", {}):  # like the rule: photos for Type, text for colour
             first = payload["candidates"][0]
@@ -76,6 +88,9 @@ def main():
                               image_root=images, engine="graph", registry=load_registry("lumi-pi-v5.1"))
     service.import_catalog(root / "catalog.json")
     service.build_catalog_maps()
+    if os.environ.get("LUMI_BROWSER_FAKE_VISION") == "1":
+        from tests.test_hybrid import fake_vision
+        service._graph.vision = fake_vision()
     server = make_server(service, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
