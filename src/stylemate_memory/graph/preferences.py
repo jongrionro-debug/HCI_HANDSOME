@@ -35,7 +35,7 @@ POLARITIES = ("prefer", "avoid")
 ORIGINS = ("user", "system")
 ORIGIN_LABELS = {"user": "사용자 지정", "system": "시스템 추론"}
 SOURCES = ("text", "common_pi", "answer", "reason", "siglip_style", "siglip_feeling")  # what proposed a hypothesis
-STATUSES = ("active", "superseded", "rejected")
+STATUSES = ("active", "superseded", "rejected", "paused")  # paused: set aside by a garment-kind switch (switch_focus)
 OBSERVATION_KINDS = ("selection", "exposure", "answer", "skip", "dislike", "similar_ref", "other_direction", "more")
 PRICE_OPS = ("lte", "lt", "gte", "gt", "range")
 
@@ -56,7 +56,7 @@ class Item(TypedDict, total=False):
     origin: Literal["user", "system"]
     source: str | None               # hypotheses: what proposed it (SOURCES)
     fea_ref: str | None              # hypotheses: the feeling / FEA item it reads
-    status: Literal["active", "superseded", "rejected"]
+    status: Literal["active", "superseded", "rejected", "paused"]
     replaced_by: str | None
     turn: int
 
@@ -484,6 +484,74 @@ def release(state: dict[str, Any], item_id: str, *, quote: str, evidence: Iterab
     old["status"], old["replaced_by"] = "superseded", item["id"]
     state["confirmed_preferences"].append(item)
     return item["id"]
+
+
+# --- garment-kind focus (P01 fix ②) ---------------------------------------------------------------------------
+
+# Axes whose meaning belongs to one garment kind: slim-fit slacks say nothing about jeans. Colour, tone, style,
+# fabric, texture, pattern, feelings and budget hold for the whole request and stay through a switch.
+KIND_AXES = ("Type", "Length", "Fit", "Silhouette", "Detail")
+PICK_SOURCES = ("common_pi", "siglip_style")  # readings of photos picked while looking at the earlier kind
+
+
+def focus_types(state: dict[str, Any], target_id: str | None) -> list[str]:
+    """The garment kinds (Type values) the user is browsing now: their active preferred Type items."""
+    return sorted({v for b in ("required_constraints", "confirmed_preferences")
+                   for i in active(state, b, target_id, kind="pi")
+                   if i["axis"] == "Type" and i["polarity"] == "prefer" and i["target_id"] == target_id for v in i["values"]})
+
+
+def switch_focus(state: dict[str, Any], *, target_id: str | None, types: Iterable[str], quote: str,
+                 evidence: Iterable[str] = (), mix: bool = False, turn: int = 0) -> dict[str, Any]:
+    """"이제 청바지도 볼래요": the user moves on to another garment kind in the same request.
+
+    Nothing is deleted. Conditions that only make sense for the earlier kind (its Type, length, fit, silhouette,
+    detail) and readings of photos picked while looking at it are paused, and come back when the user returns to
+    that kind. Conditions about the whole request (colour, style, avoidances, situation, budget) stay.
+    mix ("둘 다 섞어서"): the new kinds join the current ones and nothing is paused.
+    Returns {"from", "to", "paused", "restored", "type_id"}; "type_id" is None when nothing changed."""
+    wanted = sorted({str(t) for t in types if str(t).strip()})
+    if not wanted:
+        raise StateError("a focus switch needs at least one Type value")
+    before = focus_types(state, target_id)
+    to = sorted(set(before) | set(wanted)) if mix else wanted
+    result = {"from": before, "to": to, "paused": [], "restored": [], "type_id": None}
+    if to == before:
+        return result
+    if before and not mix:
+        for bucket in ("required_constraints", "confirmed_preferences", "hypotheses"):
+            for item in active(state, bucket, target_id):
+                if item.get("target_id") != target_id:
+                    continue
+                kind_axis = item.get("kind") == "pi" and item.get("axis") in KIND_AXES
+                pick = bucket == "hypotheses" and item.get("source") in PICK_SOURCES
+                if kind_axis or pick:
+                    item["status"], item["paused_for"] = "paused", before
+                    result["paused"].append(item["id"])
+        for bucket in ("required_constraints", "confirmed_preferences", "hypotheses"):
+            for item in state[bucket]:
+                if (item.get("status") == "paused" and item.get("target_id") == target_id and item.get("axis") != "Type"
+                        and item["id"] not in result["paused"] and set(item.get("paused_for") or []) & set(to)):
+                    item["status"] = "active"
+                    item.pop("paused_for", None)
+                    result["restored"].append(item["id"])
+    else:  # the first kind, or a mix: the earlier Type items give way to the wider one
+        for bucket in ("required_constraints", "confirmed_preferences"):
+            for item in active(state, bucket, target_id, kind="pi"):
+                if item["axis"] == "Type" and item["polarity"] == "prefer" and item["target_id"] == target_id:
+                    item["status"] = "superseded"
+    for bucket in ("required_constraints", "confirmed_preferences"):  # "청바지 말고" said earlier gives way to "청바지 볼래"
+        for item in active(state, bucket, target_id, kind="pi"):
+            if item["axis"] == "Type" and item["polarity"] == "avoid" and set(item["values"]) & set(to):
+                item["status"], item["paused_for"] = "paused", before
+                result["paused"].append(item["id"])
+    result["type_id"] = say(state, target_id=target_id, axis="Type", values=to, quote=quote, evidence=evidence,
+                            required=True, turn=turn)
+    for bucket in ("required_constraints", "confirmed_preferences"):
+        for item in state[bucket]:
+            if item["id"] in result["paused"] and item.get("axis") == "Type" and item["polarity"] == "prefer":
+                item["replaced_by"] = result["type_id"]
+    return result
 
 
 # --- checks ------------------------------------------------------------------------------------------------------

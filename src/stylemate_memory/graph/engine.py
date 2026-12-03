@@ -262,6 +262,7 @@ class GraphEngine:
         intent.pop("agent_ask", None)
         intent.pop("critique_note", None)
         intent.pop("impression_note", None)
+        intent.pop("focus_note", None)
         intent["chat_fresh"] = False
         intent.pop("rewind", None)
         if event.get("command_id") and event["command_id"] in intent["processed"]:
@@ -991,6 +992,9 @@ class GraphEngine:
                                      {f"{turn_tag}-{key}" for key in out["replaces"]},
                                      {f"{turn_tag}-{imp['wish_key']}": imp["en"] for imp in out["impressions"] if imp.get("en")})
             rejected += structured.reject_readings(intent, out["rejections"])
+            structured.apply_focus(intent, out.get("focus", []))
+            if out.get("focus_dropped"):
+                questions.log(intent, {"turn": intent["turn"], "event": "type_by_focus_item", "quotes": out["focus_dropped"]})
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
         if study:
             structured.absorb_hypotheses(intent, intent["hypotheses"])
@@ -1613,6 +1617,11 @@ class GraphEngine:
         self._result_sentences(result["intent"])
         if structured.on(result["intent"]):
             dialogue.explain(result["intent"])
+            note = result["intent"].pop("focus_note", None)
+            if note and result["intent"].get("outcome") == "grid":
+                cards = len((result["intent"].get("last_grid") or {}).get("cards", []))
+                result["intent"].setdefault("notices", []).insert(
+                    0, {"kind": "focus", "text": structured.focus_sentence(note, cards, grid_plan.grid_size())})
         self._record_chat(result["intent"])
         return result
 

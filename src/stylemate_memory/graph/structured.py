@@ -134,6 +134,57 @@ def absorb_wishes(intent: dict[str, Any], wishes: list[dict[str, Any]], replaces
         links[key] = ids
 
 
+def apply_focus(intent: dict[str, Any], focus: list[dict[str, Any]]) -> None:
+    """focus_item (P01 fix ②): a named garment kind either moves what is shown (switch / mix) or only describes what
+    the wanted item goes with (reference, nothing changes). A switch pauses the earlier kind's conditions."""
+    state, turn = _state(intent), intent["turn"]
+    for f in focus:
+        if f["role"] == "reference":
+            _log(intent, "focus_reference", term=f["term"], types=f["types"], model_role=f["model_role"])
+            continue
+        try:
+            result = prefs.switch_focus(state, target_id=f["target_id"], types=f["types"], quote=f["quote"],
+                                        evidence=f.get("source_ids") or [], mix=f["role"] == "mix", turn=turn)
+        except prefs.StateError as error:
+            _log(intent, "state_rejected", focus=f["term"], reason=str(error))
+            continue
+        if result["type_id"] is None:
+            continue
+        for wish in intent.get("wishes", []):  # the legacy wish list must not keep the earlier kind either
+            if wish["target_id"] in (f["target_id"], None) and any(b["feature"] == "Type" for b in wish["pi"]):
+                wish["pi"] = [b for b in wish["pi"] if b["feature"] != "Type"]
+        intent["wishes"] = [w for w in intent.get("wishes", []) if w["pi"] or w["fea"] or w["price"] is not None]
+        intent["focus_note"] = {"term": f["term"], "role": f["role"], **result,
+                                "paused_labels": _labels(state, result["paused"]),
+                                "restored_labels": _labels(state, result["restored"])}
+        _log(intent, "focus_switch", term=f["term"], role=f["role"], model_role=f["model_role"],
+             **{k: result[k] for k in ("from", "to", "paused", "restored")})
+
+
+def _labels(state: dict[str, Any], ids: list[str]) -> list[str]:
+    out = []
+    for item_id in ids:
+        found = prefs.find(state, item_id)
+        item = found[1] if found else {}
+        if item.get("kind") == "pi" and item.get("axis") != "Type":
+            out += [value_label(item["axis"], v) for v in item["values"]]
+    return list(dict.fromkeys(out))
+
+
+def focus_sentence(note: dict[str, Any], cards: int, size: int) -> str:
+    """The code-written line for a kind switch (the agent never writes screen sentences)."""
+    new = "·".join(value_label("Type", v) for v in note["to"]) or note["term"]
+    old = "·".join(value_label("Type", v) for v in note["from"] if v not in note["to"])
+    text = f"이번엔 {new}{'도 함께' if note['role'] == 'mix' else ''} 볼게요."
+    if note["paused_labels"] and old:
+        text += f" {old}를 보면서 정한 {', '.join(note['paused_labels'])} 조건은 잠시 빼 두었어요. 다시 {old}를 보면 되살려요."
+    if note["restored_labels"]:
+        text += f" 전에 {new}에서 정한 {', '.join(note['restored_labels'])} 조건은 다시 적용했어요."
+    if cards < size:
+        text += f" 조건에 맞는 {new}가 {cards}벌뿐이라 다른 종류로 채우지 않았어요." if cards else ""
+    return text
+
+
 def _feeling_ref(intent: dict[str, Any], fea_keys: list[str]) -> str | None:
     state = _state(intent)
     for key in fea_keys:
