@@ -67,6 +67,13 @@ class OpenCodeGoChatTests(unittest.TestCase):
         self.assertEqual(json.loads(user["content"]), {"값": "한글"})
         self.assertNotIn(KEY, json.dumps(payload))
 
+    def test_deterministic_call_sends_temperature_zero_only_there(self):
+        transport = FakeTransport()
+        gateway(transport).complete_deterministic("", {}, SCHEMA)
+        gateway(transport).complete("", {}, SCHEMA)
+        self.assertEqual(transport.calls[0][2]["temperature"], 0.0)
+        self.assertNotIn("temperature", transport.calls[1][2])
+
     def test_non_success_shapes_are_safe_errors_not_partial_results(self):
         cases = [
             (chat(finish="length"), "provider_incomplete"),

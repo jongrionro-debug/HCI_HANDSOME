@@ -537,6 +537,8 @@ class FakeModelGateway(ModelOperations):
             return {"situations": [], "wishes": [], "questions": []}
         if "hypotheses" in properties:
             return {"hypotheses": []}
+        if {"want", "avoid", "scene"} <= set(properties):  # situation reading: offline, no semantic claim
+            return {"want": {}, "avoid": {}, "scene": ""}
         raise StyleMateError("invalid_output", "fake JSON 변환에는 명시적 fixture가 필요합니다.")
 
     def complete_with_images(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any],

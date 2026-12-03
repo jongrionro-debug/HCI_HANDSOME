@@ -485,6 +485,7 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         judged_by[product["product_id"]] = judged
         kept.append(product)
     near = (similar or pi_overlap) if reference else None
+    situation_ids = {i["id"] for i in items["hypotheses"] if i.get("source") == "situation"}
 
     def key(product: dict[str, Any]) -> tuple:
         j = judged_by[product["product_id"]]
@@ -492,11 +493,14 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         closeness = -near(product, reference) if near else 0.0
         focus = {i["id"] for i in items["confirmed_preferences"] if i.get("axis") in focus_axes or i.get("degree")}
         semantic = -(within(product) if within else 0.0) + closeness
+        # Situation readings (system, lowest layer): want up, avoid down; below every user condition.
+        situation = sum(1 if verdict == "violate" else -1 if verdict == "match" else 0
+                        for verdict, ids in j["hypotheses"].items() for i in ids if i in situation_ids)
         return (len(j["required_constraints"]["unknown"]),
                 requirement_priority(product) if requirement_priority else (),
                 len(focus & set(conf["violate"])), -len(focus & set(conf["match"])), len(focus & set(conf["unknown"])),
                 len(conf["violate"]), semantic, -len(conf["match"]), len(conf["unknown"]),
-                -(affinity(product) if affinity else 0.0), _spread(seed,product))
+                situation, -(affinity(product) if affinity else 0.0), _spread(seed,product))
 
 
     rank_keys = {p['product_id']: key(p) for p in kept}
@@ -531,6 +535,7 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
 
     hyps = [h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
             if explore_hypotheses and h["axis"] not in prefs.fixed_axes(state, target_id, scope)
+            and h.get("source") != "situation"  # a situation reading orders cards; it is not tested on one
             and any(p["facts"].get(h["axis"]) for p in kept)]
     hyp = sorted(hyps, key=lambda h: (h["turn"], h["id"]))[turn % len(hyps)] if hyps and not reference else None
     main_n = size - (STUDY_EXPLORE_SLOTS if hyp else 0)

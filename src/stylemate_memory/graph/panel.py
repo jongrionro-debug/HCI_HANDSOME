@@ -430,7 +430,10 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
                      'edit_note': item.get('panel_note'),
                      'target_id': item.get('target_id'), 'scope': item.get('scope') or {},
                      'quotes': list(dict.fromkeys(item.get('panel_original_quotes') or [quote])) if quote else [],
-                     'status': '확인 전 추정' if group=='guess' else '확인할 정보 부족' if group=='unverified' else '사용자 요구',
+                     'status': ('상황에서 추정' if item.get('source')=='situation' else '확인 전 추정') if group=='guess'
+                               else '확인할 정보 부족' if group=='unverified' else '사용자 요구',
+                     'source': item.get('source'),
+                     'origin_label': prefs.ORIGIN_LABELS['system' if group=='guess' else 'user'],
                      'can_confirm': bucket=='hypotheses'})
     return rows
 

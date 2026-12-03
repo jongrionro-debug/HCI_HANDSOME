@@ -34,7 +34,7 @@ KINDS = ("pi", "price", "feeling", "visual")  # feeling = an abstract wish kept 
 POLARITIES = ("prefer", "avoid")
 ORIGINS = ("user", "system")
 ORIGIN_LABELS = {"user": "사용자 지정", "system": "시스템 추론"}
-SOURCES = ("text", "common_pi", "answer", "reason", "siglip_style", "siglip_feeling")  # what proposed a hypothesis
+SOURCES = ("text", "common_pi", "answer", "reason", "siglip_style", "siglip_feeling", "situation")  # what proposed a hypothesis
 STATUSES = ("active", "superseded", "rejected", "paused")  # paused: set aside by a garment-kind switch (switch_focus)
 OBSERVATION_KINDS = ("selection", "exposure", "answer", "skip", "dislike", "similar_ref", "other_direction", "more")
 PRICE_OPS = ("lte", "lt", "gte", "gt", "range")
