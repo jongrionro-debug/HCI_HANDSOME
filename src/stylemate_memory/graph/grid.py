@@ -453,8 +453,47 @@ def _signature(product: dict[str, Any]) -> tuple:
     return tuple(sorted((a, tuple(sorted(v or []))) for a, v in product["facts"].items()))
 
 
+# P01 fix ④: within the best-fitting tier, cards differ on the axes nobody settled. Style joins only when the user
+# asked for variety and no one (user, panel or situation) said anything about style.
+SPREAD_AXES = ("Fit", "Silhouette", "Length", "Detail", "Color", "Tone", "Pattern", "Texture", "Fabric")
+STYLE_SPREAD_WEIGHT = 3
+QUEUE_SPREAD_LIMIT = 200  # the continuation queue is spread once, over its first products
+
+
+def spread_axes(state: dict[str, Any], target_id: str, scope: dict[str, str] | None, spread_style: bool) -> dict[str, int]:
+    """Free axes and their weight: not settled by the user (incl. the focused kind) nor wanted by the situation."""
+    from . import preferences as prefs
+    fixed = set(prefs.fixed_axes(state, target_id, scope)) | {"Type"}
+    fixed |= {h["axis"] for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
+              if h.get("source") == "situation" and h["polarity"] == "prefer"}
+    axes = {a: 1 for a in SPREAD_AXES if a not in fixed}
+    if spread_style and "Style" not in fixed:
+        axes["Style"] = STYLE_SPREAD_WEIGHT
+    return axes
+
+
+def _shared(product: dict[str, Any], others: list[dict[str, Any]], axes: dict[str, int]) -> int:
+    return sum(w for other in others for a, w in axes.items()
+               if set(product["facts"].get(a) or []) & set(other["facts"].get(a) or []))
+
+
+def spread_order(products: list[dict[str, Any]], axes: dict[str, int], start: list[dict[str, Any]] = (),
+                 limit: int = QUEUE_SPREAD_LIMIT) -> list[dict[str, Any]]:
+    """Greedy order: each next product shares the fewest free-axis values with those before it (ties keep the
+    given order). Used once when a queue is built, so "같은 방향으로 더 보기" pages through a fixed order."""
+    if not axes:
+        return list(products)
+    head, rest = list(products[:limit]), list(products[limit:])
+    placed, out = list(start), []
+    while head:
+        best = min(range(len(head)), key=lambda i: (_shared(head[i], placed, axes), i))
+        out.append(head.pop(best))
+        placed.append(out[-1])
+    return out + rest
+
+
 def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
-                    *, seed: str, turn: int, size: int = CHAT_SIZE,
+                    *, seed: str, turn: int, size: int = CHAT_SIZE, spread_style: bool = False,
                     visual: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
                     requirement_priority: Callable[[dict[str, Any]], tuple] | None = None,
                     different_from: list[dict[str, Any]] | None = None,
@@ -486,6 +525,7 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         kept.append(product)
     near = (similar or pi_overlap) if reference else None
     situation_ids = {i["id"] for i in items["hypotheses"] if i.get("source") == "situation"}
+    free_axes = {} if reference else spread_axes(state, target_id, scope, spread_style)
 
     def key(product: dict[str, Any]) -> tuple:
         j = judged_by[product["product_id"]]
@@ -531,7 +571,13 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         best_semantic=min(rank_keys[p['product_id']][6] for p in tier)
         tier=[p for p in tier if rank_keys[p['product_id']][6]<=best_semantic+0.12]
         fresh = [p for p in tier if _signature(p) not in signatures]
-        return fresh or tier  # diversity cannot promote a worse preference/required tier
+        tier = fresh or tier  # diversity cannot promote a worse preference/required tier
+        if free_axes and not different_from:  # "비슷한 거" (reference) keeps closeness first: free_axes is empty
+            # Main cards agree on the axis under test, so its one labelled test card stays a clear contrast.
+            lead = judge(chosen[0], hyp) if hyp and chosen else None
+            tier = sorted(tier, key=lambda p: (bool(lead) and judge(p, hyp) != lead,
+                                               _shared(p, chosen, free_axes), rank_keys[p['product_id']]))
+        return tier
 
     hyps = [h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi")
             if explore_hypotheses and h["axis"] not in prefs.fixed_axes(state, target_id, scope)
@@ -558,8 +604,12 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
     if ordered:
         first = rank_keys[ordered[0]['product_id']]
         quality = lambda k: k[:6] + k[7:9]
-        continuation_ids = [p['product_id'] for p in ordered
-                            if quality(rank_keys[p['product_id']]) == quality(first)
-                            and rank_keys[p['product_id']][6] <= first[6] + 0.12]
+        queue = [p for p in ordered if quality(rank_keys[p['product_id']]) == quality(first)
+                 and rank_keys[p['product_id']][6] <= first[6] + 0.12]
+        chosen_ids = {c['product_id'] for c in chosen}
+        in_queue = {p['product_id'] for p in queue}
+        queue = [c for c in chosen if c['product_id'] in in_queue] + spread_order(
+            [p for p in queue if p['product_id'] not in chosen_ids], free_axes, chosen)
+        continuation_ids = [p['product_id'] for p in queue]
     return {"cards": chosen, "dropped": dropped, "hypothesis": hyp["id"] if hyp else None,
             "continuation_ids": continuation_ids}

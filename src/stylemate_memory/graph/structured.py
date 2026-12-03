@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, Callable
 import hashlib
 import json
+import re
 
 from . import dialogue
 from . import grid as grid_plan
@@ -372,6 +373,7 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
         reference = dict(members[0]) if members else None
         similar = hooks.get("similar") or (lambda p, _ref: max(grid_plan.pi_overlap(p, m) for m in members))
         result = grid_plan.plan_from_state(candidates, state, tid, sc, seed=f"{seed}:{tid}", turn=turn, size=quotas[tid],
+                                           spread_style=wants_variety(intent),
                                            requirement_priority=lambda p: dialogue.requirement_priority(intent, p),
                                            different_from=intent.get("previous_grid_facts", []) if intent.get("explore_direction") else None,
                                            focus_axes=[c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")],
@@ -391,6 +393,14 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
     return {"status": "results" if cards else "no_results", "cards": cards, "exposures": exposures,
             "pool_sizes": pool_sizes, "shortage": len(cards) < grid_plan.grid_size(),
             "continuation_queues": continuation_queues}
+
+
+VARIETY_WORDS = re.compile(r"다양|여러\s*(?:가지|스타일|느낌|종류)|이것저것|아무거나|잘\s*모르|골고루")
+
+
+def wants_variety(intent: dict[str, Any]) -> bool:
+    """"다양하게 보여줘", "아무거나", "잘 모르겠어", or an explore request: styles may differ across the cards."""
+    return bool(intent.get("explore_direction") or VARIETY_WORDS.search(intent.get("turn_text") or ""))
 
 
 def search_key(intent: dict[str, Any]) -> str:

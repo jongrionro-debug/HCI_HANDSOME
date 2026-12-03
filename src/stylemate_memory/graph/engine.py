@@ -255,6 +255,7 @@ class GraphEngine:
         intent = deepcopy(state["intent"])
         event = state["event"] or {"type": "explore", "command_id": None}
         intent["event"] = {k: event.get(k) for k in ("type", "command_id", "action")}
+        intent["turn_text"] = str(event.get("chat_text") or event.get("text") or "")[:400]  # ④ variety wording
         intent["pending_error"] = None
         intent["route_question"] = None
         intent["notices"] = []  # this turn's result sentences (code templates, ADR 0022)
