@@ -19,6 +19,7 @@ The state is plain JSON so it can live in the LangGraph checkpoint next to the l
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Iterable, Literal, TypedDict
 
 CONTRACT_VERSION = "study-contract-2"
@@ -190,7 +191,7 @@ def say_price(state: dict[str, Any], *, target_id: str | None, op: str, min_krw:
 
 def say_feeling(state: dict[str, Any], *, target_id: str | None, text: str, quote: str, evidence: Iterable[str] = (),
                 scope: dict[str, str] | None = None, visual: bool = False, required: bool = False,
-                polarity: str = "prefer", en: str | None = None, turn: int = 0) -> str:
+                polarity: str = "prefer", en: str | None = None, turn: int = 0, feature_is_target: bool = False) -> str:
     """An abstract wish ("단정하지만 딱딱하지 않게") or an out-of-PI look ("작은 로고"), kept in the user's words even
     when no PI value fits. L1 records and asks about it; only L2 may rank by it (visual complement).
     en = the model's short English description of how it looks (the L2 image search starts from it); None when
@@ -203,6 +204,8 @@ def say_feeling(state: dict[str, Any], *, target_id: str | None, text: str, quot
     item = _base(state, "req" if required else "pref", target_id=target_id, scope=scope, quote=quote, evidence=evidence,
                  origin="user", turn=turn) | {"kind": kind, "text": text, "polarity": polarity,
                                               "en": en.strip()[:120] if isinstance(en, str) and en.strip() else None}
+    if feature_is_target:item['semantic_explicit_target']=True
+    item = normalize_visual(item)
     state["required_constraints" if required else "confirmed_preferences"].append(item)
     return item["id"]
 
@@ -281,16 +284,146 @@ def correct(state: dict[str, Any], *, target_id: str | None, axis: str, values: 
             required: bool | None = None, turn: int = 0) -> str:
     """An explicit correction ("오버핏은 말고 적당히 여유 있게"): only the same target/axis/scope is replaced.
     Budget, situation and other axes stay. The earlier items are kept as superseded history."""
+    values = list(values)
     old_items = [i for b in ("required_constraints", "confirmed_preferences", "hypotheses")
                  for i in active(state, b, target_id, scope, kind="pi")
-                 if i["axis"] == axis and i["target_id"] == target_id and i.get("scope") == dict(scope or {})]
+                 if i["axis"] == axis and i["target_id"] == target_id and i.get("scope") == dict(scope or {})
+                 and (b == 'hypotheses' or i['polarity'] == polarity or set(i['values']) & set(values))]
     was_required = any(i["id"].startswith("req-") for i in old_items)
     new_id = say(state, target_id=target_id, axis=axis, values=values, polarity=polarity, quote=quote, evidence=evidence,
                  scope=scope, required=was_required if required is None else required, turn=turn)
     for old in old_items:
         if old["status"] == "active":
             old["status"], old["replaced_by"] = "superseded", new_id
+            # A positive correction only retracts overlapping exclusions. "Minimal" cannot erase "avoid Outdoor".
+            remaining = set(old['values']) - set(values)
+            if old['polarity'] != polarity and remaining:
+                say(state, target_id=target_id, axis=axis, values=remaining, polarity=old['polarity'],
+                    quote=old['quote'], evidence=old.get('evidence_refs', []), scope=scope,
+                    required=old['id'].startswith('req-'), turn=old['turn'])
     return new_id
+
+
+def positive_feature(text: str) -> str:
+    """Remove an explicit predicate negation, never an arbitrary '안' substring or a degree qualifier."""
+    text=re.sub(r'([가-힣]+)하지\s*않(?:은|는)\s*',r'\1한 ',text)
+    for before,after in (('많지','많은'),('적지','적은'),('크지','큰'),('작지','작은'),('길지','긴'),('짧지','짧은'),('두껍지','두꺼운'),('얇지','얇은')):
+        text=re.sub(before+r'\s*않(?:은|는)',after,text)
+    text=re.sub(r'스럽지\s*않(?:은|는)', '스러운',text)
+    text=re.sub(r'(튀|띄)지\s*않는\s*',r'\1는 ',text)
+    text=re.sub(r'\s*(?:이|가)?\s*없는\s*(?:디자인|옷|상품|것)?$', '',text)
+    text=re.sub(r'\s*(?:이|가)?\s*없음$', '',text)
+    return text.strip()
+
+
+def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
+    """Repair a duplicated absence operator only when the source does not reject the absent feature itself.
+
+    quote/evidence and an audit copy remain intact. 'I dislike logo-free clothes' must keep its double meaning.
+    """
+    if item.get('kind')!='visual' or item.get('polarity')!='avoid' or item.get('semantic_explicit_target'):return item
+    quote=item.get('quote') or ''
+    if re.search(r'(?:않|없|없이).{0,14}(?:싫|피하|제외|말고|부담|원하지)',quote):return item
+    if re.search(r'반질|번들|광택|윤기|유광|shiny|gloss',quote,re.I) and re.search(r'덜|줄|적|과하|너무|싫|없|않',quote):
+        out=copy.deepcopy(item)
+        out.setdefault('semantic_original',{'text':item.get('text'),'en':item.get('en')})
+        degree = bool(re.search(r'덜|조금|줄|너무|과하|과한',quote))
+        out['text'] = '강한 표면 광택' if degree else '표면 광택'
+        out['en'] = 'a garment with a highly glossy shiny surface' if degree else 'a garment with a glossy shiny surface'
+        return out
+    text=item.get('text') or '';positive=positive_feature(text)
+    en=item.get('en') or '';clean_en=en
+    # A target's English description is affirmative; direction already supplies the absence operator.
+    if positive!=text or re.search(r'없|않|말고|피하|싫|보다|제외',quote):
+        clean_en=re.sub(r'^(?:no|without|not)\s+','',en,flags=re.I)
+        clean_en=re.sub(r'^((?:a|an)\s+)non[- ]',r'\1',clean_en,flags=re.I)
+        clean_en=re.sub(r'\bwith\s+no\s+','with ',clean_en,flags=re.I)
+    if positive==text and clean_en==en:return item
+    out=copy.deepcopy(item)
+    out.setdefault('semantic_original',{'text':text,'en':item.get('en')})
+    out['text'],out['en']=positive,clean_en or None
+    return out
+
+
+def normalize_feature(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get('kind')=='visual':return normalize_visual(item)
+    if item.get('summary') and item.get('verification')!='physical':
+        proxy=dict(item,kind='visual',text=item['summary'])
+        changed=normalize_visual(proxy)
+        if changed!=proxy:
+            out=copy.deepcopy(item)
+            out.setdefault('semantic_original',{'summary':item['summary'],'en':item.get('en')})
+            out['summary'],out['en']=changed['text'],changed['en']
+            if re.search(r'반질|번들|광택|윤기',item.get('quote') or '') and re.search(r'덜|조금|줄|너무|과하',item.get('quote') or ''):
+                out['terms']=[]  # A relative amount cannot be excluded by matching a broad title word.
+            return out
+    return item
+
+
+def feature_summary(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Literal feature families for compact labels and equivalence; no inferred PI or embedding threshold.
+
+    Amount, location, compound wishes and comparison direction stay separate. Unknown prose is left alone.
+    """
+    item=normalize_feature(item)
+    kind=item.get('kind')
+    quote=item.get('quote') or ''
+    text=item.get('text') or item.get('summary') or quote
+    polarity='avoid' if item.get('polarity')=='avoid' else 'prefer'
+    def result(key,label,negative=False):
+        return {'key':key,'label':label,'polarity':('prefer' if polarity=='avoid' else 'avoid') if negative else polarity}
+    if kind=='pi':
+        values=item.get('values') or []
+        if item.get('axis')=='Length' and len(values)==1 and values[0] in ('Short','Cropped'):
+            relative=bool(item.get('relative') or re.search(r'더\s*짧|기장.{0,6}줄',quote))
+            return result(('body_length','shorter' if relative else values[0]),'더 짧은 기장' if relative else ('크롭 기장' if values[0]=='Cropped' else '짧은 기장'))
+        if item.get('axis')=='Tone' and values==['Light']:return result(('tone','light'),'밝은 톤')
+        return None
+    if re.fullmatch(r'군더더기\s*없는\s*(?:클린한|깔끔한)?\s*(?:겉면|표면)',text):
+        return result(('surface','uncluttered'),'깔끔한 표면')
+    # A compound wish is one expression, not a generic 'neat' or 'fuzzy' requirement.
+    if re.search(r'단정|깔끔',text) and re.search(r'복실|보송',text) and re.search(r'경계|만나|조화|하면서|하지만',text) and not re.search(r'덜|더|아주|너무|않|없|약간|살짝|조금',text):
+        return result(('mood_blend','neat_fuzzy'),'단정한 복실함')
+    if re.search(r'털|복실|보송|퍼\s*표면',text):
+        # Do not merge a trim/collar with the whole surface, or none/little/excessive fur with one another.
+        locations=tuple(w for w in ('소매','목','카라','칼라','밑단','안감') if w in text)
+        if re.search(r'과하|과한|과하게|너무\s*(?:많|풍성)|지나치',text):
+            return result(('fur_amount','excess',locations),'과한 털감'+(' · '+'·'.join(locations) if locations else ''))
+        if re.search(r'없는|없이|없음',text):return result(('fur_amount','none',locations),'털 없는 표면')
+        if re.search(r'살짝|약간|조금|가벼운',text):return result(('fur_amount','light',locations),'은은한 털감')
+        if re.fullmatch(r'털\s*(?:옷|소재(?:의)?(?:\s*옷)?(?:을\s*원해요)?)',text.strip()):return result(('fur_look','unspecified'),'털감')
+    if re.search(r'기장|몸판',text) and re.search(r'짧|줄',text) and not re.search(r'소매|팔|아니|않|말고|없이',text):
+        relative=bool(item.get('relative') or re.search(r'더\s*짧|기장.{0,6}줄',text+' '+quote))
+        return result(('body_length','shorter' if relative else 'Short'),'더 짧은 기장' if relative else '짧은 기장')
+    if re.search(r'화려',text) and not re.search(r'색|컬러|톤|광택|단추|로고|소매',text):
+        return result(('ornamentation','flashy'),'화려한 디자인',bool(re.search(r'하지\s*않|않은|않는',text)))
+    if (re.fullmatch(r'밝은(?:\s*톤)?',quote.strip()) and '밝' in text and not re.search(r'않|말고|아니',text)) or text.strip()=='밝은 톤':
+        return result(('tone','light'),'밝은 톤')
+    return None
+
+
+def semantic_key(item: dict[str, Any]) -> tuple:
+    """Conservative equality for retrieval. Evidence rows remain intact for grouped panel edits/history."""
+    import json
+    import re
+    kind = item.get('kind')
+    if kind == 'pi':
+        meaning = (item['axis'], tuple(sorted(item['values'])))
+    elif kind in ('feeling', 'visual'):
+        text = item.get('en') or item.get('text') or ''
+        compact = re.sub(r'[^\w가-힣]', '', text.casefold())
+        # Only single-concept paraphrases; compounds, degrees and polarity are never inferred here.
+        for word in ('빈티지', '미니멀', '스트리트', '페미닌', '단정', '깔끔'):
+            if re.fullmatch(re.escape(word) + r'(?:한|하게|함|한거로|한걸로|한것|스타일)?', compact):
+                compact = word
+        summary=feature_summary(item)
+        meaning = summary['key'] if summary else (compact,)
+    else:
+        meaning = (json.dumps(item.get('price'), sort_keys=True),)
+    summary=feature_summary(item)
+    return (kind, item.get('target_id'), tuple(sorted((item.get('scope') or {}).items())),
+            summary['polarity'] if summary else item.get('polarity', 'prefer'), meaning,
+            json.dumps(item.get('relative'), sort_keys=True), json.dumps(item.get('degree'), sort_keys=True))
 
 
 def extend(state: dict[str, Any], item_id: str, values: Iterable[str], *, quote: str, evidence: Iterable[str] = (),

@@ -15,7 +15,7 @@ os.environ["STYLEMATE_UI"] = "chat"
 
 from stylemate_memory.app import ConsumerService  # noqa: E402
 from stylemate_memory.consumer import make_server  # noqa: E402
-from stylemate_memory.graph import agent as ag, baseline  # noqa: E402
+from stylemate_memory.graph import agent as ag, baseline, conversation  # noqa: E402
 from stylemate_memory.model_io import FakeModelGateway  # noqa: E402
 from stylemate_memory.registry import load_registry  # noqa: E402
 from tests.consumer_browser_fixture import synthetic_image  # noqa: E402
@@ -29,11 +29,26 @@ class ChatScriptGateway(FakeModelGateway):
     agent = True
 
     def complete(self, instructions, payload, schema):
+        if instructions == conversation.REPLY_INSTRUCTIONS:
+            names=' · '.join(p['title'] for p in payload['products'])
+            return {'message':names+'를 비교했어요.\n추정: 현재 목적과 함께 볼 수 있어요.\n확인 필요: 실제 착용감은 확인이 필요해요.'}
         if instructions == baseline.INSTRUCTIONS:
             return super().complete(instructions, payload, schema)
         if instructions in (ag.AGENT_INSTRUCTIONS, ag.STUDY_INSTRUCTIONS):  # L1/L2 use the study core's instructions
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
+            if "너무 화려하기보다" in text:
+                quote='너무 화려하기보다'
+                tools += [tool('add_visual_condition',target_id=None,target='화려하지 않은 디자인',direction='absent',strength='want',quote=quote,en='no busy loud prints or decoration'),
+                          tool('add_impression',target_id=None,quote=quote,content='화려하지 않은 무드',fea=[{'category':'Expressive','subcategory':'Role','tag':'Working professional'}],hypotheses=[],strength='soft',applies=REQUEST,en='a plain understated garment')]
+            if "단정함과 복실함의 경계" in text:
+                quote='단정함과 복실함의 경계'
+                tools += [tool('add_visual_condition',target_id=None,target=quote,direction='present',strength='want',quote=quote,en='a neat silhouette with a soft fuzzy surface'),
+                          tool('add_impression',target_id=None,quote=quote,content='단정함과 복실함이 만나는 경계의 무드를 원해요.',fea=[{'category':'Expressive','subcategory':'Role','tag':'Working professional'}],hypotheses=[],strength='soft',applies=REQUEST,en='a neat jacket with a lightly fuzzy surface')]
+            if "너무 털달린 옷보다" in text:
+                tools.append(tool('add_visual_condition',target_id=None,target='털이 과하게 달린 표면',direction='absent',strength='want',quote='너무 털달린 옷보다',en='an overly shaggy surface'))
+            if "털이 너무 많이 없으면 좋겠어" in text:
+                tools.append(tool('add_visual_condition',target_id=None,target='털이 과하게 많은 표면',direction='absent',strength='want',quote='털이 너무 많이 없으면 좋겠어',en='an excessively fluffy surface'))
             if "밝은 톤으로" in text:
                 tools.append(tool("update_pi", target_id=None, axis="Tone", values=["Light"], polarity="prefer",
                                   strength="soft", quote="밝은 톤", content="밝은 톤", applies=REQUEST, price=None))
@@ -101,6 +116,14 @@ def main():
     if os.environ.get("LUMI_BROWSER_FAKE_VISION") == "1":
         from tests.test_hybrid import fake_vision
         service._graph.vision = fake_vision()
+    original_turn=service._graph.run_turn
+    def checked_turn(*args,**kwargs):
+        try:return original_turn(*args,**kwargs)
+        except Exception:
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            raise
+    service._graph.run_turn=checked_turn
     server = make_server(service, 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

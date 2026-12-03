@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from . import preferences as prefs
+from . import conversation
 from .labels import value_label
 
 
@@ -62,22 +63,16 @@ def begin(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str
 
 def payload(intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
     ids = (intent.get('refinement') or {}).get('product_ids', [])
-    history = []
-    for entry in intent.get('chat', [])[-20:]:
-        text = entry.get('text') or entry.get('answer') or ' '.join(n['text'] for n in entry.get('notices', []) if n.get('text'))
-        if entry.get('ask'):
-            text = entry['ask']['prompt'] + ' ' + str(entry.get('answer') or '')
-        if text:
-            history.append({'role': entry['role'], 'text': text[:800]})
+    history = conversation.history(intent,products)
     state = prefs.ensure(intent)
-    return {'reference_context': reference_context(intent),
-            'reference_products': [{k: p.get(k) for k in ('product_id', 'target_id', 'facts')}
+    return {'session_context':conversation.context(intent,products), 'reference_context': reference_context(intent),
+            'reference_products': [{k: p.get(k) for k in ('product_id', 'target_id', 'title', 'facts')}
                                    for p in products if p['product_id'] in ids],
             'history': history,
             'panel_changes': [e['changes'] for e in intent.get('study_log', []) if e.get('event')=='panel_saved'][-8:],
             'requirements': [{k: r.get(k) for k in ('id', 'target_id', 'dimension', 'quote', 'summary', 'polarity', 'status')}
                              for r in active_requirements(intent)],
-            'preferences': [{k: item.get(k) for k in ('id', 'kind', 'axis', 'values', 'text', 'quote', 'polarity', 'relative')}
+            'preferences': [{k: item.get(k) for k in ('id', 'kind', 'target_id', 'scope', 'axis', 'values', 'text', 'quote', 'polarity', 'relative')}
                             | {'required': bucket == 'required_constraints'}
                             for bucket in ('required_constraints', 'confirmed_preferences')
                             for item in prefs.active(state, bucket)],
@@ -85,6 +80,7 @@ def payload(intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str,
 
 
 def finish(intent: dict[str, Any]) -> None:
+    literal_style_exclusions(intent)
     before = {p['id']: p for p in intent.get('dialogue_before', [])}
     state = prefs.ensure(intent)
     changed = [p for b in ('required_constraints', 'confirmed_preferences') for p in prefs.active(state, b)
@@ -134,7 +130,12 @@ def reference_context(intent: dict[str, Any]) -> dict[str, Any] | None:
 def basis_label(intent: dict[str, Any]) -> str:
     context = intent.get('refinement') or {}
     count = len(context.get('product_ids', []))
-    return ((f'방금 추천한 {count}벌 모두' if context.get('all_members') else f'방금 추천한 {count}벌의 전반적인 특징') if context.get('automatic') else f'선택하신 {count}벌') if count else ''
+    if not count:return ''
+    if context.get('source')=='shortlist':return f'후보함의 {count}벌'
+    if context.get('source')=='named_product':return f'말씀하신 상품 {count}벌'
+    if context.get('source')=='conversation_focus':return f'앞서 기준으로 보신 {count}벌'
+    return (f'방금 추천한 {count}벌 모두' if context.get('all_members') else f'방금 추천한 {count}벌의 전반적인 특징') if context.get('automatic') else f'선택하신 {count}벌'
+
 
 
 def ordinal_fallback(intent: dict[str, Any], text: str) -> list[dict[str, Any]]:
@@ -148,18 +149,43 @@ def relative_allowed(intent: dict[str, Any], product: dict[str, Any]) -> bool:
     scope = {s['key']:s['value'] for s in intent.get('situations',[]) if s['value']!='기타'}
     for bucket in ('required_constraints','confirmed_preferences'):
         for item in prefs.active(prefs.ensure(intent),bucket,product['target_id'],scope,kind='pi'):
+            interval=item.get('degree')
+            if interval and not interval.get('prompts'):
+                value=questions.v3_score(product,item['axis'])
+                if value is None:return False
+                inside=(interval['lower'] is None or value>=interval['lower']) and (interval['upper'] is None or value<=interval['upper'])
+                if inside==(item.get('polarity')=='avoid'):return False
             comparison = item.get('relative')
             if not comparison:
                 continue
             value = questions.v3_score(product,item['axis'])
-            if value is None or (value-comparison['base'])*comparison['direction'] <= 1e-7:
-                return False
+            if value is None:return False
+            matches=(value-comparison['base'])*comparison['direction'] > 1e-7
+            if matches==(item.get('polarity')=='avoid'):return False
     return True
 
 
 def results_first(intent: dict[str, Any]) -> bool:
     return bool(intent.get('reference_turn') or intent.get('explore_direction')
                 or (intent.get('dialogue_was_started') and (intent.get('requirement_turn') or intent.get('turn_changes'))))
+
+
+def literal_style_exclusions(intent: dict[str, Any]) -> None:
+    """Protect named rejections if a model omits them. Never infer an exclusion from an occasion alone."""
+    if intent.get('condition') not in ('L1','L2'):return
+    text=(intent.get('chat_in') or {}).get('text') or ''
+    aliases={'Outdoor':r'등산복|아웃도어', 'Sporty':r'운동복|스포티|스포츠웨어',
+             'Casual':r'캐주얼', 'Street':r'스트릿|스트리트'}
+    state=prefs.ensure(intent)
+    for clause in re.split(r'[,.;!?。\n]|그리고|하지만|그런데',text):
+        if not re.search(r'싫|말고|말아|제외|피하|부담|추천하지|아니',clause) or re.search(r'싫지\s*않|피하지\s*않|아니면|아니어도',clause):continue
+        for value,pattern in aliases.items():
+            if not re.search(pattern,clause):continue
+            exists=any(p.get('axis')=='Style' and value in p.get('values',[]) and p.get('polarity')=='avoid'
+                       for b in ('required_constraints','confirmed_preferences') for p in prefs.active(state,b))
+            if not exists:
+                prefs.say(state,target_id=None,axis='Style',values=[value],polarity='avoid',quote=clause.strip(),
+                          evidence=['literal-style:'+str(intent.get('turn',0))],turn=intent.get('turn',0))
 
 
 def affinity(intent: dict[str, Any], products: list[dict[str, Any]], tid: str):
@@ -183,6 +209,8 @@ _DIMENSIONS = {
     'garment_type': ('Type',), 'type': ('Type',), 'color': ('Color',), 'colour': ('Color',),
     'pattern': ('Pattern',), 'detail': ('Detail',), 'texture': ('Texture',),
     'fabric_structure': ('Texture',), 'fabric': ('Fabric',), 'material': ('Fabric',),
+    'surface_gloss': ('Texture',), 'surface_texture': ('Texture',),
+    'button_visibility': (), 'button_size': (),
     'style': ('Style',), 'fit': ('Fit',), 'tone': ('Tone',), 'weight': ('Weight',),
     'body_length': ('Length',), 'length': ('Length',), 'silhouette': ('Silhouette',),
     # No current PI value describes neckline shape, sleeve measurements or logo size.
@@ -212,8 +240,50 @@ def related(row: dict[str, Any], item: dict[str, Any], *, pi: bool = False) -> b
     return True
 
 
+def concrete_reading_axes(quote: str) -> set[str] | None:
+    """A local feature is not permission to infer every correlated attribute in its look-alikes."""
+    axes = set()
+    concrete = False
+    for pattern, allowed in (
+        (r'반질|번들|광택|윤기|유광|무광|매트|gloss|shiny|matte', {'Texture'}),
+        (r'표면|보풀|털감|복슬|복실|짜임|니트\s*소재|질감', {'Texture'}),
+        (r'단추.{0,12}(?:크기|작|크|두드러|눈에|튀)|(?:작은|큰)\s*단추', set()),
+        (r'소매.{0,12}(?:길|짧|기장)|네크라인|목선|브이넥|브이\s*넥|터틀넥|목폴라|모크넥', set()),
+        (r'몸판|총장|크롭|옷\s*기장', {'Length'}),
+        (r'패턴|무늬|스트라이프|체크무늬', {'Pattern'}),
+        (r'나일론|코튼|린넨|원단|소재', {'Fabric','Texture'}),
+    ):
+        if re.search(pattern, quote, re.I):
+            axes.update(allowed); concrete = True
+    if not concrete:
+        return None
+    # Preserve explicitly combined requests; "느낌" alone does not authorize a Style guess.
+    if re.search(r'미니멀|캐주얼|빈티지|스트리트|스트릿|페미닌|스포티|클래식|프레피|스타일.{0,8}(?:유지|그대로)',quote,re.I):axes.add('Style')
+    if re.search(r'재킷|자켓|코트|셔츠|가디건|블루종|패딩|블레이저',quote):axes.add('Type')
+    if re.search(r'색감|색상|베이지|아이보리|네이비|검정|흰색|회색',quote):axes.update(('Color','Tone'))
+    if re.search(r'핏|실루엣',quote):axes.update(('Fit','Silhouette'))
+    return axes
+
+
+def reading_axes(intent: dict[str, Any], quote: str) -> set[str] | None:
+    if not quote.strip():
+        return None
+    direct = concrete_reading_axes(quote)
+    if direct is not None:
+        return direct
+    local = {'surface_gloss','surface_texture','fabric_structure','fabric_opacity','neckline',
+             'sleeve_length','body_length','button_visibility','button_size','logo_size'}
+    rows = [r for r in active_requirements(intent) if r['quote'] and
+            (quote in r['quote'] or r['quote'] in quote) and r['dimension'].casefold() in local]
+    return set().union(*(requirement_axes(r) for r in rows)) if rows else None
+
+
 def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, Any]) -> str | None:
     """Reject known coarse substitutions; schema membership alone is not semantic equivalence."""
+    if axis=='Detail' and 'Buttons' in values and re.search(r'눈에|튀|작은|작게|두드러|은은|덜|적당',quote):
+        return 'button_visibility_not_presence'
+    if axis in ('Texture','Fabric') and set(values)&{'Fuzzy','Fur','Shearling'} and re.search(r'너무|과하|과한|적당|덜|살짝|많이|조금',quote):
+        return 'fur_degree_not_absence'
     if axis == 'Detail' and 'Collar' in values and re.search(
             r'브이넥|브이\s*넥|[vV]\s*[- ]?넥|v[- ]?neck|라운드넥|크루넥|목폴라|터틀넥|모크넥|하프\s*폴라', quote, re.I):
         if not re.search(r'(?:칼라|카라|옷깃)\s*(?:는\s*|가\s*)?(?:없|빼|제외)|collarless|without\s+(?:a\s+)?collar', quote, re.I):
@@ -228,6 +298,9 @@ def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, An
         non_solid = set((pi.get(axis) or {}).get('values') or []) - {'Solid', 'Dot'}
         if not named and not (set(values) >= non_solid or (values == ['Solid'] and re.search(r'무지|solid', quote, re.I))):
             return 'pattern_not_named'
+    allowed = concrete_reading_axes(quote)
+    if allowed is not None and axis not in allowed:
+        return 'attribute_outside_request'
     return None
 
 
@@ -236,12 +309,41 @@ def repair_mappings(intent: dict[str, Any], dictionary: dict[str, Any]) -> None:
     state = intent.get('preferences')
     if not state:
         return
+    for bucket in prefs.BUCKETS:
+        for item in state[bucket]:
+            if item.get('replaced_by') == 'semantic-repair':
+                item['replaced_by'] = None
+    for bucket in ('required_constraints','confirmed_preferences'):
+        for item in prefs.active(state,bucket,kind='visual'):
+            normalized=prefs.normalize_visual(item)
+            if normalized!=item:
+                item.update(normalized)
+                intent.setdefault('question_log',[]).append({'event':'semantic_repair','turn':intent.get('turn',0),
+                    'preference_id':item['id'],'reason':'duplicated_negation'})
+    for row in active_requirements(intent):
+        normalized=prefs.normalize_feature(row)
+        if normalized!=row:row.update(normalized)
+    for item in prefs.active(state, 'hypotheses', kind='pi'):
+        allowed = reading_axes(intent, item.get('quote') or '')
+        if allowed is not None and item['axis'] not in allowed:
+            item['status'], item['replaced_by'] = 'superseded', None
+            intent.setdefault('question_log', []).append({'event':'semantic_repair','turn':intent.get('turn',0),
+                'preference_id':item['id'],'reason':'attribute_outside_request'})
+    for item in prefs.active(state, 'confirmed_preferences', kind='feeling'):
+        if item.get('semantic_explicit_target') or any(ref.startswith(('panel:','obs-')) for ref in item.get('evidence_refs', [])):
+            continue
+        quote = item.get('quote') or ''
+        if concrete_reading_axes(quote) == {'Texture'} and re.search(r'반질|번들|광택|윤기',quote) and re.search(r'덜|줄|않|없',quote):
+            item.setdefault('semantic_original', {'text':item.get('text'),'en':item.get('en')})
+            item['text'], item['en'] = '광택이 덜한 표면감', 'a garment with a low sheen matte surface'
     for bucket in ('required_constraints', 'confirmed_preferences'):
         for item in prefs.active(state, bucket, kind='pi'):
             issue = pi_semantic_issue(item['axis'], item['values'], item.get('quote', ''), dictionary)
             if not issue:
                 continue
-            item['status'], item['replaced_by'] = 'superseded', 'semantic-repair'
+            if issue=='attribute_outside_request' and any(ref.startswith(('obs-','hyp-','panel:')) for ref in item.get('evidence_refs', [])):
+                continue  # An explicit confirmation/edit belongs to the user, not the image correlation.
+            item['status'], item['replaced_by'] = 'superseded', None
             intent.setdefault('question_log', []).append({'event': 'semantic_repair', 'turn': intent.get('turn', 0),
                                                          'preference_id': item['id'], 'reason': issue})
             for row in active_requirements(intent):
@@ -253,7 +355,7 @@ def repair_mappings(intent: dict[str, Any], dictionary: dict[str, Any]) -> None:
 
 def explain(intent: dict[str, Any]) -> None:
     """Describe applied state and returned candidates, never 'only changed X' without checking invariants."""
-    if intent.get('event', {}).get('type') == 'save':
+    if intent.get('interaction_only') or intent.get('event', {}).get('type') == 'save':
         return
     if intent.get('outcome') == 'question' and intent.get('route_question'):
         return
@@ -338,48 +440,58 @@ _RESPONSE_AXIS = {'Type':'종류','Color':'색상','Tone':'톤','Fit':'핏','Pat
 
 
 def reply_outline(intent, cards, requirements, changes):
-    """Turn-level explanation only: summarize actual processing, with uncertainty separate from facts."""
-    sections = {'반영한 내용': [], '추정': [], '확인할 점': []}
+    """A compact account of the user's direction, never a catalog/debug report."""
+    sections = {'비교 기준': [], '반영한 내용': [], '고른 이유': []}
     def add(group, text):
         if text and text not in sections[group]:
             sections[group].append(text)
     def values(axis, vals):
         words = [value_label(axis,v) for v in vals]
         return ' · '.join(words[:2]) + (f' 등 {len(words)}가지' if len(words)>3 else (' · '+words[2] if len(words)==3 else ''))
+    def particle(text, pair):
+        char = text[-1:] or ' '
+        final = 0xac00 <= ord(char) <= 0xd7a3 and (ord(char)-0xac00)%28
+        return text + pair[0 if final else 1]
     for change in changes:
-        text = _RESPONSE_AXIS.get(change['axis'],change['axis']) + ': ' + values(change['axis'],change['values'])
-        add('반영한 내용',text + (' 제외' if change.get('polarity')=='avoid' else ''))
+        rows = [r for r in requirements if r.get('quote') and related(r,change,pi=True)]
+        if rows and all(r.get('status') in ('unverified','pending','partial') or
+                        r.get('candidate_count') and r.get('pi_matches') == 0 for r in rows):
+            continue
+        name = '색감' if change['axis']=='Tone' else _RESPONSE_AXIS.get(change['axis'],change['axis'])
+        text = name + ': ' + values(change['axis'],change['values'])
+        add('반영한 내용',particle(text,('은','는')) + ' 피하는 방향' if change.get('polarity')=='avoid'
+            else particle(text,('을','를')) + ' 우선했어요')
+    details = []
     for row in requirements:
         title = re.sub(r'^지금\s*보이는\s*','',row['summary']).strip()
         status = row['status']
-        if status == 'applied':
-            if not any(related(row,c,pi=True) for c in changes):
-                add('반영한 내용',title)
+        quote = row.get('quote') or ''
+        if quote and quote not in details: details.append(quote)
+        if row.get('polarity')=='retain' or status=='retained':
+            continue  # Keep the user's wish in state; do not pad the reply with a generic method sentence.
+        elif status == 'applied':
             count,total=row.get('pi_matches'),row.get('candidate_count')
-            if count is not None and total and count < total:
-                add('확인할 점',f'{title}: 등록 속성을 맞춘 후보는 {total}벌 중 {count}벌이에요.')
-        elif status == 'catalog':
-            add('반영한 내용',title)
-            add('확인할 점','상품명에 표시되지 않은 특징은 유무를 확인하지 못했어요.' if row['polarity']=='avoid'
-                else '상품명에서 확인되는 표현을 우선 참고했어요.')
-        elif status in ('tentative','visual_estimate'):
-            add('추정',title + (' — 사진 유사도로 참고했어요.' if status=='visual_estimate' else ''))
+            if total and count == 0:
+                add('반영한 내용',title + ' — 이번에는 원하신 방향에 맞는 후보를 찾지 못했어요')
+            elif not row.get('quote') or not any(related(row,c,pi=True) for c in changes):
+                add('반영한 내용',title)
+        elif status in ('catalog','tentative','visual_estimate'):
+            if row['polarity']=='avoid':
+                title = re.sub(r'^(?:피하기|제외)\s*:\s*|\s*(?:제외|싫음)$','',title).strip()
+                add('반영한 내용',particle(title,('은','는')) + ' 피하는 방향으로 찾았어요')
+            else:
+                add('반영한 내용',title)
             if status=='visual_estimate' and not row.get('visual_matches'):
-                add('확인할 점','이번 후보에서 요청한 모습과 충분히 가까운 옷은 찾지 못했어요.')
-        elif status in ('unverified','partial'):
-            add('확인할 점',title + ' — 상품 정보로 확인하지 못했어요.')
-        elif status == 'pending':
-            add('확인할 점',title + ' — 아직 추천에 반영하지 못했어요.')
+                add('고른 이유',title + ' — 원하신 모습과 꼭 맞는 후보는 아직 찾기 어려웠어요')
+        elif status in ('unverified','partial','pending'):
+            add('반영한 내용',title + ' — 원하신 정도까지 맞추지는 못했어요')
         elif status == 'exploring':
-            add('반영한 내용','필수 조건을 유지하며 다른 스타일·종류를 찾아봤어요.')
-        elif status == 'retained':
-            add('반영한 내용','선택한 옷의 분위기를 참고했어요.')
-    prefix = (basis_label(intent) + '을 기준으로 ' if (intent.get('refinement') or {}).get('automatic') else '선택하신 옷을 참고해 ') if intent.get('reference_turn') else '말씀하신 내용을 참고해 '
-    summary = prefix + ('다시 골랐어요.' if cards else '찾았지만, 새 후보를 찾지 못했어요.')
-    groups = [{'title':title,'items':items} for title,items in sections.items() if items]
+            add('반영한 내용','꼭 지킬 조건은 유지하며 다른 디자인을 찾아봤어요')
     if intent.get('refinement'):
-        groups.insert(0,{'title':'비교 기준','items':[basis_label(intent)]})
-    return {'summary':summary,'sections':groups}
+        add('비교 기준',basis_label(intent))
+    summary = '말씀하신 방향으로 다시 골랐어요.' if cards else '말씀하신 방향에 맞는 새 후보를 아직 찾지 못했어요.'
+    return {'summary':summary,'sections':[{'title':title,'items':items[:2]} for title,items in sections.items() if items],
+            'details':details[:3]}
 
 
 def active_requirements(intent: dict[str, Any]) -> list[dict[str, Any]]:
@@ -408,8 +520,8 @@ def record_requirements(intent: dict[str, Any], out: dict[str, Any], evidence: l
         rows.append({'target_id': a.get('target_id'), 'quote': quote,
                      'dimension': a.get('axis') or ('style' if c['name'] == 'add_impression' else a.get('target', c['name'])),
                      'summary': ('·'.join(value_label(a['axis'], v) for v in a.get('values', []))
-                                 if a.get('axis') and a.get('values') else quote),
-                     'polarity': a.get('polarity', 'prefer'),
+                                 if a.get('axis') and a.get('values') else a.get('target') if c['name']=='add_visual_condition' else quote),
+                     'polarity': ('avoid' if a.get('direction')=='absent' else 'prefer') if c['name']=='add_visual_condition' else a.get('polarity', 'prefer'),
                      'verification': 'conversation', 'terms': [], 'en': a.get('en')})
     # Character coverage keeps an unhandled second clause visible even when one substring was interpreted.
     for span in evidence:
@@ -428,6 +540,7 @@ def record_requirements(intent: dict[str, Any], out: dict[str, Any], evidence: l
                          'summary': '“' + part[:120] + '”', 'polarity': 'prefer',
                          'verification': 'conversation', 'terms': [], 'en': None})
     for row in rows:
+        row=prefs.normalize_feature(row)
         if row['target_id'] is None and len(intent.get('targets', [])) == 1:
             row = dict(row, target_id=intent['targets'][0]['target_id'])
         key = (row['target_id'], row['dimension'])

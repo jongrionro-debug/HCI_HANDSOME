@@ -751,8 +751,15 @@ class GridFeedbackUI(TypedDict):
     liked: NotRequired[dict[str, list[str]]]  # selected candidate ID -> PI axes the user liked on that image
 
 
+class ProductActionUI(TypedDict):
+    op: Literal["product_action"]
+    operation: Literal["save", "unsave", "request"]
+    product_ids: list[str]
+    text: str | None
+
+
 class PanelEditUI(TypedDict):
-    operation: Literal["confirm", "remove", "required", "optional", "replace"]
+    operation: Literal["confirm", "remove", "required", "optional", "replace", "prefer", "avoid", "place"]
     value: str | None
 
 
@@ -791,7 +798,7 @@ class GraphSummaryUI(TypedDict):
 
 
 UIAction = (StartRequestUI | SimpleUI | RetryExtractionUI | ReviewUI | RespondReviewUI | RespondComparisonUI
-            | FeedbackAction | SelectFinalAction | GridFeedbackUI | AdjustIntentUI | GraphSummaryUI)
+            | FeedbackAction | SelectFinalAction | GridFeedbackUI | ProductActionUI | AdjustIntentUI | GraphSummaryUI)
 
 
 class ConsumerCommand(TypedDict):

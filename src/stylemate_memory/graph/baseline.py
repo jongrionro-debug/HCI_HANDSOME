@@ -11,6 +11,7 @@ from typing import Any
 from ..errors import StyleMateError
 from ..model_io import _nullable, _object, _string
 from . import grid
+from . import conversation
 
 VERSION = 'shopping-agent-v2'
 MAX_STEPS = 6
@@ -25,7 +26,7 @@ Keep the original occasion, garment, any user-stated budget and unrelated wishes
 reference_context marks the subject: explicit selection wins; latest_grid means a relative request with no
 selection refers to ALL latest recommendations as a group. Compare their overall appearance, not an arbitrary
 single item; with all_members=true the user explicitly means beyond every reference. These references are
-comparison data, never likes, picks or shortlist saves. Do not use older grids or a shortlist as an implicit subject.
+comparison data, never likes, picks or shortlist saves. session_context includes the original purpose, current focus and actual prior photo actions. Use it to resolve short follow-ups; preserve every unrelated wish. Do not use older grids or a shortlist as an implicit subject.
 request_reference_ids are the subject of "this/these" in the current user message. Preserve their
 non-edited overall look softly, obey explicit invariants, and address every requested change. Explain actual
 matches and uncertainties in the per-product reason. Label a guessed preference as 추정; do not present
@@ -33,8 +34,8 @@ it as something the user confirmed, without claiming other attributes stayed ide
 Treat each independent clause in the latest message separately (praise/keep, avoid, requested change,
 uncertain physical detail, exploration), then combine them with the retained conversation wishes. A sleeve request
 and a body-length request are different requirements. Before finish, check every latest clause against actual
-searched/inspected products. message must explain what was applied, what is a tentative reading, and what
-could not be verified. Photos cannot prove opacity, exact sleeve length on the user, comfort or fabric firmness.
+searched/inspected products. message must explain the requested changes and concrete reasons for these clothes.
+Never present inferred taste as a user-confirmed wish. Photos cannot prove opacity, exact sleeve length on the user, comfort or fabric firmness.
 Do not quietly drop unsupported requests or claim only one attribute changed. Keep unknown wishes in summary.
 For another-feeling requests, keep mandatory conditions and show different garment/style/silhouette directions
 before asking a generic preference question. Do not substitute an earlier vague "멋있게" for a newer "힙하게".
@@ -42,13 +43,24 @@ A broad feature is not proof of a specific one: a collar is not necessarily V-ne
 patterned. Preserve negation in both search and explanation (shirt avoidance means exclude shirts).
 Use exact title evidence and inspected photos when available; keep unknown details explicit. Never say
 all products satisfy a request merely because they share an unrelated broad category.
-Write message as a short natural opening sentence, then only relevant short lines prefixed 반영:, 추정:, 확인 필요:.
+Write message as a short natural opening sentence, then only relevant brief lines prefixed 비교 기준:, 반영한 내용:, 고른 이유:.
+Use at most two points per line. Explain the user's clothing direction in everyday Korean, not implementation
+or catalog verification. Never mention PI/FEA/embeddings or say a title lacks evidence. Do not add a separate
+확인 필요/확인할 점 section. When a request could not actually be matched, say that briefly with its direction
+under 반영한 내용; never claim it was satisfied. 고른 이유 should describe concrete visible features or actual
+differences. Omit unsupported reasons and generic filler like "사진에서 보이는 느낌을 참고했어요", "어울릴 것
+같아 참고했어요", or routine "(추정)" markers. Do not fill empty sections just to include all three headings.
+Less shiny is a surface finish request, not permission to infer Minimal style, roughness or another color.
 Omit empty sections. Do not repeat the full request, list the same colors twice or repeat match counts per item.
 Put shared rationale once in message; each product reason should give its specific difference or caveat.
 The shortlist is STORAGE ONLY. Never infer likes/dislikes from saving/removing items. Only explicit feedback
 or reference requests express preference. Address the current request before an unrelated follow-up question.
 interaction distinguishes current picks, the entire shortlist, similar-reference images and ordinary browsing.
 Picks do not prove why the item was liked. Similar references are not picks and must not enter the shortlist.
+With continuation=true, the user only wants the next page of this search. Keep previous_summary and every
+existing wish. Reuse continuation_searches exactly (offset may paginate), inspect and compare NEW photos,
+and finish with question=null. Do not broaden the query, reinterpret preferences or start a clarification.
+Return fewer or zero products if this same search has no more suitable candidates.
 
 The study does not solicit a budget. Do not ask about budget, price range or spending limits.
 Price information and optional price filters remain available. Never invent a budget or price condition.
@@ -259,17 +271,17 @@ def payload(intent: dict[str, Any], event: dict[str, Any], products: list[dict[s
     disliked = set((event.get('grid') or {}).get('dislikes') or [])
     rejected = list(dict.fromkeys(old.get('rejected_ids', []) +
                                  [c['product_id'] for c in last if c['candidate_id'] in disliked]))
-    references = list(dict.fromkeys([c['product_id'] for c in last] + similar + requested))
+    references = list(dict.fromkeys([c['product_id'] for c in last] + similar + requested + shortlisted))
     revisit = not similar and not re.search(r'비슷|유사|새로운|새\s*상품|다른\s*(?:옷|상품)', text) and bool(re.search(
         r'(?:아까|이전|처음|첫\s*후보|후보함|담았).{0,35}(?:다시|비교|보여|추천)|다시.{0,8}비교|'
         r'(?:다시).{0,15}(?:이전|아까|처음|후보함)|(?:revisit|compare.*(?:earlier|previous)|show.*again)', text, re.I))
     if revisit:
         references = list(dict.fromkeys(references + shortlisted))
-    kind = ('similar' if similar else 'another_direction' if (event.get('grid') or {}).get('all_bad')
+    kind = ('continue' if intent.get('browse_more') else 'similar' if similar else 'another_direction' if (event.get('grid') or {}).get('all_bad')
             else 'pick_and_more' if picked else 'start' if event.get('start')
             else 'text' if text else 'more')
     return {'garments': [t['garment_type'] for t in intent['targets']], 'gender': intent.get('gender'),
-            'previous_summary': old.get('summary'), 'history': chat, 'text': text, 'request_texts': notes,
+            'previous_summary': old.get('summary'), 'session_context':conversation.context(intent,products), 'history': conversation.history(intent,products), 'text': text, 'request_texts': notes,
             'event': event.get('type'), 'another_direction': kind == 'another_direction',
             'picked_ids': picked, 'shortlisted_ids': shortlisted, 'similar_ids': similar,
             'request_reference_ids': requested,
@@ -329,6 +341,16 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
     by_id = {p['product_id']: p for p in all_pool if p['product_id'] not in rejected}
     blocked = set(shown) | set(context['shortlisted_ids']) | set(context['picked_ids']) | set(context['similar_ids']) | set(rejected)
     available = grid.fresh_products(all_pool, intent, exclude_ids=blocked)
+    continuing = bool(intent.get('browse_more'))
+    old = intent.get('baseline') or {}
+    searches = old.get('searches', []) if continuing else []
+    if continuing and not searches:
+        # Compatibility with already-open B conversations from before search recipes were persisted.
+        for entry in reversed(intent.get('question_log', [])):
+            if entry.get('event') == 'baseline_tool' and entry.get('tool') == 'search':
+                searches = [{k: entry.get(k) for k in ('query', 'min_price', 'max_price')}]
+                break
+    context |= {'continuation': continuing, 'continuation_searches': searches}
     fresh_ids = {p['product_id'] for p in available}
     known = {p['product_id'] for p in context['references']} & set(by_id)
     if context['interaction']['revisit_allowed']:
@@ -336,6 +358,8 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
     allowed = fresh_ids | (known if context['interaction']['revisit_allowed'] else set())
     budget = dict(context['active_budget'])
     context['new_candidate_count'] = sum(_price_ok(p, budget) for p in available)
+    if continuing and searches and not any(search(available, recipe | {'offset': 0})['total'] for recipe in searches):
+        return old | {'recommendations': [], 'question': None, 'message': None, 'inspected_ids': []}
     retrieved, inspected, images, results = set(), set(), {}, []
     for step in range(MAX_STEPS):
         data = context | {'active_budget': dict(budget), 'step': step + 1, 'steps_remaining': MAX_STEPS - step,
@@ -353,6 +377,10 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
         if _asks_budget(action['question']) or _asks_budget(action['message']):
             results.append({'tool': 'error', 'message': 'Budget/price questions are outside this study. Ask about clothing needs or proceed with recommendations.'})
             log({'event': 'baseline_question_rejected', 'reason': 'budget_not_collected'})
+            continue
+        if continuing and (action['question'] or action['budget_update'] is not None):
+            results.append({'tool': 'error', 'message': 'Continuation only: keep existing wishes and budget, question=null, budget_update=null. Show the next new candidates or finish with a shortage.'})
+            log({'event': 'baseline_question_rejected', 'reason': 'continuation_only'})
             continue
         update = action['budget_update']
         if update is not None:
@@ -385,14 +413,23 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
                 log({'event': 'baseline_tool_rejected', 'tool': 'finish',
                      'product_ids': [r['product_id'] for r in recs], 'valid_inspected_ids': sorted(valid_choices)})
                 continue
-            return {'version': VERSION, 'summary': action['summary'].strip(), 'message': action['message'],
+            chosen_ids = {r['product_id'] for r in recs}
+            recipes = searches if continuing and searches else [
+                {k: r.get(k) for k in ('query', 'min_price', 'max_price')} for r in results if r.get('tool') == 'search'
+                and (not recs or any(p['product_id'] in chosen_ids for p in r.get('products', [])))]
+            return {'version': VERSION, 'summary': old['summary'] if continuing and old.get('summary') else action['summary'].strip(), 'message': action['message'],
                     'recommendations': recs, 'question': action['question'], 'inspected_ids': sorted(inspected),
+                    'searches': recipes,
                     'budget': budget, 'request_texts': context['request_texts'],
                     'shown_ids': list(dict.fromkeys(shown + [r['product_id'] for r in recs])),
                     'rejected_ids': rejected}
         if step == MAX_STEPS - 1:
             break
         if kind == 'search':
+            if continuing and searches and not any(all((action | bounds).get(k) == recipe.get(k) for k in ('query', 'min_price', 'max_price')) for recipe in searches):
+                results.append({'tool': 'error', 'message': 'Keep the existing search direction. Reuse continuation_searches exactly; only offset may change.'})
+                log({'event': 'baseline_tool_rejected', 'tool': 'search', 'reason': 'continuation_query_changed'})
+                continue
             result = search(available, action | bounds)
             retrieved.update(p['product_id'] for p in result['products'])
             results.append({'tool': 'search', 'query': action['query'], **bounds, **result})
@@ -430,5 +467,5 @@ def plan(products: list[dict[str, Any]], intent: dict[str, Any]) -> dict[str, An
         raise StyleMateError('context_blocked', '새 B 대화를 시작하거나 원하는 옷을 다시 말씀해 주세요.')
     views = {p['product_id']: p for p in _pool(products, intent)}
     cards = [dict(views[r['product_id']], slot='converge', facts={}, v3=None) for r in state['recommendations'] if r['product_id'] in views]
-    return {'status': 'results' if cards else 'question', 'cards': cards, 'exposures': {},
+    return {'status': 'results' if cards else 'no_results' if intent.get('browse_more') else 'question', 'cards': cards, 'exposures': {},
             'pool_sizes': {}, 'shortage': bool(cards) and len(cards) < grid.grid_size()}

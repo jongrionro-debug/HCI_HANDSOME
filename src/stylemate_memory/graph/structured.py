@@ -18,6 +18,8 @@ LUMI profile is moved onto this core.
 from __future__ import annotations
 
 from typing import Any, Callable
+import hashlib
+import json
 
 from . import dialogue
 from . import grid as grid_plan
@@ -150,6 +152,10 @@ def absorb_hypotheses(intent: dict[str, Any], hypotheses: list[dict[str, Any]], 
             continue
         fea_ref = _feeling_ref(intent, list(hyp.get("fea_keys") or []))
         feeling = prefs.find(state, fea_ref)[1] if fea_ref else {}
+        allowed = dialogue.reading_axes(intent, feeling.get('quote') or hyp.get('quote') or '')
+        if allowed is not None and hyp['axis'] not in allowed:
+            _log(intent, 'reading_rejected', axis=hyp['axis'], reason='attribute_outside_request')
+            continue
         try:  # a reading lives in the scope of the words it reads
             item_id = prefs.suppose(state, target_id=hyp["target_id"], axis=hyp["axis"], values=hyp["values"],
                                     source=source, evidence=list(hyp.get("fea_keys") or []), fea_ref=fea_ref,
@@ -301,6 +307,7 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
     exposures: dict[str, list[dict[str, str]]] = {}
     pool_sizes: dict[str, int] = {}
     logged = []
+    continuation_queues = {}
     for target in targets:
         tid = target["target_id"]
         members = (anchor.get("group") or [anchor]) if anchor and anchor["target_id"] == tid else []
@@ -317,8 +324,9 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
                                            requirement_priority=lambda p: dialogue.requirement_priority(intent, p),
                                            different_from=intent.get("previous_grid_facts", []) if intent.get("explore_direction") else None,
                                            focus_axes=[c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")],
-                                           explore_hypotheses=not dialogue.results_first(intent), visual=hooks.get("visual"), affinity=None if hooks.get("reference") else dialogue.affinity(intent, products, tid), within=hooks.get("within"),
+                                           explore_hypotheses=not intent.get('browse_more') and not dialogue.results_first(intent), visual=hooks.get("visual"), affinity=None if hooks.get("reference") else dialogue.affinity(intent, products, tid), within=hooks.get("within"),
                                            reference=reference, similar=similar if reference else None)
+        continuation_queues[tid] = result['continuation_ids']
         tested = prefs.find(state, result["hypothesis"])[1] if result["hypothesis"] else None
         exposures[tid] = [{"axis": tested["axis"], "value": v} for v in tested["values"]] if tested else []
         for card in result["cards"]:
@@ -330,7 +338,37 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
         _log(intent, "study_plan", target_id=tid, pool=len(passing), dropped=result["dropped"],
              hypothesis=result["hypothesis"], similar=sorted(member_ids), cards=logged[-len(result["cards"]):])
     return {"status": "results" if cards else "no_results", "cards": cards, "exposures": exposures,
-            "pool_sizes": pool_sizes, "shortage": len(cards) < grid_plan.grid_size()}
+            "pool_sizes": pool_sizes, "shortage": len(cards) < grid_plan.grid_size(),
+            "continuation_queues": continuation_queues}
+
+
+def search_key(intent: dict[str, Any]) -> str:
+    """Silent panel edits invalidate the queue; viewing/saving products does not express a preference."""
+    data = {k: intent.get(k) for k in ('situations', 'targets', 'gender', 'hidden')}
+    state = intent.get('preferences') or {}
+    data['preferences'] = {k: state.get(k) for k in ('required_constraints', 'confirmed_preferences', 'hypotheses')}
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def remember_search(intent: dict[str, Any], plan: dict[str, Any]) -> None:
+    intent['browse_search'] = {'key': search_key(intent), 'queues': plan.get('continuation_queues', {})}
+
+
+def continue_search(intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any] | None:
+    saved = intent.get('browse_search')
+    if not saved or saved.get('key') != search_key(intent):
+        return None
+    targets, size = intent['targets'], grid_plan.grid_size()
+    fresh = {p['product_id']: p for p in grid_plan.fresh_products(products, intent)}
+    cards, pools = [], {}
+    for n, target in enumerate(targets):
+        tid = target['target_id']
+        pool = [fresh[pid] for pid in saved['queues'].get(tid, []) if pid in fresh and fresh[pid]['target_id'] == tid]
+        pools[tid] = len(pool)
+        quota = size // len(targets) + (n < size % len(targets))
+        cards.extend(dict(p, slot='main') for p in pool[:quota])
+    return {'status': 'results' if cards else 'no_results', 'cards': cards, 'exposures': {},
+            'pool_sizes': pools, 'shortage': len(cards) < size}
 
 
 def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | None:
@@ -350,7 +388,7 @@ def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | No
             relative = any(ref.startswith("product:") for ref in item["evidence_refs"])
             label = value_label(item['axis'], value)
             from_panel = any(ref.startswith('panel:') for ref in item['evidence_refs'])
-            stated.append(f"패널에서 지정하신 {label}" if from_panel else f"수정 요청을 {label}으로 해석" if relative else f"{'확인하신' if answered else '말씀하신'} {label}")
+            stated.append(f"고르신 {label}" if from_panel else f"원하신 {label}" if relative else f"{'고르신' if answered else '말씀하신'} {label}")
     tentative = []
     moods = prefs.active(state, "confirmed_preferences", tid, sc, kind="feeling")
     latest_mood_turn = max((m["turn"] for m in moods), default=0)
@@ -362,20 +400,16 @@ def why(intent: dict[str, Any], card: dict[str, Any], similar: bool) -> str | No
             continue
         feeling = prefs.find(state, hyp["fea_ref"])[1] if hyp.get("fea_ref") else None
         quote = feeling.get("quote") if feeling else hyp.get("quote")
-        if quote:
-            tentative.append(f"‘{quote}’ 표현을 {value_label(hyp['axis'], value)}로 해석 · 추정")
-        elif hyp.get("source") in ("common_pi", "siglip_style"):
-            tentative.append(f"선택하신 옷에서 {value_label(hyp['axis'], value)} 취향을 추정")
-    note = (intent.get("study_visual") or {}).get(tid) or {}
-    if not tentative and card["product_id"] in note.get("top", []):
-        tentative.append(f"‘{note['quote']}’ 느낌과 사진이 가까워요 · 추정" if note.get("quote") else "선택하신 사진과 분위기가 가까워요 · 추정")
+        allowed = dialogue.reading_axes(intent, quote or '')
+        if allowed is not None and hyp['axis'] not in allowed:
+            continue
+        # Name an attribute this card actually has, without asserting the user confirmed the hypothesis.
+        label = value_label(hyp['axis'], value)
+        noun = {'Color':'색감','Style':'디자인','Texture':'표면감','Fabric':'소재','Detail':'디테일'}.get(hyp['axis'])
+        tentative.append(label + (' ' + noun if noun and noun not in label else ''))
     parts = stated[:1] + tentative[:1]
     if not tentative and len(stated) > 1:
         parts += stated[1:2]
-    if not parts and (similar or card.get("slot") == "similar" or intent.get("refinement")):
-        parts = ["선택한 옷의 분위기를 참고한 후보예요"]
-    if card.get("slot") == "contrast":
-        parts = (parts[:1] + ["다른 해석도 살펴보는 탐색 후보예요"])
     return " / ".join(dict.fromkeys(parts)) or None
 
 
@@ -419,6 +453,8 @@ def default_mode(intent: dict[str, Any], candidate: dict[str, Any]) -> str:
     modes = candidate["modes"]
     if "text_options" in modes and (intent.get("mode_hint") == "text" or candidate["axes"][0] in questions.NAME_AXES):
         return "text_options"  # the user asked for words, or the name already shows the look (colour)
+    if candidate['kind'] in ('check', 'reason') and 'text_options' in modes:
+        return 'text_options'  # a proposed named interpretation is confirmed in words, not another image grid
     return modes[0]
 
 
@@ -522,11 +558,23 @@ def rephrase_unknown(intent: dict[str, Any], products: list[dict[str, Any]], lab
 
 
 def plan_question(intent: dict[str, Any], products: list[dict[str, Any]], labels: dict[str, str],
-                  preset: dict[str, Any] | None = None, visual: Callable[..., str] | None = None) -> dict[str, Any] | None:
+                  preset: dict[str, Any] | None = None, visual: Callable[..., str] | None = None,
+                  *, focus_current: bool = False) -> dict[str, Any] | None:
     """At most one question for this screen. The model's pick (preset, from the turn's single call) is used only
     when it names an offered candidate and one of its modes; without a pick the default order decides."""
     pace = questions.study_pace(intent.get("study_turns", []))
     found = candidates(intent, products, visual)
+    if focus_current:
+        # Results answer a correction first. Only its unresolved interpretation may prompt a follow-up.
+        text=(intent.get('chat_in') or {}).get('text','')
+        state=_state(intent)
+        def current(candidate):
+            pair=prefs.find(state,candidate.get('hypothesis_id')) if candidate.get('hypothesis_id') else None
+            item=pair[1] if pair else {}
+            source=prefs.find(state,item.get('fea_ref')) if item.get('fea_ref') else None
+            quote=item.get('quote') or (source[1].get('quote') if source else '')
+            return bool(quote and quote in text and item.get('turn')==intent['turn'])
+        found=[c for c in found if current(c)]
     ranking = [{"id": c["id"], "kind": c["kind"]} for c in found[:5]]
     decision: dict[str, Any] = {"decided_by": "rule", "allowed": [c["id"] for c in found[:5]]}
     picked = None
@@ -564,6 +612,12 @@ def plan_question(intent: dict[str, Any], products: list[dict[str, Any]], labels
 def answer(intent: dict[str, Any], question: dict[str, Any], reply: dict[str, Any], products: list[dict[str, Any]],
            labels: dict[str, str]) -> bool:
     """Apply an answer to the open question. Returns whether the state changed (a new screen is due)."""
+    if question.get('kind')=='degree':
+        from . import degree
+        changed=degree.answer(intent,question,reply)
+        questions.log(intent,{'event':'answer','turn':intent['turn'],'question_id':question['question_id'],
+                             'mode':question['mode'],'kind':'degree','choice':reply.get('choice'),'changed':[changed] if changed else []})
+        return changed
     candidate = question["study"]
     if reply["choice"] == "switch":
         views = {p["product_id"]: p for p in products if p["target_id"] == candidate["target_id"]}

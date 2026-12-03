@@ -134,6 +134,25 @@ sentences other than the ask_question prompt."""
 STUDY_INSTRUCTIONS = AGENT_INSTRUCTIONS + """
 A question about the meaning of a term is not a preference. Do not emit update_pi just because that term is named in a terminology question.
 Study core additions:
+- Decide the semantic dimension before choosing a tool. "덜 반질반질한 느낌" is surface gloss, not a
+  request for Minimal style. Concrete texture/material/neckline/sleeve/button requests do NOT require
+  add_impression or a nearest FEA tag merely because the user says "느낌". Use the matching attribute when
+  it fits; otherwise track_requirement plus a precise visual condition, without inventing a style preference.
+  Less gloss does not imply a rough surface, different color or new garment type. For less shine:
+  dimension=surface_gloss, pi_axes=[Texture] only if applicable, coverage=partial/none as appropriate;
+  target="강한 표면 광택", direction=absent, en="a garment with a highly glossy shiny surface".
+  Direction already encodes avoidance: never describe a desired matte surface and then negate it.
+- Separate a feature from the requested direction: target/summary/en name the visible feature itself.
+  For avoidance, do not negate that feature a second time: "화려하지 않게" -> target="화려한 디자인",
+  direction=absent, en="busy loud prints or decoration". Never target="화려하지 않은 디자인" with absent.
+  Keep amount/location qualifiers: excessive fur is not any fur. The exact original quote stays evidence.
+- dialogue.session_context supplies original purpose, shortlist objects and recent photo actions. A short new
+  utterance modifies only the related wish. Preserve the occasion, rejected directions and reference mood.
+- Degrees are not presence: unobtrusive buttons != no buttons; less fluffy != no fur. Such qualified requests
+  need track_requirement partial/none and the precise visual residual, not a broad negative PI substitute.
+- For a named minimal style use update_pi Style Minimal AND keep the occasion-specific visual description.
+  Minimal can coexist with sporty/outdoor catalog labels; obey the user's rejection of those directions.
+
 - current_evidence lists exact, current-turn source spans with stable IDs. For EVERY semantic tool set
   evidence_id to the narrowest supporting span ID, and quote to its exact original wording, NEVER paraphrase
   or quote history. The host binds the original span if your copied quote differs. Separate clauses need

@@ -193,17 +193,25 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
         tid = target["target_id"]
         pools[tid] = structured.pool(intent, products, tid)
         said = [i for bucket in structured.SETTLED for i in prefs.active(state, bucket, tid, sc, kind="feeling") if i.get("en")]
-        if said:
-            # Latest visual direction wins over old ambiguous "멋있게"; unrelated structured conditions stay active.
-            latest = max(i["turn"] for i in said)
-            said = [i for i in said if i["turn"] == latest]
+        # Retain compatible prior purposes instead of replacing the whole look with one latest adjective.
+        unique={}
+        for item in said:
+            key=' '.join((item.get('en') or '').casefold().split())
+            unique[key]=item
+        said=list(unique.values())[-6:]
         # The shortlist is storage, never a preference signal. Explicit requests supply their own references below.
         picks = []
-        fits[tid], parts = vibe.blend(vision, pools[tid], [i["en"] for i in said], picks)
+        positive=[i for i in said if i.get('polarity')!='avoid']
+        negative=[i for i in said if i.get('polarity')=='avoid']
+        fits[tid], parts = vibe.blend(vision, pools[tid], [i["en"] for i in positive], picks)
+        if negative:
+            avoided, neg_parts = vibe.blend(vision,pools[tid],[i['en'] for i in negative],[])
+            fits[tid]={p['product_id']:fits[tid].get(p['product_id'],0.0)-avoided.get(p['product_id'],0.0) for p in pools[tid]}
+            used += ['feeling']*neg_parts['text']
         used += ["feeling"] * parts["text"] + ["similar"] * parts["photo"]
         if parts["lead"]:
             top = sorted(fits[tid], key=lambda pid: (-fits[tid][pid], pid))[:vibe.TOP_WHY]
-            notes[tid] = {"top": top, "lead": parts["lead"], "quote": said[-1]["quote"] if parts["text"] else None}
+            notes[tid] = {"top": top, "lead": parts["lead"], "quote": positive[-1]["quote"] if parts["text"] else None}
     verdicts: dict[str, dict[str, str] | None] = {}
     anchor = intent.get("anchor")
     if not anchor and (intent.get("refinement") or {}).get("product_ids"):
@@ -219,6 +227,13 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
     def visual(product: dict[str, Any], item: dict[str, Any]) -> str:
         if item.get("kind") != "visual":
             return "unknown"  # an abstract feeling orders candidates (within); it is never a yes/no fact
+        interval=item.get('degree')
+        if interval and interval.get('prompts'):
+            vecs=vision.text(interval['prompts']);v=vision.vector(product)
+            if not vecs or v is None:return 'unknown'
+            score=float(v@vecs[-1]-v@vecs[0])
+            inside=(interval['lower'] is None or score>=interval['lower']) and (interval['upper'] is None or score<=interval['upper'])
+            return 'match' if inside != (item.get('polarity')=='avoid') else 'violate'
         if item["id"] not in verdicts:
             present, absent = visual_prompts({"en": item.get("en"), "target": item.get("text")})
             verdicts[item["id"]] = vision.verdicts(pools.get(product["target_id"], []), present, absent)
