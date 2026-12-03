@@ -13,7 +13,11 @@ from . import conditions, dialogue, intent as it, preferences as prefs, structur
 from .labels import value_label
 
 ACTIONS = ('panel_edit', 'panel_apply', 'panel_cancel')
-OPERATIONS = ('confirm', 'remove', 'required', 'optional', 'replace')
+OPERATIONS = ('confirm', 'remove', 'required', 'optional', 'replace', 'prefer', 'avoid', 'place')
+PLACEMENTS = {'required_prefer': ('prefer', True), 'required_avoid': ('avoid', True),
+              'optional_prefer': ('prefer', False), 'optional_avoid': ('avoid', False)}
+PLACEMENT_LABELS = {'required_prefer':'꼭 지킬 조건 · 원하는 것', 'required_avoid':'꼭 지킬 조건 · 피하고 싶은 것',
+                    'optional_prefer':'가능하면 반영 · 원하는 것', 'optional_avoid':'가능하면 반영 · 피하고 싶은 것'}
 
 
 def _error(code='invalid_input'):
@@ -47,7 +51,9 @@ def _validate_item(intent, key, edit, registry):
     bucket, item = found
     if operation == 'confirm' and bucket != 'hypotheses':
         _error()
-    if operation != 'replace' and value is not None:
+    if operation == 'place' and (not isinstance(value,str) or value not in PLACEMENTS):
+        _error()
+    if operation not in ('replace','place') and value is not None:
         _error()
     if operation == 'replace':
         if not isinstance(value, str) or not value.strip() or len(value) > 400:
@@ -63,6 +69,33 @@ def _validate_item(intent, key, edit, registry):
         elif item.get('kind') == 'price':
             _error()  # budgets are not solicited or edited by this panel
     return bucket, item
+
+
+def _place(intent, bucket, old, destination, quote):
+    """One atomic edit changes direction and importance, preserving the selected meaning and its evidence."""
+    polarity, required = PLACEMENTS[destination]
+    if bucket == 'requirements':
+        old['polarity'],old['required'],old['panel_placed']=polarity,required,True
+        return  # Explicit importance does not verify a physical fact.
+    state,turn=prefs.ensure(intent),intent['turn']
+    if bucket == 'hypotheses':
+        new_id=prefs.confirm(state,old['id'],quote=quote,evidence=['panel:'+old['id']],required=required,turn=turn)
+        prefs.find(state,new_id)[1]['polarity']=polarity
+    else:
+        if old.get('polarity','prefer')==polarity and (bucket=='required_constraints')==required:return
+        if old['kind']=='pi':
+            new_id=prefs.say(state,target_id=old['target_id'],axis=old['axis'],values=old['values'],polarity=polarity,
+                quote=quote,evidence=[*old.get('evidence_refs',[]),'panel:'+old['id']],scope=old['scope'],required=required,turn=turn)
+        elif old['kind'] in ('feeling','visual'):
+            new_id=prefs.say_feeling(state,target_id=old['target_id'],text=old['text'],quote=quote,en=old.get('en'),
+                visual=old['kind']=='visual',polarity=polarity,scope=old['scope'],required=required,
+                evidence=[*old.get('evidence_refs',[]),'panel:'+old['id']],turn=turn,feature_is_target=bool(old.get('semantic_explicit_target')))
+        else:_error()
+        old['status'],old['replaced_by']='superseded',new_id
+    item=prefs.find(state,new_id)[1]
+    for field in ('relative','degree','panel_original_quote','panel_original_quotes'):
+        if old.get(field) is not None:item[field]=deepcopy(old[field])
+    _retire_legacy(intent,old)
 
 
 def _linked_requirement(item, row):
@@ -100,12 +133,17 @@ def _retire_legacy(intent, item):
                                if not (h['target_id'] == item['target_id'] and h['axis'] == item['axis'])]
 
 
-def _mutate_item(intent, key, edit, registry):
+def _mutate_item(intent, key, edit, registry, replacement_polarity=None):
     bucket, old = _validate_item(intent, key, edit, registry)
+    normalized=prefs.normalize_feature(old)
+    if normalized!=old:old.update(normalized)
     operation, value = edit['operation'], edit['value']
     state, turn = prefs.ensure(intent), intent['turn']
     source = prefs.find(state, old.get('fea_ref')) if old.get('fea_ref') else None
     quote = old.get('quote') or (source[1].get('quote') if source else None) or '패널에서 수정'
+    if operation=='place':
+        _place(intent,bucket,old,value,quote)
+        return
     if bucket == 'requirements':
         if operation == 'confirm':
             _error()
@@ -114,8 +152,11 @@ def _mutate_item(intent, key, edit, registry):
         elif operation == 'replace':
             old['active'] = False
             new = dict(old, id=f"req-{len(intent['requirements'])+1}", active=True, quote=value, summary=value,
-                       terms=[], en=None, status='unverified', turn=turn)
+                       terms=[], en=None, status='unverified', turn=turn, polarity=replacement_polarity or old['polarity'],semantic_explicit_target=True)
             intent['requirements'].append(new)
+        elif operation in ('prefer','avoid'):
+            old['polarity']=operation
+            return
         else:
             old['required'] = operation == 'required'
             return
@@ -125,6 +166,25 @@ def _mutate_item(intent, key, edit, registry):
             for item in prefs.active(state, b, scope=_scope(intent), kind='visual'):
                 if _linked_visual(old, item):
                     prefs.reject(state, item['id'], quote=quote, turn=turn)
+        return
+    if operation in ('prefer','avoid'):
+        if old.get('polarity','prefer')==operation:return
+        if bucket=='hypotheses':
+            new_id=prefs.confirm(state,old['id'],quote=quote,evidence=['panel:'+old['id']],turn=turn)
+            _,old=prefs.find(state,new_id)
+        if old['kind']=='pi':
+            new_id=prefs.correct(state,target_id=old['target_id'],axis=old['axis'],values=old['values'],
+                polarity=operation,quote=quote,evidence=['panel:'+old['id']],scope=old['scope'],
+                required=bucket=='required_constraints',turn=turn)
+            if old.get('relative'):prefs.find(state,new_id)[1]['relative']=deepcopy(old['relative'])
+            if old.get('degree'):prefs.find(state,new_id)[1]['degree']=deepcopy(old['degree'])
+        else:
+            prefs.reject(state,old['id'],quote=quote,turn=turn)
+            new_id=prefs.say_feeling(state,target_id=old['target_id'],text=old['text'],quote=quote,en=old.get('en'),
+                visual=old['kind']=='visual',polarity=operation,scope=old.get('scope'),required=bucket=='required_constraints',
+                evidence=['panel:'+old['id']],turn=turn,feature_is_target=bool(old.get('semantic_explicit_target')))
+            if old.get('degree'):prefs.find(state,new_id)[1]['degree']=deepcopy(old['degree'])
+        _retire_legacy(intent,old)
         return
     old_id = old['id']
     if operation == 'confirm' or bucket == 'hypotheses' and operation in ('required', 'optional'):
@@ -156,9 +216,11 @@ def _mutate_item(intent, key, edit, registry):
                       quote=quote, evidence=['panel:' + old_id], scope=old['scope'], required=required, turn=turn)
             if old.get('relative'):
                 prefs.find(state,new_id)[1]['relative'] = deepcopy(old['relative'])
+            if old.get('degree'):prefs.find(state,new_id)[1]['degree']=deepcopy(old['degree'])
         elif old['kind'] in ('feeling', 'visual'):
-            prefs.say_feeling(state, target_id=old['target_id'], text=old['text'], quote=quote, en=old.get('en'),
-                              visual=old['kind']=='visual', polarity=old['polarity'], scope=old['scope'], required=required, turn=turn)
+            new_id=prefs.say_feeling(state, target_id=old['target_id'], text=old['text'], quote=quote, en=old.get('en'),
+                              visual=old['kind']=='visual', polarity=old['polarity'], scope=old['scope'], required=required, turn=turn,feature_is_target=bool(old.get('semantic_explicit_target')))
+            if old.get('degree'):prefs.find(state,new_id)[1]['degree']=deepcopy(old['degree'])
         else:
             _error()
         return
@@ -176,8 +238,8 @@ def _mutate_item(intent, key, edit, registry):
                 if hyp.get('fea_ref') == old_id:
                     prefs.reject(state, hyp['id'], quote=value, turn=turn)
             prefs.say_feeling(state, target_id=old['target_id'], text=value, quote=value, en=value,
-                              visual=old['kind']=='visual', polarity=old['polarity'], scope=old['scope'],
-                              required=bucket=='required_constraints', evidence=['panel:' + old_id], turn=turn)
+                              visual=old['kind']=='visual', polarity=replacement_polarity or old['polarity'], scope=old['scope'],
+                              required=bucket=='required_constraints', evidence=['panel:' + old_id], turn=turn,feature_is_target=True)
             for r in dialogue.active_requirements(intent):
                 if _linked_requirement(old, r):
                     r['active'] = False
@@ -185,13 +247,14 @@ def _mutate_item(intent, key, edit, registry):
             _error()
 
 
-def _mutate_single(intent, key, edit, registry):
+def _mutate_single(intent, key, edit, registry, replacement_polarity=None):
     original = deepcopy(_items(intent).get(key, (None, {}))[1])
     source = prefs.find(prefs.ensure(intent), original.get('fea_ref')) if original.get('fea_ref') else None
     original_quote = original.get('panel_original_quote') or (source[1].get('quote') if source else None) or original.get('quote')
     keys = set(_items(intent))
-    _mutate_item(intent, key, edit, registry)
-    label = value_label(original['axis'], edit['value']) if original.get('kind') == 'pi' and edit['operation']=='replace' else edit.get('value')
+    _mutate_item(intent, key, edit, registry,replacement_polarity)
+    label = (PLACEMENT_LABELS[edit['value']] if edit['operation']=='place' else
+             value_label(original['axis'], edit['value']) if original.get('kind') == 'pi' and edit['operation']=='replace' else edit.get('value'))
     note = '패널에서 ‘' + label + '’로 수정' if label else {
         'confirm':'패널에서 추정을 확인', 'required':'패널에서 필수로 지정',
         'optional':'패널에서 선호로 전환'}.get(edit['operation'], '')
@@ -220,11 +283,18 @@ def _mutate(intent, key, edit, registry):
     group = _find_group(intent, key, registry)
     keys = group['member_keys']
     before = set(_items(intent))
+    original_polarities={k:('avoid' if item.get('polarity')=='avoid' else 'prefer') for k,(_,item) in _items(intent).items()}
     for member in [group['key']] + [k for k in keys if k != group['key']]:
         if member not in _items(intent):
             continue  # removing a source can also retire its dependent interpretation
         operation = edit if edit['operation'] != 'replace' or member == group['key'] else {'operation':'remove','value':None}
-        _mutate_single(intent, member, operation, registry)
+        if edit['operation']=='place':
+            direction,required=PLACEMENTS[edit['value']]
+            group_direction='avoid' if group['polarity']=='avoid' else 'prefer'
+            # "Prefer fewer graphics" and "avoid Graphic" express one wish with opposite encodings.
+            if original_polarities[member]!=group_direction:direction='prefer' if direction=='avoid' else 'avoid'
+            operation={'operation':'place','value':('required_' if required else 'optional_')+direction}
+        _mutate_single(intent, member, operation, registry,group['polarity'] if edit['operation']=='replace' else None)
     # Every original wording remains available after a group edit.
     for new_key, (_, item) in _items(intent).items():
         if new_key not in before:
@@ -291,6 +361,9 @@ def command(intent, event, registry):
 
 def _chip_label(item: dict[str, Any], label: str) -> str:
     """Compact presentation only. Keep the full meaning/evidence in label/quote and never alter preferences."""
+    summary=prefs.feature_summary(item)
+    if summary:
+        return ('피하기: ' if summary['polarity']=='avoid' else '')+summary['label']
     if item.get('kind') == 'pi':
         values = item.get('values') or []
         words = [value_label(item['axis'], v) for v in values[:2]]
@@ -309,13 +382,13 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
             text = re.sub(r'^지금\s*보이는\s*', '', text)
             text = re.sub(r'\s*제외$', '', text).strip()
         # Remove reporting/request wrappers, not the condition or its negation.
-        text = re.sub(r'\s*(?:을|를)?\s*(?:원해요|원해|원한다|원합니다|찾고 있어요|찾는다|찾아요|필요해요|필요해|필요하다)[.!?]*$', '', text)
+        text = re.sub(r'\s*(?:을|를)?\s*(?:원해요|원해|원한다|원합니다|찾고 있어요|찾는다|찾아요|필요해요|필요해|필요하다|보고 싶어 해요|보고 싶어해요|선호해요)[.!?]*$', '', text)
         text = re.sub(r'\s*(?:입고 싶어요|입고 싶어|입고 싶다)[.!?]*$', '', text)
         text = re.sub(r'\s*(?:상의|하의|아우터|옷|아이템|상품)(?:을|를)?$', '', text)
         text = re.sub(r'\s*(?:인상|느낌|분위기|스타일)(?:을|를)?\s*(?:주는|보이는)$', '', text)
         text = re.sub(r'([가-힣]{2,})하고\s*', r'\1함 · ', text)
         text = re.sub(r'([가-힣]{2,})한$', r'\1함', text).strip(' ·')
-        if 0 < len(text) <= 20 and not re.search(r'(?:어요|아요|에요|입니다|합니다|싶어|주세요)$', text):
+        if 0 < len(text) <= 20 and not re.search(r'(?:어요|아요|에요|해요|입니다|합니다|싶어|주세요)$', text):
             return ('피하기: ' if item.get('polarity')=='avoid' and not text.startswith('피하기:') else '') + text
     # Do not cut off an unparsed sentence and accidentally hide negation or attach a new PI interpretation.
     return {'feeling':'원하는 분위기', 'visual':'외형 조건'}.get(item.get('kind'), {
@@ -328,6 +401,7 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
     dictionary = registry.describe()['product_information']
     rows = []
     for key, (bucket, item) in _items(state).items():
+        item=prefs.normalize_feature(item)
         kind = item.get('kind')
         values = item.get('values') or []
         axis = item.get('axis')
@@ -340,6 +414,8 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
             continue
         group = 'guess' if bucket == 'hypotheses' else 'unverified' if bucket == 'requirements' and item.get('status') in ('unverified','pending','partial') else 'stated'
         origin = prefs.find(prefs.ensure(state), item.get('fea_ref')) if item.get('fea_ref') else None
+        summary=prefs.feature_summary(item)
+        if summary:label=('피하기: ' if summary['polarity']=='avoid' else '')+summary['label']
         quote = item.get('panel_original_quote') or (origin[1].get('quote') if origin else item.get('quote'))
         choices = []
         if kind == 'pi':
@@ -349,7 +425,8 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
             choices = [{'value': v, 'label': value_label(axis, v)} for v in allowed]
         rows.append({'key': key, 'group': group, 'label': label, 'chip_label': _chip_label(item, label), 'quote': quote, 'axis': axis,
                      'values': values, 'choices': choices, 'required': bucket=='required_constraints' or bool(item.get('required')),
-                     'kind': kind or 'requirement', 'pending': False,
+                     'kind': kind or 'requirement', 'polarity':summary['polarity'] if summary else item.get('polarity','prefer'), 'pending': False,
+                     'panel_placed':bool(item.get('panel_placed')),
                      'edit_note': item.get('panel_note'),
                      'target_id': item.get('target_id'), 'scope': item.get('scope') or {},
                      'quotes': list(dict.fromkeys(item.get('panel_original_quotes') or [quote])) if quote else [],
@@ -367,7 +444,7 @@ def _concept(item, dictionary):
     kind = item.get('kind')
     if kind == 'pi':
         return item['axis'], frozenset(item['values'])
-    text = (item.get('quote') if kind == 'feeling' else item.get('text') or item.get('summary') or item.get('quote')) or ''
+    text = (item.get('quote') if kind == 'feeling' and not item.get('panel_note') else item.get('text') or item.get('summary') or item.get('quote')) or ''
     # A negative sentence must not become a positive style keyword merely because it contains the name.
     if kind == 'feeling' and item.get('polarity') != 'avoid' and re.search(r'않|말고|싫|제외|피하|없는', text):
         return None
@@ -390,10 +467,16 @@ def _concept(item, dictionary):
 
 
 def _descriptor(row, item, dictionary):
+    item=prefs.normalize_feature(item)
     concept = _concept(item, dictionary)
     text = item.get('text') or item.get('summary') or item.get('quote') or row['label']
-    return {'concept': concept, 'text': _plain(text), 'quote': item.get('quote') or '',
-            'en': item.get('en'), 'polarity': item.get('polarity','prefer'), 'physical': item.get('verification') == 'physical'}
+    compact=_plain(text)
+    if not concept and not re.search(r'털|복실|핏|색|기장|단추|카라|살짝|너무|과하|덜',text):
+        for word in ('단정','깔끔','귀여','포근'):
+            if word in text:compact=word;break
+    return {'concept': concept, 'text': compact, 'quote': item.get('quote') or '',
+            'en': item.get('en'), 'polarity': row['polarity'], 'physical': item.get('verification') == 'physical',
+            'semantic':prefs.feature_summary(item), 'relative':item.get('relative'), 'degree':item.get('degree')}
 
 
 def _same_group(a, b):
@@ -404,6 +487,11 @@ def _same_group(a, b):
     x,y = a['_meaning'],b['_meaning']
     if x['physical'] != y['physical']:
         return False
+    for relation in ('degree','relative'):
+        if x[relation] and y[relation] and x[relation]!=y[relation]:return False
+        if bool(x[relation])!=bool(y[relation]) and x['quote']!=y['quote']:return False
+    if x['semantic'] and y['semantic'] and x['semantic']['key']==y['semantic']['key']:
+        return x['polarity']==y['polarity']
     if x['polarity'] == y['polarity'] and x['text'] == y['text']:
         if x['concept'] == y['concept'] or not x['concept'] and not y['concept']:
             return True
@@ -442,12 +530,18 @@ def _groups(intent, registry):
     result = []
     for members in groups:
         # A visual residual preserves qualifiers; otherwise prefer the explicit PI editor.
-        primary = min(members, key=lambda r: ({'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
+        primary = min(members, key=lambda r: (not bool(r['_meaning']['degree'] or r['_meaning']['relative']),
+                                             {'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
                                              not r['required'], rows.index(r)))
         item = {k:v for k,v in primary.items() if k != '_meaning'}
         item['member_keys'] = [primary['key']] + [r['key'] for r in members if r['key'] != primary['key']]
         item['required'] = any(r['required'] for r in members)
-        if any(r['group']=='unverified' for r in members):
+        item['panel_placed'] = any(r['panel_placed'] for r in members)
+        item['polarity'] = primary['_meaning']['polarity']
+        item['verification_pending']=any(r['group']=='unverified' for r in members)
+        if item['verification_pending'] and any(r['group']=='stated' for r in members):
+            item['group'],item['status']='stated','사용자 요구 · 상품 정보 확인 필요'
+        elif item['verification_pending']:
             item['group'],item['status'] = 'unverified','확인할 정보 부족'
         item['quotes'] = list(dict.fromkeys(q for r in members for q in r['quotes'] if q))
         item['quote'] = primary['quote']

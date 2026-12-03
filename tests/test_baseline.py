@@ -213,8 +213,38 @@ class BaselineTests(AgentHarness):
             self.send({'op': 'explore'})
         self.assertEqual(len(seen), 12)
         self.assertFalse(self.svc.state()['cards'])
-        self.assertEqual(self.svc.state()['operation'], 'idle')
+        self.assertEqual(self.svc.state()['operation'], 'no_results')
+        self.assertIn('후보가 더 없어요', self.intent()['notices'][0]['text'])
         self.assertFalse(self.intent()['scores'])
+
+    def test_continuation_freezes_raw_search_and_summary_and_rejects_new_questions(self):
+        def inspect_found(payload):
+            found = next(r for r in reversed(payload['tool_results']) if r['tool']=='search')
+            return action('inspect', product_ids=[p['product_id'] for p in found['products'][:8]])
+        def finish(payload):
+            return action('finish', summary='현재 요청을 유지한 요약',
+                          recommendations=[{'product_id':pid,'reason':'사진으로 비교한 새 후보'} for pid in payload['inspected_ids'][:4]])
+        gateway = self.setup_search([action('search',query='Navy'), inspect_found, finish], count=16)
+        self.begin()
+        before = dict(self.intent()['baseline'])
+        gateway.answers = [action('search',query='shirt'), action('finish',question='어떤 핏을 원하세요?'),
+                           action('search',query='Navy'), inspect_found, finish]
+        with patch.object(self.svc._catalog, 'get_product_map', side_effect=AssertionError('B read PI')):
+            self.send({'op':'explore'})
+        after = self.intent()
+        self.assertEqual(after['baseline']['summary'], before['summary'])
+        self.assertEqual(after['baseline']['searches'], before['searches'])
+        self.assertTrue(all('Navy' in c['title'] for c in self.svc.state()['cards']))
+        self.assertFalse(set(before['shown_ids']) & {c['product_id'] for c in self.svc.state()['cards']})
+        self.assertEqual(after['baseline']['question'], None)
+        self.assertEqual(self.log('baseline_question_rejected')[-1]['reason'], 'continuation_only')
+        self.assertEqual(self.log('baseline_tool_rejected')[-1]['reason'], 'continuation_query_changed')
+        self.assertTrue(gateway.payloads[-1]['continuation'])
+        calls = len(gateway.calls)
+        self.send({'op':'explore'})
+        self.assertEqual(len(gateway.calls), calls, 'exhausted same-query search needs no model')
+        self.assertEqual(self.svc.state()['cards'], [])
+        self.assertFalse(after.get('preferences'))
 
     def test_host_rejects_old_reference_during_more_then_accepts_new_items(self):
         gateway = self.setup_search()

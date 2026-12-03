@@ -16,7 +16,7 @@
 
 ZIP 원본은 팀 공유 경로에서 별도로 받는다. Git에는 상품 원본·이미지·ZIP·SQLite·벡터를 올리지 않는다. 실행 사전의 값·분포와 이 안내만 관리한다. 파일명이나 PI 버전만으로 데이터 동일성을 판단하지 않고 SHA-256을 확인한다.
 
-Python 3.11+와 현재 `main`, 팀 공유 ZIP이 필요하다. B는 `graph,shopping`, L1/L2는 추가로 `vision` 의존성과 SigLIP 이미지·텍스트 모델이 필요하다. 실제 대화 API 설정은 [기존 실행 안내](../project.md#b-쇼핑-에이전트-써-보기)를 따른다. API 키를 문서나 Git에 적지 않는다.
+Python 3.11+, 검토 브랜치 `review/p01-study-improvements`의 코드, 팀 공유 ZIP이 필요하다. B는 `graph,shopping`, L1/L2는 추가로 `vision` 의존성과 SigLIP 이미지·텍스트 모델이 필요하다. 실제 대화 API 설정은 [기존 실행 안내](../project.md#b-쇼핑-에이전트-써-보기)를 따른다. API 키를 문서나 Git에 적지 않는다.
 
 ## 1. 저장소 밖의 새 경로에 압축 해제
 
@@ -24,7 +24,7 @@ Python 3.11+와 현재 `main`, 팀 공유 ZIP이 필요하다. B는 `graph,shopp
 
 ```sh
 set -eu
-LUMI_PY="$HOME/.venvs/lumi-graph/bin/python"
+LUMI_PY="${LUMI_PY:-$HOME/.venvs/lumi-graph/bin/python}"
 LUMI_ARCHIVE="$HOME/Downloads/lumi-pi-unified 2.zip"
 LUMI_CATALOG_ROOT="$HOME/Documents/LUMI-data/unified-2"
 
@@ -101,25 +101,27 @@ export STYLEMATE_IMAGE_EMBEDDINGS="$LUMI_CATALOG_ROOT/siglip2-so400m-256.npz"
 
 ## 4. 세 조건 실행
 
-각 터미널에서 위의 공통 변수와 실제 대화 API 환경을 설정한다. 동일한 카탈로그·이미지·모델 설정을 사용하고, 사용자 대화 DB는 조건별 새 파일로 나눈다. 아래 OpenCode 예시는 로컬에서 `OPENCODE_API_KEY`, `STYLEMATE_MODEL`, `STYLEMATE_OPENCODE_ENDPOINT`를 설정했다는 전제다.
+각 터미널에서 위의 공통 변수와 실제 대화 API 환경을 설정한다. 동일한 카탈로그·이미지·모델 설정을 사용하고, 검토용 대화 DB는 기존 main 실행과 다른 경로의 조건별 새 파일로 나눈다. 아래 OpenCode 예시는 로컬에서 `OPENCODE_API_KEY`, `STYLEMATE_MODEL`, `STYLEMATE_OPENCODE_ENDPOINT`를 설정했다는 전제다.
 
 ```sh
+export LUMI_REVIEW_DB_ROOT="$LUMI_CATALOG_ROOT/review-p01"
+mkdir -p "$LUMI_REVIEW_DB_ROOT"
 export STYLEMATE_UI=chat
 export STYLEMATE_AGENT=on
 export STYLEMATE_IMAGE_EMBEDDINGS="$LUMI_CATALOG_ROOT/siglip2-so400m-256.npz"
 
 # 터미널 1: 일반 LLM 쇼핑, FEA/PI/SigLIP/패널 미사용
-LUMI_STUDY_CONDITION=B STYLEMATE_DB="$LUMI_CATALOG_ROOT/B.sqlite3" \
+LUMI_STUDY_CONDITION=B STYLEMATE_DB="$LUMI_REVIEW_DB_ROOT/B.sqlite3" \
   "$LUMI_PY" -m stylemate_memory.consumer --provider opencode-go \
   --model "$STYLEMATE_MODEL" --endpoint "$STYLEMATE_OPENCODE_ENDPOINT" --port 8780
 
 # 터미널 2: FEA+PI+SigLIP 공통 코어
-LUMI_STUDY_CONDITION=L1 STYLEMATE_DB="$LUMI_CATALOG_ROOT/L1.sqlite3" \
+LUMI_STUDY_CONDITION=L1 STYLEMATE_DB="$LUMI_REVIEW_DB_ROOT/L1.sqlite3" \
   "$LUMI_PY" -m stylemate_memory.consumer --provider opencode-go \
   --model "$STYLEMATE_MODEL" --endpoint "$STYLEMATE_OPENCODE_ENDPOINT" --port 8781
 
 # 터미널 3: 동일 코어 + 의도 해석 패널
-LUMI_STUDY_CONDITION=L2 STYLEMATE_DB="$LUMI_CATALOG_ROOT/L2.sqlite3" \
+LUMI_STUDY_CONDITION=L2 STYLEMATE_DB="$LUMI_REVIEW_DB_ROOT/L2.sqlite3" \
   "$LUMI_PY" -m stylemate_memory.consumer --provider opencode-go \
   --model "$STYLEMATE_MODEL" --endpoint "$STYLEMATE_OPENCODE_ENDPOINT" --port 8782
 ```

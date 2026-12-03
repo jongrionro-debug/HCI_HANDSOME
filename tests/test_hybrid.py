@@ -187,7 +187,8 @@ class VisualPathTests(HybridHarness):
         self.assertIn("feeling", self.siglip()[-1]["paths"])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]]
         reasons = [n['text'] for e in self.graph()['chat'] for n in e.get('notices', []) if n.get('kind') == 'rationale']
-        self.assertEqual(sum("‘포근한’ 표현을 베이지로 해석 · 추정" in (text or "") for text in reasons + why), 1)  # the reason line names the reading being tried, not a score
+        self.assertEqual(sum("베이지 색감" in (text or "") for text in reasons + why), 1)
+        self.assertFalse(any('추정' in (text or '') or '참고했어요' in (text or '') for text in reasons + why))
         self.clear_question()
         self.say("네이비로 보여 주세요")
         colours = self.colours()
