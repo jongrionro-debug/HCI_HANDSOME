@@ -1500,7 +1500,7 @@ class GraphEngine:
         refs = (intent.get("refinement") or {}).get("product_ids", [])
         evidence = [f"product:{pid}" for pid in refs] if refs else ([selection] if selection else [])
         new = preferences.suppose(state, target_id=target, axis="Style", values=[value], source="siglip_style",
-                                  evidence=evidence, scope=sc, turn=intent["turn"])
+                                  evidence=evidence, scope={}, turn=intent["turn"])
         self._note_siglip(intent, ["no_common_pi"], model=vision.model, value=value, hypothesis=new,
                           products=[c["product_id"] for c in same])
 

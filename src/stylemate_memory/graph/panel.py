@@ -192,7 +192,7 @@ def _mutate_item(intent, key, edit, registry, replacement_polarity=None):
         _retire_legacy(intent, old)
         return
     if operation == 'remove':
-        prefs.reject(state, old_id, quote=quote, evidence=['panel:' + old_id], turn=turn)
+        prefs.reject(state, old_id, quote=quote, evidence=['panel:' + old_id], turn=turn, deleted=True)
         if old.get('kind') == 'feeling':
             for hyp in prefs.active(state, 'hypotheses', scope=_scope(intent)):
                 if hyp.get('fea_ref') == old_id:

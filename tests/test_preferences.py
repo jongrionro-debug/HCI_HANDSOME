@@ -154,3 +154,43 @@ class PreferenceStateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UserOverSystemTests(unittest.TestCase):
+    """P01 fix ①: 사용자 지정 > 시스템 추론, and a deleted condition is not brought back by the system."""
+
+    def setUp(self):
+        self.s = prefs.new_state()
+
+    def test_a_deleted_value_is_not_proposed_again_by_a_system_reading(self):
+        hid = prefs.suppose(self.s, target_id="t", axis="Style", values=["Formal"], source="text")
+        prefs.reject(self.s, hid, quote="패널에서 삭제", evidence=["panel:" + hid], deleted=True)
+        self.assertIsNone(prefs.suppose(self.s, target_id="t", axis="Style", values=["Formal", "Minimal"],
+                                        source="common_pi"))
+        self.assertIsNone(prefs.suppose(self.s, target_id="t", axis="Style", values=["Formal"], source="answer"))
+        # another value of that axis is still possible
+        self.assertIsNotNone(prefs.suppose(self.s, target_id="t", axis="Style", values=["Minimal"], source="text"))
+        # the user's own words still bring it back
+        pid = prefs.say(self.s, target_id="t", axis="Style", values=["Formal"], quote="포멀하게")
+        self.assertEqual(prefs.find(self.s, pid)[0], "confirmed_preferences")
+        self.assertEqual(prefs.validate(self.s), [])
+
+    def test_turning_down_one_reading_is_not_a_deletion(self):
+        hid = prefs.suppose(self.s, target_id="t", axis="Style", values=["Formal"], source="text")
+        prefs.reject(self.s, hid, quote="그런 뜻은 아니야")
+        # only that exact link is blocked; the value can come back in another reading
+        self.assertIsNotNone(prefs.suppose(self.s, target_id="t", axis="Style", values=["Formal", "Minimal"],
+                                           source="common_pi"))
+
+    def test_a_system_reading_never_replaces_a_user_item(self):
+        prefs.say(self.s, target_id="t", axis="Color", values=["Navy"], quote="네이비")
+        self.assertIsNone(prefs.suppose(self.s, target_id="t", axis="Color", values=["Ivory"], source="common_pi"))
+        self.assertEqual([i["values"] for i in prefs.active(self.s, "confirmed_preferences", "t")], [["Navy"]])
+
+    def test_an_unscoped_reading_survives_a_changed_situation(self):
+        prefs.suppose(self.s, target_id="t", axis="Tone", values=["Dark"], source="common_pi", scope={})
+        for situation in ({"occasion": "면접"}, {"occasion": "면접 준비"}, {}):
+            self.assertEqual(len(prefs.active(self.s, "hypotheses", "t", situation)), 1)
+
+    def test_origin_labels(self):
+        self.assertEqual(prefs.ORIGIN_LABELS, {"user": "사용자 지정", "system": "시스템 추론"})

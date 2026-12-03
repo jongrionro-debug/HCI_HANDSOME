@@ -268,7 +268,7 @@ def note_feedback(intent: dict[str, Any], cards: list[dict[str, Any]], fresh: li
                 continue
             values = sorted(shared)
             item_id = prefs.suppose(state, target_id=target_id, axis=axis, values=values, source="common_pi",
-                                    evidence=[obs], scope=sc, turn=turn)
+                                    evidence=[obs], scope={}, turn=turn)  # a pick reading holds for the whole request
             item_id = item_id or next((h["id"] for h in prefs.active(state, "hypotheses", target_id, sc, kind="pi")
                                        if h["axis"] == axis and h["values"] == values and h["target_id"] == target_id), None)
             if item_id:
@@ -632,7 +632,7 @@ def answer(intent: dict[str, Any], question: dict[str, Any], reply: dict[str, An
         _state(intent), candidate, {"choice": "options" if reply["choice"] == "options" else "skip",
                                     "values": [o["value"] for o in chosen], "strengths": strengths,
                                     "quote": ", ".join(o["label"] for o in chosen)},
-        scope=scope(intent), turn=intent["turn"])
+        scope={}, turn=intent["turn"])  # an answer holds for the whole request, not only the situation it was asked in
     _log(intent, "answer", question_id=question["question_id"], mode=question["mode"], kind=candidate["kind"],
          choice=reply["choice"], changed=changed)
     intent["ask"] = None

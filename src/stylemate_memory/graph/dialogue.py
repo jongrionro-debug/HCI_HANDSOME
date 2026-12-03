@@ -498,6 +498,17 @@ def active_requirements(intent: dict[str, Any]) -> list[dict[str, Any]]:
     return [r for r in intent.get('requirements', []) if r.get('active', True)]
 
 
+IMPRESSION_DIMENSIONS = ('style', 'feeling', 'mood')
+
+
+def _explicit_correction(old: dict[str, Any], row: dict[str, Any]) -> bool:
+    """A new clause corrects a panel-set requirement only when it names that same concrete attribute.
+    A new mood ("좀 더 밝게") is added beside a panel-set mood ("단정한 느낌"), it does not replace it."""
+    if str(row.get('dimension', '')).casefold() in IMPRESSION_DIMENSIONS:
+        return False
+    return not str(row.get('dimension', '')).startswith('unresolved:')
+
+
 def record_requirements(intent: dict[str, Any], out: dict[str, Any], evidence: list[dict[str, str]]) -> None:
     """Keep every expressed clause, including unsupported physical requests, outside the fixed PI dictionary."""
     ledger = intent.setdefault('requirements', [])
@@ -546,6 +557,8 @@ def record_requirements(intent: dict[str, Any], out: dict[str, Any], evidence: l
         key = (row['target_id'], row['dimension'])
         for old in ledger:
             if (old['target_id'], old['dimension']) == key and old.get('active', True):
+                if old.get('panel_placed') and not _explicit_correction(old, row):
+                    continue  # a panel-set condition stays until the user's own words correct that same thing
                 old['active'] = False
                 state = prefs.ensure(intent)
                 for bucket in ('confirmed_preferences', 'required_constraints'):

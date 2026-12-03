@@ -9,6 +9,11 @@ only supposes and what was merely observed apart, each with its quote, evidence 
     observations              picks, exposures, answers, skips (facts only)    -> evidence, never a preference by itself
     rejected_interpretations  readings the user turned down                    -> the same link is not proposed again
 
+Every item has one origin: "user" (사용자 지정: said, or touched on the panel) or "system" (시스템 추론: pick
+readings, answer readings, situation readings, the model's reading of a feeling). A system reading never replaces a
+user item, and a reading the user deleted ("deleted" on its rejected entry) is never proposed again by the system;
+only a new user word or panel edit brings it back.
+
 No numbers accumulate here: there is no gain, decay, sampling or miss streak. Items change state only through
 the transitions below (say, suppose, observe, confirm, reject, correct, extend, release), which keep the earlier item (status superseded / rejected) as history. Product PI
 (catalog facts) is never written from user input.
@@ -28,6 +33,7 @@ BUCKETS = ("required_constraints", "confirmed_preferences", "hypotheses", "obser
 KINDS = ("pi", "price", "feeling", "visual")  # feeling = an abstract wish kept as said; visual = an out-of-PI look
 POLARITIES = ("prefer", "avoid")
 ORIGINS = ("user", "system")
+ORIGIN_LABELS = {"user": "사용자 지정", "system": "시스템 추론"}
 SOURCES = ("text", "common_pi", "answer", "reason", "siglip_style", "siglip_feeling")  # what proposed a hypothesis
 STATUSES = ("active", "superseded", "rejected")
 OBSERVATION_KINDS = ("selection", "exposure", "answer", "skip", "dislike", "similar_ref", "other_direction", "more")
@@ -100,6 +106,21 @@ def active(state: dict[str, Any], bucket: str, target_id: str | None = None,
         raise StateError(f"unknown bucket {bucket}")
     return [i for i in state[bucket] if i.get("status", "active") == "active" and (kind is None or i.get("kind") == kind)
             and applies(i, target_id, scope)]
+
+
+def was_deleted(state: dict[str, Any], target_id: str | None, axis: str | None, values: Iterable[str],
+                polarity: str = "prefer", text: str | None = None) -> bool:
+    """The user deleted this meaning (panel remove). A PI reading is blocked when it would bring back any deleted
+    value of that axis and direction; a feeling / look when its text is the deleted one."""
+    wanted = set(values)
+    for r in state["rejected_interpretations"]:
+        if not r.get("deleted") or r.get("target_id") not in (None, target_id) or r.get("polarity", "prefer") != polarity:
+            continue
+        if axis is not None and r.get("axis") == axis and wanted & set(r.get("values") or []):
+            return True
+        if text is not None and r.get("text") and r["text"] == text:
+            return True
+    return False
 
 
 def find(state: dict[str, Any], item_id: str) -> tuple[str, dict[str, Any]] | None:
@@ -223,7 +244,8 @@ def suppose(state: dict[str, Any], *, target_id: str | None, axis: str, values: 
     if fea_ref is not None and find(state, fea_ref) is None:
         raise StateError(f"unknown feeling {fea_ref}")
     pi = _pi(axis, values, polarity)
-    if axis in fixed_axes(state, target_id, scope) or was_rejected(state, target_id, axis, pi["values"], fea_ref):
+    if (axis in fixed_axes(state, target_id, scope) or was_rejected(state, target_id, axis, pi["values"], fea_ref)
+            or was_deleted(state, target_id, axis, pi["values"], polarity)):
         return None
     for old in active(state, "hypotheses", target_id, scope, kind="pi"):
         if (old["target_id"], old["axis"], old["values"], old["polarity"], old.get("fea_ref")) == (
@@ -263,9 +285,12 @@ def confirm(state: dict[str, Any], hypothesis_id: str, *, quote: str, evidence: 
     return item["id"]
 
 
-def reject(state: dict[str, Any], item_id: str, *, quote: str, evidence: Iterable[str] = (), turn: int = 0) -> str:
+def reject(state: dict[str, Any], item_id: str, *, quote: str, evidence: Iterable[str] = (), turn: int = 0,
+           deleted: bool = False) -> str:
     """The user turned down a reading ("정장 같은 느낌이란 뜻은 아니야"). Only that link is blocked; the value and
-    the products stay possible in other readings and situations."""
+    the products stay possible in other readings and situations.
+    deleted: the user removed the item itself (panel delete). Then no system reading brings that meaning back
+    (was_deleted); a new user word or panel edit still can."""
     found = find(state, item_id)
     if not found or found[0] in ("observations", "rejected_interpretations") or found[1]["status"] != "active":
         raise StateError(f"no active reading {item_id}")
@@ -273,6 +298,7 @@ def reject(state: dict[str, Any], item_id: str, *, quote: str, evidence: Iterabl
     entry = {"id": _next_id(state, "rej"), "target_id": old.get("target_id"), "scope": dict(old.get("scope") or {}),
              "kind": old.get("kind"), "axis": old.get("axis"), "values": list(old.get("values") or []),
              "fea_ref": old.get("fea_ref"), "source": old.get("source"), "replaced_id": old["id"], "quote": quote,
+             "polarity": old.get("polarity", "prefer"), "text": old.get("text"), "deleted": bool(deleted),
              "evidence_refs": [str(e) for e in evidence if e], "origin": "user", "status": "active", "turn": turn}
     old["status"], old["replaced_by"] = "rejected", entry["id"]
     state["rejected_interpretations"].append(entry)
