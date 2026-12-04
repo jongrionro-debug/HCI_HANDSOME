@@ -96,9 +96,23 @@ TEXTURE_ADDED = ["Suede", "Quilted", "Shearling", "Melton", "Ripstop", "Tweed"]
 OUTER_FABRIC_RULES = [
     ("Leather", v2._rx("leather", "lambskin", "cowhide", "레더", "가죽", "램스킨", "카우하이드")),
     # "퍼" alone also hits 퍼플·슈퍼, so Korean fur words need a qualifier
-    ("Fur", re.compile(r"\b(?:faux\s+)?fur\b|페이크\s?퍼|에코\s?퍼|폭스\s?퍼|래빗\s?퍼|밍크|"
-                       r"퍼\s?(?:자켓|재킷|트리밍|후드|카라|칼라)", re.I)),
+    ("Fur", re.compile(r"\bfur\b|폭스\s?퍼|래빗\s?퍼|밍크|퍼\s?(?:자켓|재킷|트리밍|후드|카라|칼라)", re.I)),
 ]
+# Fabric has no faux values: a faux leather/fur product must not become Leather/Fur (docs/specs/pi-revision.md 3.1).
+# A title naming both a faux and a real material stays as matched and is left for review.
+FAUX_MATERIAL = {
+    "Leather": re.compile(r"비건\s?레더|페이크\s?레더|에코\s?레더|인조\s?가죽|합성\s?가죽|합피|레더렛|"
+                          r"(?:faux|vegan|fake|eco)[\s-]?leather|leatherette|\bPU\b", re.I),
+    "Fur": re.compile(r"페이크\s?퍼|에코\s?퍼|인조\s?퍼|비건\s?퍼|(?:faux|fake|eco|vegan)[\s-]?fur", re.I),
+}
+REAL_MATERIAL = re.compile(r"리얼|천연|소가죽|양가죽|램스킨|카우하이드|\breal\b|genuine|lambskin|cowhide", re.I)
+
+
+def faux_only(text: str) -> set[str]:
+    """Leather/Fur named only as a faux material in the text (none when a real material is also named)."""
+    if REAL_MATERIAL.search(text or ""):
+        return set()
+    return {value for value, rx in FAUX_MATERIAL.items() if rx.search(text or "")}
 OUTER_TEXTURE_RULES = [
     ("Suede", v2._rx("suede", "스웨이드")),
     ("Quilted", v2._rx("quilted", "quilting", "퀼팅", "퀼티드", "누빔")),
@@ -219,15 +233,18 @@ def outer_weight(pi: dict[str, Any], text: str, subcategory: str) -> dict[str, A
 def outer_materials(text: str, subcategory: str) -> dict[str, dict[str, Any]]:
     """Fabric and Texture from seller keywords (confirmed), else the subcategory (derived)."""
     out: dict[str, dict[str, Any]] = {}
+    faux = faux_only(text)
     for axis, rules in (("Fabric", v2.FABRIC_RULES + OUTER_FABRIC_RULES),
                         ("Texture", v2.TEXTURE_RULES + OUTER_TEXTURE_RULES)):
         values, quotes = v2.match(rules, text or "")
         merge = v3.VALUE_MERGE.get(axis, {})
         values = list(dict.fromkeys(merge.get(v, v) for v in values if merge.get(v, v) in SCHEMA[axis]["values"]))
+        if axis == "Fabric":
+            values = [v for v in values if v not in faux]
         if values:
             out[axis] = v2.slot(values, "confirmed", "keyword", quotes)
     derived = OUTER_SUBCATEGORY_MATERIAL.get(subcategory.strip())
-    if derived and derived[0] not in out:
+    if derived and derived[0] not in out and derived[1] not in faux:
         out[derived[0]] = v2.slot([derived[1]], "derived", "subcategory", [subcategory])
     return out
 

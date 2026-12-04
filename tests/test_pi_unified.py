@@ -121,6 +121,68 @@ class ExportRuntimeTest(unittest.TestCase):
         self.assertEqual([l["observation"]["feature"] for l in skirt["labels"]], ["Silhouette"])
         self.assertEqual(skirt["images"][0]["location"], f"{u.OUT_NAME}/29cm-1.jpg")
 
+    def test_review_marks_and_model_provenance_travel_as_metadata(self) -> None:
+        slot = lambda values, status="confirmed", **kw: {"values": values, "status": status, "method": "m", "evidence": ["e"], **kw}
+        record = self.record("29cm-3", "outer", {
+            "Type": slot(["Coat"], flag="conflict"),
+            "Fit": slot(["Relaxed", "Oversized"], needs_review=True,
+                        correction={"rule": "fit-multi", "version": "v", "previous": {"values": ["Relaxed", "Oversized"]}}),
+            "Style": slot(["Casual"], "inferred")})
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "images" / u.OUT_NAME).mkdir(parents=True)
+            (data / "catalog").mkdir()
+            (data / "images" / u.OUT_NAME / record["image"]).write_bytes(b"x")
+            u.export_runtime([record], data, data / "registry.json")
+            line = json.loads((data / "catalog" / f"{u.VERSION}-import-01.jsonl").read_text(encoding="utf-8"))
+        review = line["raw_metadata"]["pi_review"]
+        self.assertEqual(review["Type"], {"flag": "conflict"})
+        self.assertEqual(review["Fit"]["correction"], {"rule": "fit-multi", "version": "v"})
+        self.assertEqual(line["raw_metadata"]["type"], ["Coat"])  # values and search inputs are unchanged
+        self.assertEqual(line["raw_metadata"]["pi_inferred"]["Style"]["model"], None)  # missing provenance stays visible
+
+
+class Stage0CorrectionTest(unittest.TestCase):
+    """scripts/correct_lumi_pi_stage0.py: title rules, re-derived type_rule axes, faux materials, Fit multi-values."""
+
+    @staticmethod
+    def record(group: str, title: str, pi: dict) -> dict:
+        return {"id": "29cm-9", "group": group, "title": title, "pi": pi}
+
+    def test_type_fixes_rederive_type_rule_axes(self) -> None:
+        import correct_lumi_pi_stage0 as s0
+        rule = lambda v, t, **kw: {"values": [v], "status": "derived", "method": "type_rule", "evidence": [t], **kw}
+        typ = lambda t: {"values": [t], "status": "confirmed", "method": "subcategory", "evidence": ["x"]}
+        polo, changes, _ = s0.correct(self.record("top", "제제 카라 맨투맨 오트밀", {
+            "Type": typ("Polo"), "Length": rule("Short sleeve", "Polo", score=1.0, scale="top"),
+            "Weight": rule("Light", "Polo", score=1.0)}))
+        self.assertEqual(polo["pi"]["Type"]["values"], ["Sweatshirt"])
+        self.assertEqual((polo["pi"]["Length"]["values"], polo["pi"]["Length"]["score"]), (["Long sleeve"], 2.0))
+        self.assertEqual(polo["pi"]["Weight"]["values"], ["Mid"])
+        self.assertEqual(polo["pi"]["Type"]["correction"]["previous"]["values"], ["Polo"])
+        self.assertEqual({c["rule"] for c in changes}, {"type-sweatshirt", "type-rule-length", "type-rule-weight"})
+        shorts, _, _ = s0.correct(self.record("bottom", "루즈 쇼츠 데님", {
+            "Type": typ("Trousers"), "Length": rule("Full", "Trousers", score=3.0, scale="bottom")}))
+        self.assertEqual((shorts["pi"]["Type"]["values"], shorts["pi"]["Length"]["values"]), (["Shorts"], ["Shorts"]))
+        jeans, _, _ = s0.correct(self.record("bottom", "501 오리지널 RIGID 진", {"Type": typ("Trousers")}))
+        self.assertEqual(jeans["pi"]["Type"]["values"], ["Jeans"])
+        for title in ("슬림 포켓 코듀로이 진", "하프 데님팬츠", "와이드 슬랙스"):
+            same, changes, _ = s0.correct(self.record("bottom", title, {"Type": typ("Trousers")}))
+            self.assertEqual(same["pi"]["Type"]["values"], ["Shorts"] if "하프" in title else ["Trousers"], title)
+
+    def test_faux_material_and_fit_multi(self) -> None:
+        import correct_lumi_pi_stage0 as s0
+        fabric = {"values": ["Polyester", "Leather"], "status": "confirmed", "method": "keyword", "evidence": ["x"]}
+        fit = {"values": ["Relaxed", "Oversized"], "status": "inferred", "method": "image_model", "evidence": [],
+               "score": 3.5, "scale": "outer"}
+        got, _, review = s0.correct(self.record("outer", "FAUX LEATHER CAR COAT", {"Fabric": fabric, "Fit": fit}))
+        self.assertEqual(got["pi"]["Fabric"]["values"], ["Polyester"])
+        self.assertNotIn("score", got["pi"]["Fit"])
+        self.assertTrue(got["pi"]["Fit"]["needs_review"])
+        self.assertEqual([r["axis"] for r in review], ["Fit"])
+        only, _, _ = s0.correct(self.record("outer", "Faux Leather Jacket", {"Fabric": fabric | {"values": ["Leather"]}}))
+        self.assertEqual((only["pi"]["Fabric"]["values"], only["pi"]["Fabric"]["status"]), ([], "unknown"))
+
 
 if __name__ == "__main__":
     unittest.main()
