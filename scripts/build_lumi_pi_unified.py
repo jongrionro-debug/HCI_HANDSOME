@@ -617,11 +617,20 @@ def export_runtime(records: list[dict[str, Any]], data: Path, registry_path: Pat
             if not entry or not entry["values"]:
                 continue
             entry = entry | {"values": list(dict.fromkeys(entry["values"]))}  # two palette clusters can share a name
+            # Rule-model conflicts, review marks and stage-0 corrections travel with the product (metadata only;
+            # search and required conditions do not read them yet, docs/specs/pi-revision.md 4.4).
+            review = {k: entry[k] for k in ("flag", "needs_review") if entry.get(k)}
+            if entry.get("correction"):
+                review["correction"] = {k: entry["correction"][k] for k in ("rule", "version")}
+                review["previous_values"] = entry["correction"]["previous"].get("values")
+            if review:
+                raw_md.setdefault("pi_review", {})[axis] = review
             if entry["status"] in ("confirmed", "derived"):
                 raw_md[axis.lower()] = entry["values"]
             else:
                 evidence = " | ".join(str(e) for e in entry.get("evidence", []) if e)[:4000] or ", ".join(entry["values"])
-                raw_md["pi_inferred"][axis] = {"values": entry["values"], "method": entry["method"], "evidence": evidence}
+                raw_md["pi_inferred"][axis] = {"values": entry["values"], "method": entry["method"], "evidence": evidence,
+                                               "model": entry.get("model"), "confidence": entry.get("confidence")}
                 labels.append({"observation": {"domain": "PI", "feature": axis, "values": entry["values"]},
                                "status": "inferred",
                                "provenance": [{"kind": "model_interpretation",
