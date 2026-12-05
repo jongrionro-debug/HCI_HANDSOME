@@ -386,6 +386,9 @@ def judge(product: dict[str, Any], item: dict[str, Any],
     if not values:
         return "unknown"
     hit = bool(values & set(item["values"]))
+    if (item.get('polarity')=='avoid' and not hit and item['axis'] in ('Detail','Texture')
+            and not set(item['values']) <= set((product.get('absent_facts') or {}).get(item['axis'],[]))):
+        return 'unknown'  # positive-only tags cannot certify absence of a small detail
     if item.get("polarity") == "avoid":
         return "violate" if hit else "match"
     return "match" if hit else "violate"
@@ -394,8 +397,15 @@ def judge(product: dict[str, Any], item: dict[str, Any],
 def state_items(state: dict[str, Any], target_id: str, scope: dict[str, str] | None) -> dict[str, list[dict[str, Any]]]:
     """The active items a product of this target is judged against, per bucket (fetched once per plan)."""
     from . import preferences as prefs
-    return {bucket: prefs.active(state, bucket, target_id, scope)
-            for bucket in ("required_constraints", "confirmed_preferences", "hypotheses")}
+    out, seen = {}, set()
+    for bucket in ("required_constraints", "confirmed_preferences", "hypotheses"):
+        out[bucket] = []
+        for item in prefs.active(state, bucket, target_id, scope):
+            key = prefs.semantic_key(item)
+            if key not in seen:
+                out[bucket].append(prefs.normalize_visual(item))
+                seen.add(key)
+    return out
 
 
 def state_judgments(product: dict[str, Any], state: dict[str, Any], target_id: str, scope: dict[str, str] | None,
@@ -456,8 +466,8 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
                     similar: Callable[[dict[str, Any], dict[str, Any]], float] | None = None) -> dict[str, Any]:
     """Return {cards, dropped, hypothesis}. Each card = product + slot + its judgments (for the reason line and logs).
 
-    visual: L2 only, judges feeling / out-of-PI look items. within: L2 only, orders products inside one tier.
-    reference + similar: the "비슷한 옷" request (similar defaults to pi_overlap; L2 passes SigLIP closeness).
+    visual judges out-of-PI looks; within orders semantically relevant products after explicit constraints.
+    Both structured conditions use the same hooks. Similarity never overrides an explicit exclusion.
     """
     from . import preferences as prefs
     items = state_items(state, target_id, scope)
@@ -467,7 +477,9 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         if product["target_id"] != target_id or (reference and product["product_id"] == reference["product_id"]):
             continue
         judged = state_judgments(product, state, target_id, scope, visual, items)
-        if _required_out(judged, items):
+        explicit_avoid={i['id'] for i in items['confirmed_preferences'] if i.get('kind')=='pi'
+                        and i.get('polarity')=='avoid' and i.get('origin')=='user'}
+        if _required_out(judged, items) or explicit_avoid & set(judged['confirmed_preferences']['violate']):
             dropped += 1
             continue
         judged_by[product["product_id"]] = judged
@@ -478,12 +490,14 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         j = judged_by[product["product_id"]]
         conf = j["confirmed_preferences"]
         closeness = -near(product, reference) if near else 0.0
-        focus = {i["id"] for i in items["confirmed_preferences"] if i.get("axis") in focus_axes}
+        focus = {i["id"] for i in items["confirmed_preferences"] if i.get("axis") in focus_axes or i.get("degree")}
+        semantic = -(within(product) if within else 0.0) + closeness
         return (len(j["required_constraints"]["unknown"]),
-                requirement_priority(product) if requirement_priority else (), closeness,
+                requirement_priority(product) if requirement_priority else (),
                 len(focus & set(conf["violate"])), -len(focus & set(conf["match"])), len(focus & set(conf["unknown"])),
-                len(conf["violate"]), -len(conf["match"]), len(conf["unknown"]),
-                -(affinity(product) if affinity else 0.0), -(within(product) if within else 0.0), _spread(seed, product))
+                len(conf["violate"]), semantic, -len(conf["match"]), len(conf["unknown"]),
+                -(affinity(product) if affinity else 0.0), _spread(seed,product))
+
 
     rank_keys = {p['product_id']: key(p) for p in kept}
     ordered = sorted(kept, key=lambda p: rank_keys[p['product_id']])
@@ -499,8 +513,9 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
         rest = [p for p in products if p["product_id"] not in used]
         if not rest:
             return []
-        best = min(rank_keys[p['product_id']][:9] for p in rest)
-        tier = [p for p in rest if rank_keys[p['product_id']][:9] == best]
+        tier_key=lambda p:rank_keys[p['product_id']][:6] if within or near else rank_keys[p['product_id']][:9]
+        best = min(tier_key(p) for p in rest)
+        tier = [p for p in rest if tier_key(p)==best]
         if different_from:
             def overlap(facts, other):
                 axes = ('Type', 'Style', 'Fit', 'Length', 'Texture')
@@ -508,6 +523,9 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
             tier.sort(key=lambda p: (max((overlap(p['facts'], c['facts']) for c in chosen), default=0),
                                      max((overlap(p['facts'], f) for f in different_from), default=0),
                                      rank_keys[p['product_id']]))
+        # Spread only among candidates with comparable visual relevance.
+        best_semantic=min(rank_keys[p['product_id']][6] for p in tier)
+        tier=[p for p in tier if rank_keys[p['product_id']][6]<=best_semantic+0.12]
         fresh = [p for p in tier if _signature(p) not in signatures]
         return fresh or tier  # diversity cannot promote a worse preference/required tier
 
@@ -529,4 +547,14 @@ def plan_from_state(pool: list[dict[str, Any]], state: dict[str, Any], target_id
             take(free(options)[0], "contrast" if want == "violate" else "explore")
     while len(chosen) < size and free(ordered):
         take(free(ordered)[0], "similar" if reference else "main")
-    return {"cards": chosen, "dropped": dropped, "hypothesis": hyp["id"] if hyp else None}
+    # Continuation is a page of this search, not another seed or a hypothesis experiment.
+    # Freeze equally suitable candidates in their existing order; do not refill from a worse tier.
+    continuation_ids = []
+    if ordered:
+        first = rank_keys[ordered[0]['product_id']]
+        quality = lambda k: k[:6] + k[7:9]
+        continuation_ids = [p['product_id'] for p in ordered
+                            if quality(rank_keys[p['product_id']]) == quality(first)
+                            and rank_keys[p['product_id']][6] <= first[6] + 0.12]
+    return {"cards": chosen, "dropped": dropped, "hypothesis": hyp["id"] if hyp else None,
+            "continuation_ids": continuation_ids}

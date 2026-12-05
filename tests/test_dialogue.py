@@ -87,7 +87,7 @@ class DialogueTests(StructuredHarness):
         message = ' '.join(n['text'] for n in self.intent()['notices'])
         self.assertIn('슬림', message)
         self.assertNotIn('핏만', message)
-        self.assertIn('수정 요청을', structured.why(self.intent(), self.cards()[0], False))
+        self.assertIn('원하신 슬림 핏', structured.why(self.intent(), self.cards()[0], False))
         self.assertTrue(self.graph()['chat'][-2].get('references'))
 
     def test_explicit_relative_request_missed_by_the_model_is_not_silently_ignored(self):
@@ -119,14 +119,17 @@ class DialogueTests(StructuredHarness):
         self.feedback()
         self.assertIsNone(self.intent().get('refinement'))
 
-    def test_reasons_include_confirmed_and_tentative_evidence_without_promoting_the_guess(self):
+    def test_reasons_show_matching_features_without_confirming_guessed_preferences(self):
         self.begin('깔끔한 레귤러', turn(named('Fit', ['Regular'], '레귤러'), feeling('깔끔한', [{'axis': 'Style', 'values': ['Minimal']}])))
         hyps = deepcopy(self.active('hypotheses'))
         cards = self.cards()
         matched = next(c for c in cards if c['facts'].get('Style') == ['Minimal'])
         reason = structured.why(self.intent(), matched, False)
         self.assertIn('말씀하신', reason)
-        self.assertIn('추정', reason)
+        self.assertIn('미니멀 디자인', reason)
+        self.assertNotIn('추정', reason)
+        self.assertNotIn('말씀하신 미니멀', reason)
+        self.assertFalse(any(p.get('axis')=='Style' for p in self.active('confirmed_preferences')))
         self.assertEqual(self.active('hypotheses'), hyps)
 
     def test_explicit_invariants_stay_required_and_a_missing_match_is_explained(self):
@@ -350,7 +353,7 @@ class DialogueTests(StructuredHarness):
                             for p in self.active('confirmed_preferences')))
 
 
-    def test_reply_outline_keeps_caveats_without_repeating_color_lists_or_success_counts(self):
+    def test_reply_outline_uses_only_user_facing_rows_and_does_not_claim_unmatched_success(self):
         from stylemate_memory.graph import dialogue
         changes=[{'axis':'Color','values':['Black','Charcoal','Ecru','Grey','Navy','White'],
                   'quote':'무채색','target_id':'top','polarity':'prefer'}]
@@ -358,14 +361,15 @@ class DialogueTests(StructuredHarness):
                'status':'applied','pi_coverage':'exact','pi_matches':4,'candidate_count':4},
               {'summary':'소매 길이','status':'unverified','polarity':'prefer'}]
         reply=dialogue.reply_outline({'reference_turn':True},[{}]*4,rows,changes)
-        self.assertIn('참고해',reply['summary'])
-        self.assertEqual(reply['sections'][0]['items'],['색상: 검정 · 차콜 등 6가지'])
-        self.assertTrue(any('소매 길이' in item and '확인하지 못' in item
-                            for section in reply['sections'] if section['title']=='확인할 점' for item in section['items']))
+        self.assertIn('말씀하신 방향',reply['summary'])
+        self.assertEqual(reply['sections'][0]['items'][0],'색상: 검정 · 차콜 등 6가지를 우선했어요')
+        self.assertTrue(any('소매 길이' in item and '맞추지는 못' in item
+                            for section in reply['sections'] for item in section['items']))
+        self.assertTrue(all(section['title'] in ('비교 기준','반영한 내용','고른 이유') for section in reply['sections']))
         self.assertNotIn('4벌 중 4벌',str(reply))
         rows[0]['pi_matches']=0
         reply=dialogue.reply_outline({},[{}]*4,rows,changes)
-        self.assertTrue(any('0벌' in item for section in reply['sections'] for item in section['items']))
+        self.assertTrue(any('찾지 못' in item for section in reply['sections'] for item in section['items']))
 
 
     def test_unselected_relative_text_uses_latest_group_and_applies_a_real_direction(self):
@@ -480,6 +484,67 @@ class DialogueTests(StructuredHarness):
                                     size=4, different_from=old)
         self.assertNotEqual(plan['cards'][0]['facts']['Type'], ['Sweater'])
         self.assertGreaterEqual(len({c['facts']['Type'][0] for c in plan['cards']}), 3)
+
+
+    def test_surface_request_cannot_create_style_color_or_type_hypotheses_from_image_correlation(self):
+        quote = '덜 반질반질한 느낌'
+        readings = [{'axis':'Style','value':'Minimal'}, {'axis':'Color','value':'Beige'},
+                    {'axis':'Type','value':'Coat'}, {'axis':'Texture','value':'Matte'}]
+        with patch.object(vision, 'feeling_readings', return_value=readings):
+            self.begin(quote, turn(feeling(quote,[{'axis':'Style','values':['Minimal']}],en='a low sheen matte surface'),
+                                   requirement(quote,'surface_gloss',summary='표면 광택을 줄인 느낌',en='a low sheen surface'),
+                                   tool('add_visual_condition',target_id='top',target='표면 광택 덜한 소재',direction='absent',
+                                        quote=quote,strength='want',en='a matte non-shiny surface')))
+        self.assertEqual({h['axis'] for h in self.active('hypotheses')}, {'Texture'})
+        visual = self.active('confirmed_preferences',kind='visual')[0]
+        self.assertEqual(visual['text'],'강한 표면 광택')
+        self.assertIn('highly glossy',visual['en'])
+        self.assertEqual(visual['polarity'],'avoid')
+        self.assertEqual(visual['quote'],quote)
+        self.assertFalse(any('미니멀' in (c.get('why') or '') for e in self.graph()['chat'] for c in e.get('cards',[])))
+
+    def test_old_cross_attribute_readings_are_repaired_but_explicit_user_choices_remain(self):
+        from stylemate_memory.graph import dialogue
+        state=prefs.new_state();quote='덜 반질반질했으면'
+        mood=prefs.say_feeling(state,target_id='top',text='거칠고 미니멀한 느낌',quote=quote,en='a rough minimal garment')
+        bad=prefs.suppose(state,target_id='top',axis='Style',values=['Minimal'],source='siglip_feeling',quote=quote,fea_ref=mood)
+        good=prefs.suppose(state,target_id='top',axis='Texture',values=['Matte'],source='text',quote=quote,fea_ref=mood)
+        choice=prefs.say(state,target_id='top',axis='Style',values=['Casual'],quote='캐주얼이 좋아',evidence=['panel:user'])
+        manual=prefs.say_feeling(state,target_id='top',text='직접 고른 표면감',quote=quote,en='a user selected rough surface',evidence=['panel:user'])
+        context={'turn':3,'preferences':state,'requirements':[]}
+        dialogue.repair_mappings(context,{})
+        self.assertEqual(prefs.find(state,bad)[1]['status'],'superseded')
+        self.assertEqual(prefs.find(state,good)[1]['status'],'active')
+        self.assertEqual(prefs.find(state,choice)[1]['status'],'active')
+        self.assertEqual(prefs.find(state,mood)[1]['en'],'a garment with a low sheen matte surface')
+        self.assertEqual(prefs.find(state,mood)[1]['quote'],quote)
+        self.assertEqual(prefs.find(state,manual)[1]['en'],'a user selected rough surface')
+        self.assertEqual(prefs.validate(state), [])
+
+    def test_concrete_scope_still_allows_combined_explicit_style_and_general_moods(self):
+        from stylemate_memory.graph import dialogue
+        self.assertEqual(dialogue.concrete_reading_axes('덜 반질반질했으면'),{'Texture'})
+        self.assertEqual(dialogue.concrete_reading_axes('광택이 덜하고 미니멀하게'),{'Texture','Style'})
+        self.assertEqual(dialogue.concrete_reading_axes('소매가 좀 짧게'),set())
+        self.assertIsNone(dialogue.concrete_reading_axes('포근한 느낌'))
+        context={'requirements':[{'quote':'니트','dimension':'garment_type','active':True}]}
+        self.assertIsNone(dialogue.reading_axes(context,''))
+        self.assertIsNone(dialogue.reading_axes(context,'단정한 니트'))
+        self.assertEqual(dialogue.pi_semantic_issue('Style',['Minimal'],'덜 반질반질했으면',{}),'attribute_outside_request')
+
+    def test_factual_reason_does_not_confirm_a_guessed_preference_or_pad_a_visual_only_match(self):
+        state=prefs.new_state()
+        hypothesis=prefs.suppose(state,target_id='top',axis='Style',values=['Minimal'],source='text',quote='단정한 느낌')
+        context={'preferences':state,'situations':[],'refinement':{'product_ids':['reference']},
+                 'study_visual':{'top':{'top':['candidate'],'quote':'단정한 느낌'}}}
+        before=deepcopy(state)
+        card={'product_id':'candidate','target_id':'top','facts':{'Style':['Minimal']}}
+        self.assertEqual(structured.why(context,card,False),'미니멀 디자인')
+        self.assertEqual(state,before)
+        self.assertEqual(prefs.find(state,hypothesis)[1]['status'],'active')
+        self.assertEqual(prefs.active(state,'confirmed_preferences'),[])
+        card['facts']={}
+        self.assertIsNone(structured.why(context,card,True),'no generic photo-method reason without a concrete feature')
 
 
 @unittest.skipUnless(hybrid.NUMPY and graph_available(), 'numpy or graph unavailable')

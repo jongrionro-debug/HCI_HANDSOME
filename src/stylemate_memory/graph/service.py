@@ -17,6 +17,7 @@ from urllib.parse import quote
 from .. import contracts as c
 from ..errors import V1_ERROR_CODES, StyleMateError
 from . import conditions
+from . import conversation
 from . import grid as grid_plan
 from . import intent as it
 from . import memory as mem
@@ -176,14 +177,14 @@ class GraphBridge:
                                   "product_map_version": maps.get(record["product_id"]),
                                   "image_id": image["image_id"] if image else None,
                                   "image_version": image_versions.get(image["image_id"]) if image else None,
-                                  "facts": facts, "price": price if type(price) is int else None,
+                                  "facts": facts, "absent_facts": record["raw_metadata"].get("absent_facts", {}), "price": price if type(price) is int else None,
                                   "gender": record["raw_metadata"].get("gender"),
                                   # PI v3 shapes (ordinal scores, colour Lab, price_krw) for answer reflection; None before v3.
                                   "v3": None if raw else record["raw_metadata"].get("pi_v3"),
-                                  **({"title": record["title"], "description": record.get("description"),
+                                  "title": record["title"], "description": record.get("description"),
                                       "brand": record["raw_metadata"].get("brand") or record["raw_metadata"].get("brand_text"),
-                                      "price": _raw_price(record["raw_metadata"]),
-                                      "url": record["source"].get("url")} if raw else {})})
+                                      "url": record["source"].get("url"),
+                                  **({"price": _raw_price(record["raw_metadata"])} if raw else {})})
             self._cache = {key: views}
             return views
         return run()
@@ -816,9 +817,28 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
     request_id = snapshot["request"]["id"]
     if snapshot["request"]["mode"] != "shopping":
         return False
-    if op in ("submit_feedback", "grid_feedback", "explore", "adjust_intent", "retry_extraction", "graph_summary",
+    if op in ("product_action", "submit_feedback", "grid_feedback", "explore", "adjust_intent", "retry_extraction", "graph_summary",
               "answer_question") and request_id in service._jobs:
         raise StyleMateError("context_blocked")
+    if op == "product_action":
+        intent = service._graph.intent(request_id)
+        ids, operation, text = action['product_ids'], action['operation'], action['text']
+        if (not intent or not isinstance(ids,list) or not ids or len(ids)>8
+                or not all(isinstance(pid,str) and pid in conversation.seen(intent) for pid in ids)
+                or len(set(ids))!=len(ids) or operation not in ('save','unsave','request')
+                or (operation=='request' and (not isinstance(text,str) or not text.strip() or len(text)>4000))
+                or (operation!='request' and text is not None)):
+            raise StyleMateError('invalid_input')
+        if operation!='request':
+            run_turn(service,request_id,command_id,{'type':'save','product_ids':ids,'remove':operation=='unsave'})
+        else:
+            if service._latest_pending(snapshot):raise StyleMateError('context_blocked')
+            receipt=service._apply(request_id,service._step(command_id,'intake'),[{
+                'op':'submit_feedback','round_id':None,'candidate_set_id':None,'reaction':'text_only',
+                'selections':[],'text':text,'question_id':None}],command['expected'])
+            run_turn(service,request_id,command_id,{'type':'feedback','feedback_ref':service._feedback_ref(receipt),
+                'grid':None,'chat_text':text,'product_references':ids,'hints':text_hints(text)})
+        return True
     if op == "submit_feedback":
         if service._latest_pending(snapshot):
             raise StyleMateError("context_blocked")

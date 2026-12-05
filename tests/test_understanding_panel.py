@@ -95,7 +95,51 @@ class UnderstandingPanelTests(StructuredHarness):
         item=self.active('confirmed_preferences')[0]
         before=deepcopy(self.state())
         self.edit('state:'+item['id'],'remove',ok=False)
+        self.edit('state:'+item['id'],'place','required_avoid',ok=False)
         self.assertEqual(self.state(),before)
+
+    def test_four_cell_placement_changes_both_fields_silently_in_one_command(self):
+        self.begin('네이비 레귤러',turn(named('Color',['Navy'],'네이비'),named('Fit',['Regular'],'레귤러')));self.clear_question()
+        before=deepcopy(self.intent());calls=len(self.svc.gateway.calls)
+        for location,(polarity,required) in panel.PLACEMENTS.items():
+            row=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Color')
+            self.edit(row['key'],'place',location)
+            changed=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Color')
+            self.assertEqual((changed['polarity'],changed['required']),(polarity,required))
+            self.assertEqual(changed['quotes'],['네이비'])
+            for key in ('last_grid','chat','turn','ask','shortlist'):
+                self.assertEqual(self.intent().get(key),before.get(key),key)
+            self.assertEqual(len(self.svc.gateway.calls),calls)
+            self.assertEqual(prefs.validate(self.state()),[])
+            self.assertEqual(self.svc.state()['operation'],'idle')
+        self.assertEqual([i['values'] for i in self.active('confirmed_preferences',kind='pi') if i['axis']=='Fit'],[['Regular']])
+
+    def test_invalid_placement_is_rejected_without_partially_changing_importance(self):
+        self.begin('네이비',turn(named('Color',['Navy'],'네이비')));self.clear_question()
+        row=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Color')
+        before=deepcopy(self.state())
+        for value in (None,'missing',[],{'polarity':'avoid'}):
+            self.edit(row['key'],'place',value,ok=False)
+            self.assertEqual(self.state(),before)
+
+    def test_explicit_placement_does_not_turn_an_unknown_physical_fact_into_verified(self):
+        self.begin('비침 없이',turn(requirement('비침 없이','fabric_opacity',verification='physical')));self.clear_question()
+        row=next(r for r in self.graph()['understanding']['items'] if r['group']=='unverified')
+        self.edit(row['key'],'place','required_avoid')
+        row=next(r for r in self.graph()['understanding']['items'] if r['group']=='unverified')
+        self.assertTrue(row['required']);self.assertEqual(row['polarity'],'avoid')
+        self.edit(row['key'],'place','optional_avoid')
+        row=next(r for r in self.graph()['understanding']['items'] if r['group']=='unverified')
+        self.assertFalse(row['required']);self.assertTrue(row['panel_placed'])
+        self.assertEqual(row['status'],'확인할 정보 부족')
+
+    def test_placing_one_hypothesis_confirms_only_that_interpretation(self):
+        self.begin('단정하게',turn(feeling('단정하게',[{'axis':'Style','values':['Minimal']}, {'axis':'Tone','values':['Dark']}])));self.clear_question()
+        row=next(r for r in self.graph()['understanding']['items'] if r['can_confirm'] and r['axis']=='Style')
+        self.edit(row['key'],'place','required_avoid')
+        row=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Style')
+        self.assertTrue(row['required']);self.assertEqual(row['polarity'],'avoid');self.assertFalse(row['can_confirm'])
+        self.assertTrue(any(p['axis']=='Tone' for p in self.active('hypotheses')))
 
     def test_physical_requirement_is_still_unverified_after_edit(self):
         self.begin('비침 없이',turn(requirement('비침 없이','fabric_opacity',verification='physical')));self.clear_question()
@@ -200,6 +244,33 @@ class UnifiedChipTests(unittest.TestCase):
     def edit(self,row,op,value=None):
         panel._save(self.intent,[{'key':row['key'],'edit':{'operation':op,'value':value}}],self.registry)
 
+    def test_placing_a_group_moves_all_evidence_and_keeps_its_degree_relation(self):
+        quote='그래픽이 좀 적은거'
+        self.pi('Pattern',['Graphic'],quote,polarity='avoid')
+        visual=prefs.say_feeling(self.intent['preferences'],target_id='top',text='그래픽 적은 편',quote=quote,
+                                visual=True,en='a small amount of graphics',turn=2)
+        relation={'axis':'graphics','lower':None,'upper':0.2,'prompts':['few graphics','many graphics']}
+        prefs.find(self.intent['preferences'],visual)[1]['degree']=deepcopy(relation)
+        row,=self.rows();self.edit(row,'place','required_avoid')
+        moved,=self.rows()
+        self.assertEqual((moved['required'],moved['polarity']),(True,'avoid'))
+        self.assertEqual(len(moved['member_keys']),2)
+        active=prefs.active(self.intent['preferences'],'required_constraints','top')
+        self.assertEqual(next(i for i in active if i['kind']=='visual')['polarity'],'avoid')
+        self.assertEqual(next(i for i in active if i['kind']=='pi')['polarity'],'prefer','inverting a composite wish preserves its internal opposite encoding')
+        self.assertEqual(next(i for i in active if i['kind']=='visual')['degree'],relation)
+        self.assertEqual(prefs.active(self.intent['preferences'],'confirmed_preferences','top'),[])
+
+    def test_placing_a_relative_wish_in_avoid_negates_its_existing_comparison(self):
+        from stylemate_memory.graph import dialogue
+        self.pi('Tone',['Light'],'더 밝은 쪽')
+        item=prefs.active(self.intent['preferences'],'confirmed_preferences','top')[0]
+        item['relative']={'base':0.5,'direction':1}
+        row,=self.rows();self.edit(row,'place','optional_avoid')
+        def product(score):return {'target_id':'top','v3':{'axes':{'Tone':{'score':score}}}}
+        self.assertTrue(dialogue.relative_allowed(self.intent,product(0.2)))
+        self.assertFalse(dialogue.relative_allowed(self.intent,product(0.8)))
+
     def test_style_rephrasings_and_compound_preserve_all_words_and_evidence_in_one_chip(self):
         self.feeling('빈티지와 스트릿함이 살아있으면')
         self.feeling('빈티지한거로')
@@ -292,7 +363,9 @@ class UnifiedChipTests(unittest.TestCase):
             'dimension':'logo_size','quote':'작은 로고','summary':'작은 로고','polarity':'prefer',
             'verification':'appearance','en':'a small logo','terms':[]}]
         row,=self.rows()
-        self.assertEqual(row['group'],'unverified')
+        self.assertEqual(row['group'],'stated')
+        self.assertTrue(row['verification_pending'])
+        self.assertEqual(self.intent['requirements'][0]['status'],'unverified')
         self.assertEqual(len(row['member_keys']),2)
         self.assertFalse(row['can_confirm'])
 
@@ -301,3 +374,99 @@ class UnifiedChipTests(unittest.TestCase):
             prefs.say_feeling(self.intent['preferences'],target_id='top',text=text,quote='가슴엔 큰 로고 소매엔 작은 로고',
                               visual=True,en=en,turn=2)
         self.assertEqual(len(self.rows()),2)
+
+
+class ChipMeaningTests(unittest.TestCase):
+    setUp=UnifiedChipTests.setUp
+    feeling=UnifiedChipTests.feeling
+    pi=UnifiedChipTests.pi
+    rows=UnifiedChipTests.rows
+    edit=UnifiedChipTests.edit
+
+    def visual(self,text,quote,**kw):
+        return prefs.say_feeling(self.intent['preferences'],target_id='top',text=text,quote=quote,visual=True,**kw)
+
+    def test_duplicate_absence_is_repaired_for_search_and_quote_is_preserved(self):
+        pid=self.visual('화려하지 않은 디자인','너무 화려하기보다',polarity='avoid',en='no busy loud prints or decoration')
+        item=prefs.find(self.intent['preferences'],pid)[1]
+        self.assertEqual(item['text'],'화려한 디자인');self.assertEqual(item['en'],'busy loud prints or decoration')
+        self.assertEqual(item['quote'],'너무 화려하기보다')
+        self.assertEqual(item['semantic_original']['en'],'no busy loud prints or decoration')
+
+    def test_visual_fallback_records_the_feature_and_direction_separately_from_the_quote(self):
+        from stylemate_memory.graph import dialogue
+        quote='너무 털달린 옷보다'
+        dialogue.record_requirements(self.intent,{'requirements':[],'kept_calls':[{'name':'add_visual_condition','args':{
+            'target_id':'top','target':'털이 과하게 달린 표면','quote':quote,'direction':'absent','en':'an overly shaggy surface'}}]},[])
+        row=self.intent['requirements'][0]
+        self.assertEqual(row['polarity'],'avoid');self.assertEqual(row['summary'],'털이 과하게 달린 표면')
+        self.assertEqual(row['quote'],quote)
+
+    def test_legacy_echoes_become_one_avoid_chip_and_can_move_to_wanted(self):
+        quote='너무 화려하기보다'
+        pid=self.visual('화려한 디자인',quote,polarity='avoid',en='busy loud prints or decoration')
+        prefs.find(self.intent['preferences'],pid)[1].update(text='화려하지 않은 디자인',en='no busy loud prints or decoration')
+        prefs.say_feeling(self.intent['preferences'],target_id='top',text='화려하지 않은 무드',quote=quote,en='a plain understated garment')
+        self.intent['requirements']=[{'id':'req-echo','active':True,'status':'catalog','target_id':'top','dimension':'ornamentation',
+            'summary':'화려하지 않은 디자인','quote':quote,'polarity':'avoid','verification':'appearance','en':'no busy loud prints or decoration'}]
+        before=deepcopy(self.intent);row,=self.rows()
+        self.assertEqual(self.intent,before,'reading the panel is pure')
+        self.assertEqual(row['chip_label'],'피하기: 화려한 디자인');self.assertEqual(row['polarity'],'avoid')
+        self.assertEqual(len(row['member_keys']),3)
+        self.edit(row,'place','optional_prefer')
+        row,=self.rows();self.assertEqual(row['polarity'],'prefer')
+        self.assertEqual(row['chip_label'],'화려한 디자인')
+        visual=next(i for i in prefs.active(self.intent['preferences'],'confirmed_preferences','top') if i['kind']=='visual')
+        self.assertEqual((visual['text'],visual['polarity']),('화려한 디자인','prefer'))
+        self.assertEqual(row['quotes'],[quote])
+
+    def test_equivalent_fur_degrees_merge_across_importance_but_not_amount_or_location(self):
+        from stylemate_memory.graph import grid
+        self.visual('털이 과하게 달린 표면','털은 너무 풍성하지 않게',polarity='avoid',required=True)
+        self.visual('털이 과하게 많은 표면','털이 너무 많아',polarity='avoid')
+        self.visual('살짝 복실한 표면','살짝 복실한',polarity='avoid')
+        self.visual('카라에 과하게 많은 털','카라의 털은 과하지 않게',polarity='avoid')
+        rows=self.rows();self.assertEqual(len(rows),3)
+        main=next(r for r in rows if r['chip_label']=='피하기: 과한 털감')
+        self.assertTrue(main['required']);self.assertEqual(len(main['member_keys']),2)
+        effective=grid.state_items(self.intent['preferences'],'top',{})
+        self.assertEqual(len(effective['required_constraints']),1);self.assertEqual(len(effective['confirmed_preferences']),2)
+        self.edit(main,'place','optional_avoid');main=next(r for r in self.rows() if r['chip_label']=='피하기: 과한 털감')
+        self.assertFalse(main['required']);self.assertEqual(len(main['quotes']),2)
+        self.edit(main,'remove');self.assertEqual(len(self.rows()),2)
+
+    def test_compound_mood_and_relative_body_length_keep_their_distinct_meanings(self):
+        quote='단정함과 복실함의 경계'
+        self.visual(quote,quote)
+        prefs.say_feeling(self.intent['preferences'],target_id='top',text='단정함과 복실함이 만나는 경계의 무드를 원해요.',quote=quote)
+        self.pi('Length',['Short'],'기장이 더 짧았음 좋겠어')
+        pi=next(i for i in prefs.active(self.intent['preferences'],'confirmed_preferences','top') if i['kind']=='pi')
+        pi['relative']={'base':3.0,'direction':-1,'source':'latest_grid'}
+        self.visual('기장이 더 짧은 것','기장이 더 짧았음 좋겠어')
+        rows=self.rows();self.assertEqual(len(rows),2)
+        self.assertEqual({r['chip_label'] for r in rows},{'단정한 복실함','더 짧은 기장'})
+        self.assertEqual(next(r for r in rows if r['chip_label']=='더 짧은 기장')['key'],'state:'+pi['id'])
+        self.assertTrue(all(len(r['member_keys'])==2 for r in rows))
+
+    def test_rejecting_absence_itself_is_not_reinterpreted_as_rejecting_presence(self):
+        pid=self.visual('화려하지 않은 디자인','화려하지 않은 디자인은 싫어',polarity='avoid',en='no flashy decoration')
+        item=prefs.find(self.intent['preferences'],pid)[1]
+        self.assertEqual((item['text'],item['en']),('화려하지 않은 디자인','no flashy decoration'))
+        row,=self.rows();self.assertEqual((row['chip_label'],row['polarity']),('화려한 디자인','prefer'))
+
+    def test_editing_the_canonical_avoided_feature_preserves_the_displayed_direction(self):
+        self.feeling('화려하지 않은 무드')
+        row,=self.rows();self.assertEqual(row['polarity'],'avoid')
+        self.edit(row,'replace','큰 장식')
+        row,=self.rows();self.assertEqual(row['polarity'],'avoid')
+        self.assertIn('큰 장식',row['chip_label'])
+
+    def test_different_degree_relations_and_negated_compounds_are_not_merged(self):
+        a=self.visual('털이 과하게 많은 표면','털의 정도')
+        b=self.visual('털이 과하게 달린 표면','털의 정도')
+        for pid,bound in ((a,0.1),(b,0.4)):
+            prefs.find(self.intent['preferences'],pid)[1]['degree']={'axis':'fuzziness','upper':bound,'lower':None}
+        self.assertEqual(len(self.rows()),2)
+        self.feeling('단정함과 복실함의 경계')
+        self.feeling('단정함과 복실함의 경계지만 털은 없게')
+        self.assertEqual(len(self.rows()),4)

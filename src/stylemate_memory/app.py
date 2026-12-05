@@ -470,7 +470,7 @@ class ConsumerService:
                     handled = graph_command(self, snapshot, command, command_id)
                 if handled:
                     pass
-                elif op in ("grid_feedback", "adjust_intent", "graph_summary", "answer_question"):
+                elif op in ("grid_feedback", "product_action", "adjust_intent", "graph_summary", "answer_question"):
                     raise StyleMateError("invalid_input")
                 elif op == "resume_request":
                     if self._journal.active() != request_id:
@@ -546,6 +546,7 @@ class ConsumerService:
                   "prepare_review": c.ReviewUI, "respond_review": c.RespondReviewUI, "select_final": c.SelectFinalAction}
         shapes["respond_comparison"] = c.RespondComparisonUI
         shapes["grid_feedback"] = c.GridFeedbackUI
+        shapes["product_action"] = c.ProductActionUI
         shapes["adjust_intent"] = c.AdjustIntentUI
         shapes["graph_summary"] = c.GraphSummaryUI
         shapes["answer_question"] = c.AnswerQuestionUI

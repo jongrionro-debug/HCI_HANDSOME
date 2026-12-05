@@ -41,6 +41,7 @@
 - [최신 DB 연결·세 조건 실행](specs/catalog-setup.md): `lumi-pi-unified 2.zip`의 검증값, 실행 카탈로그 변환, 시각 벡터와 B/L1/L2 연결
 - [확정 연구 질문](specs/research-questions.md): RQ1·RQ2 원문, B↔L1·L1↔L2 비교와 평가 범위
 - [상품·PI 수집](specs/crawling.md): 29CM·Shopify 상품의 PI 원문 값·이미지 수집 경로, value 정리·저장 위치 계약
+- [P01 유저스터디 기반 개선안](specs/p01-user-study-improvements.md): 사용자가 요청한 피드백·개선 방향과 검토 항목. 구현 계약은 공동 명세를 따른다.
 - [PI 수정 및 축 개선안](specs/pi-revision.md): 17,438개 카탈로그 PI의 체계적 오류(색 이름·소분류 Type·규칙-모델 충돌·인조 소재)와 검토 후보, 축 분리·추가(BodyLength·SleeveLength·Neckline) 권고, 이번 연구용 보정(트랙 A)과 연구 이후 사전 개편(트랙 B) 구분, 모델 호출 없는 0단계와 부분 재라벨링 실행안. 팀 검토용 제안
 - [B·L1·L2 공동 구현 명세](specs/study-systems.md): 팀원이 먼저 읽을 조건·입출력·근거 기반 선호 상태·구현 역할·분기/검증 계약. 목표와 현재 코드·검증 범위를 구분
 - [대화형 에이전트 파이프라인](specs/agent-pipeline.md): 새 연구 경로에서 LLM·코드·도구의 역할, 상태 갱신·질문·시각 보완. 이전 점수/기억 흐름은 당시 ADR와 Git 이력에 보존

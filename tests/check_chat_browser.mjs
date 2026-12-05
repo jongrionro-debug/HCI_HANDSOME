@@ -17,7 +17,12 @@ const lines=createInterface({input:backend.stdout})[Symbol.asyncIterator]();
 const {url}=JSON.parse((await Promise.race([lines.next(),new Promise((_,r)=>setTimeout(()=>r(Error(stderr||'fixture timeout')),30000))])).value);
 const browser=await chromium.launch({headless:true});
 const errors=[];
-async function settle(page){await page.waitForTimeout(150);await page.locator('.c-thinking').waitFor({state:'detached',timeout:20000});await page.locator('.c-understanding[aria-busy="true"]').waitFor({state:'detached',timeout:20000});await page.waitForTimeout(200);}
+async function settle(page){
+ await page.waitForTimeout(150);
+ try {await page.locator('.c-thinking').waitFor({state:'detached',timeout:20000});}
+ catch(error){const s=await state(page);console.error(JSON.stringify({operation:s.operation,error:s.error,phase:s.phase,graph:s.graph?.summary,chat:s.graph?.chat?.at(-1),fixture:stderr}));throw error;}
+ await page.locator('.c-understanding[aria-busy="true"]').waitFor({state:'detached',timeout:20000});await page.waitForTimeout(200);
+}
 async function state(page){return (await page.request.get(url+'/api/state')).json();}
 async function snap(page,name){await page.screenshot({path:join(captures,name+'.png'),fullPage:true});}
 try {
@@ -50,6 +55,24 @@ try {
 
   const live=()=>page.locator('.c-cards:not(.past) button.c-card-img:not([disabled])');
   assert.equal(await live().count(),4,condition+': recommendations');
+  const continuationSeen=new Set((await state(page)).cards.map(c=>c.product_id));
+  for(let pageNo=0;pageNo<2;pageNo++){
+   const previous=await state(page);
+   await page.click('.c-next [data-action="explore"]');await settle(page);
+   const more=await state(page);
+   assert.equal(more.graph.ask,null,condition+': same-direction more never asks a question');
+   assert.equal(await live().count(),4,condition+': next four recommendations stay visible');
+   assert.equal(more.graph.chat.at(-1).continuation,true);
+   const composerTop=(await page.locator('.c-composer').boundingBox()).y;
+   const photoBoxes=await live().evaluateAll(els=>els.map(e=>({top:e.getBoundingClientRect().top,bottom:e.getBoundingClientRect().bottom})));
+   assert.ok(photoBoxes.every(b=>b.top>=68 && b.bottom<=composerTop+1),condition+': scroll to the new four photos instead of an old user message');
+   assert.equal(more.graph.chat.filter(e=>e.kind==='ask').length,previous.graph.chat.filter(e=>e.kind==='ask').length);
+   assert.deepEqual(more.graph.shortlist,previous.graph.shortlist);
+   assert.ok(more.cards.every(c=>!continuationSeen.has(c.product_id)),condition+': next page contains only unseen products');
+   more.cards.forEach(c=>continuationSeen.add(c.product_id));
+   assert.match(await page.locator('.c-thread .c-row.lumi').last().innerText(),/같은 조건과 추천 방향/);
+  }
+  await snap(page,condition+'-same-direction-next-page');
   const before=await state(page);
   const saveButtons=()=>page.locator('.c-cards:not(.past) [data-action="card-save"]');
   assert.equal(await saveButtons().count(),4,condition+': each product has its own save button');
@@ -83,11 +106,19 @@ try {
   assert.equal((await state(page)).graph.set_id,before.graph.set_id);
   await page.locator('.c-library .c-btn[data-action="tray-close"]').click();
   await live().nth(0).click();await live().nth(1).click();
-  await page.click('[data-action="reference-input"]');
+  assert.equal(await page.locator('[data-action="reference-input"], [data-action="object-input"], .c-object-question').count(),0,condition+': image selection needs no extra input button');
   assert.equal(await page.locator('.c-reference-item img').count(),2);
-  assert.equal(await page.locator('#free-text').evaluate(e=>e===document.activeElement),true);
+  assert.equal(await page.locator('#free-text').evaluate(e=>e===document.activeElement),false,condition+': selecting a photo does not open the keyboard');
+  assert.equal(await live().nth(1).evaluate(e=>e===document.activeElement),true,condition+': focus stays at selected photo');
+  const selectionState=await state(page);
+  assert.deepEqual(selectionState.graph.chat,before.graph.chat,condition+': selection alone never sends');
+  assert.equal(selectionState.graph.turn,before.graph.turn);
+  await page.locator('.c-reference-item [data-action="object-remove"]').first().click();
+  assert.equal(await live().nth(0).getAttribute('aria-pressed'),'false','thumbnail removal syncs photo');
+  await live().nth(0).click();
+  assert.equal(await page.locator('.c-reference-item').count(),2);
   await page.fill('#free-text','이 옷들 느낌은 좋고, 좀 더 캐주얼하게');
-  await snap(page,condition+'-reference-input');
+  await snap(page,condition+'-selected-for-chat');
   assert.equal(await page.locator('[data-action="similar-go"]').isEnabled(),true,condition+': typed text must not disable similar');
   await page.click('[data-action="similar-go"]');await settle(page);
   assert.equal(await page.locator('#free-text').inputValue(),'');
@@ -98,14 +129,33 @@ try {
   assert.ok(refined.cards.length>0);
   const reply=page.locator('.c-row.lumi').filter({has:page.locator('.c-cards:not(.past)')}).locator('.c-assistant').first();
   assert.equal(await reply.count(),1,condition+': assistant text is in a bubble');
+  const headings=await reply.locator('.c-reply-sections dt').allTextContents();
+  assert.ok(headings.every(t=>['비교 기준','반영한 내용','고른 이유'].includes(t)),condition+': only three user-facing explanation sections');
+  assert.ok(!/(?:상품명|\bPI\b|등록된 속성)/.test(await reply.innerText()),condition+': no internal terminology in recommendation explanation');
+  assert.ok(!/(?:사진에서 보이는 느낌을 참고|어울릴 것 같아 참고|\(추정\)|·\s*추정)/.test(await reply.innerText()),condition+': no generic photo-method or guess boilerplate');
+  assert.ok(!/추정|참고한 후보/.test(await page.locator('.c-cards:not(.past) .c-card-match').allTextContents().then(xs=>xs.join(' '))),condition+': card reasons name concrete features');
+  assert.ok((await reply.boundingBox()).height<340,condition+': concise explanation bubble');
   if(condition!=='B'){
    assert.ok((await reply.innerText()).includes('반영한 내용'));
    assert.equal(await reply.locator('.c-reply-evidence[open]').count(),0,'long processing details folded by default');
+   assert.ok((await reply.locator('.c-reply-evidence summary').boundingBox()).height<=26,'collapsed evidence has no inherited 44px blank area');
    await reply.locator('.c-reply-evidence summary').click();
    assert.ok((await reply.locator('.c-reply-evidence').innerText()).includes('반영'));
    await reply.locator('.c-reply-evidence summary').click();
   }
   await snap(page,condition+'-refined');
+  const historicalId=before.cards[1].product_id;
+  const historical=page.locator(`.c-cards.past [data-action="product-save"][data-product="${historicalId}"]`).first();
+  const beforeHistorical=await state(page);
+  await page.fill('#free-text','아직 보내지 않은 초안');
+  await historical.click();await settle(page);
+  assert.ok((await state(page)).graph.shortlist.some(p=>p.product_id===historicalId),'past recommendation can be saved later');
+  assert.equal(await page.inputValue('#free-text'),'아직 보내지 않은 초안','save preserves draft');
+  assert.equal((await state(page)).graph.set_id,beforeHistorical.graph.set_id);
+  assert.deepEqual((await state(page)).graph.chat,beforeHistorical.graph.chat);
+  await historical.click();await settle(page);
+  assert.ok(!(await state(page)).graph.shortlist.some(p=>p.product_id===historicalId),'past save can be undone');
+
   await page.fill('#free-text','이번에는 색을 네이비로 보고 싶어요');
   await page.locator('#free-text').press('Enter');await settle(page);
   const plain = await state(page);
@@ -117,28 +167,40 @@ try {
    assert.equal(await page.locator('#c-understanding-content').isVisible(),false);
    await page.click('[data-action="panel-toggle"]');
    const row=page.locator('.c-intent-item').filter({hasText:'캐주얼'}).first();
-   const must=page.locator('.c-understanding [data-drop="must"]');
-   const liked=page.locator('.c-understanding [data-drop="liked"]');
-   assert.match(await must.innerText(),/꼭 있어야 하는 것/);
-   assert.match(await liked.innerText(),/있으면 좋은 것/);
+   const preferred=page.locator('.c-understanding [data-drop="optional_prefer"]');
+   const avoided=page.locator('.c-understanding [data-drop="required_avoid"]');
+   assert.equal(await page.locator('.c-intent-zone').count(),4,'four stable destinations');
+   assert.equal(await page.locator('.c-understanding .c-chip-move, .c-understanding [data-panel-op="required"], .c-understanding [data-panel-op="optional"]').count(),0,'no per-chip importance toggle');
+   assert.ok((await page.locator('.c-side').boundingBox()).width>=390,'expanded understanding panel');
+   const leftCell=await page.locator('[data-drop="required_prefer"]').boundingBox();
+   const rightCell=await avoided.boundingBox();
+   assert.ok(leftCell.x<rightCell.x && Math.abs(leftCell.y-rightCell.y)<1,'two columns on desktop');
+   assert.match(await preferred.innerText(),/원하는 것/);
+   assert.match(await avoided.innerText(),/피하고 싶은 것/);
    const beforeMove=await state(page);
-   await row.dragTo(must);await settle(page);
+   await row.dragTo(avoided);await settle(page);
    let moved=await state(page);
    assert.equal(moved.graph.set_id,beforeMove.graph.set_id,'chip move does not retrieve');
    assert.deepEqual(moved.graph.chat,beforeMove.graph.chat,'chip move does not talk');
-   assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').required,true);
+   assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').polarity,'avoid');
+   assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').required,true,'diagonal move updates direction and importance atomically');
    assert.equal(moved.graph.understanding.dirty,false);
    assert.equal(await page.locator('[data-action="panel-apply"], [data-action="panel-cancel"]').count(),0);
-   assert.ok(!(await page.locator('body').innerText()).includes('패널의 수정 내용을 먼저 적용하거나 취소해 주세요.'));
    assert.equal(await page.locator('#free-text').isEnabled(),true);
    await snap(page,'L2-chip-saved');
-   const requiredChip=must.locator('.c-intent-item').filter({hasText:'캐주얼'}).first();
-   await requiredChip.dragTo(liked);await settle(page);
+   const afterDrag=await state(page);
+   await avoided.locator('.c-intent-item').filter({hasText:'캐주얼'}).first().locator('[data-action="panel-detail"]').click();
+   assert.deepEqual((await state(page)).graph.chat,afterDrag.graph.chat,'selecting a chip only shows its evidence');
+   await preferred.locator('[data-action="panel-place"]').click();await settle(page);
+   assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').polarity,'prefer');
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
-   await row.locator('[data-panel-op="required"]').click();
-   assert.equal(await page.locator('.c-thinking').count(),0,'panel edit has no chat skeleton');
-   await settle(page);
-   await must.locator('.c-intent-item').filter({hasText:'캐주얼'}).first().locator('[data-panel-op="optional"]').click();await settle(page);
+   await row.locator('[data-action="panel-detail"]').focus();await page.keyboard.press('Enter');
+   const requiredDestination=page.locator('[data-placement="required_prefer"]');
+   await requiredDestination.focus();await page.keyboard.press('Enter');await settle(page);
+   assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,true,'keyboard placement');
+   await row.locator('[data-action="panel-detail"]').click();
+   await preferred.locator('[data-action="panel-place"]').click();await settle(page);
+   assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
    await row.locator('[data-action="panel-detail"]').click();
    await page.locator('.c-intent-detail [data-action="panel-editor"]').click();
    await page.locator('#panel-value').selectOption('Minimal');
@@ -175,7 +237,7 @@ try {
    assert.ok(detail.includes('빈티지한거로 볼래'));
    await snap(page,'L2-unified-chip');
    const beforeGroup=await state(page);
-   await unified.locator('[data-panel-op="required"]').click();await settle(page);
+   await page.locator('[data-placement="required_prefer"]').click();await settle(page);
    const afterGroup=await state(page);
    assert.deepEqual(afterGroup.graph.chat,beforeGroup.graph.chat);
    assert.equal(afterGroup.graph.set_id,beforeGroup.graph.set_id);
@@ -199,12 +261,79 @@ try {
   assert.ok(continued.cards.every(c=>!chosen.includes(c.product_id)),condition+': no repeated references');
   assert.equal(continued.graph.ask,null);
   await snap(page,condition+'-individual-save-and-similar');
+  // One product selection, regardless of which surface displays it. Keep history in view.
+  const currentId=continued.cards[0].product_id;
+  const savedId=continued.graph.shortlist[0].product_id;
+  const pastId=before.cards.find(c=>![currentId,savedId].includes(c.product_id)).product_id;
+  const imageFor=id=>page.locator(`.c-thread .c-cards [data-action="object-reference"][data-product="${id}"]`).first();
+  await live().nth(0).click();
+  const pastPhoto=imageFor(pastId);
+  await pastPhoto.scrollIntoViewIfNeeded();
+  // Measure before our click handler, after the browser's native focus/scroll on pointer down.
+  await pastPhoto.evaluate(e=>e.addEventListener('click',()=>{window.selectionScroll=document.querySelector('.c-thread').scrollTop;},{once:true,capture:true}));
+  await pastPhoto.click();
+  const [oldScroll,newScroll]=await page.evaluate(()=>[window.selectionScroll,document.querySelector('.c-thread').scrollTop]);
+  assert.ok(Math.abs(newScroll-oldScroll)<2,condition+`: historical selection keeps reading position (${oldScroll} -> ${newScroll})`);
+  assert.equal(await pastPhoto.evaluate(e=>e===document.activeElement),true,condition+': clicked historical photo keeps focus');
+  const sidebar=page.locator(`.c-shortlist-side [data-action="object-reference"][data-product="${savedId}"]`);
+  await sidebar.click();
+  assert.equal(await page.locator('.c-reference-item').count(),3,condition+': current, history and shortlist combine');
+  assert.equal(await imageFor(savedId).getAttribute('aria-pressed'),'true','saved reference syncs historical photo');
+  await imageFor(savedId).click();
+  assert.equal(await sidebar.getAttribute('aria-pressed'),'false','same product toggles across surfaces');
+  assert.equal(await page.locator('.c-reference-item').count(),2);
+  await sidebar.click();
+  await page.fill('#free-text','이 세 옷을 비교해줘');
+  const unchanged=await state(page);
+  await page.route('**/api/command',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'rejected',state:unchanged,error:{code:'context_blocked'}})}),{times:1});
+  await page.press('#free-text','Enter');await settle(page);
+  assert.equal(await page.inputValue('#free-text'),'이 세 옷을 비교해줘','rejection preserves unsent text');
+  assert.equal(await page.locator('.c-reference-item').count(),3,'rejection preserves selected photos');
+  await page.press('#free-text','Enter');await settle(page);
+  const mixed=await state(page);
+  assert.deepEqual(new Set(mixed.graph.chat.at(-2).references.map(c=>c.product_id)),new Set([currentId,pastId,savedId]),condition+': sends exactly the selected products');
+  assert.equal(mixed.graph.set_id,unchanged.graph.set_id);
+  assert.deepEqual(mixed.graph.shortlist,unchanged.graph.shortlist);
+  assert.equal(await page.locator('.c-reference-item').count(),0,'successful send clears all selections');
+  assert.equal(await page.locator('.c-cards [data-action="object-reference"][aria-pressed="true"], .c-tray [aria-pressed="true"]').count(),0);
+  const beforeComparison=await state(page);
+  await page.click('[data-action="tray-view"]');await page.waitForSelector('.c-library');
+  const trayTargets=page.locator('.c-library [data-action="object-reference"]');
+  assert.ok(await trayTargets.count()>=2);
+  await trayTargets.nth(0).click();await trayTargets.nth(1).click();
+  assert.equal(await page.locator('.c-library button.c-card-img[aria-pressed="true"]').count(),2,'shortlist photos select directly');
+  await page.click('#c-library-close');
+  assert.equal(await page.locator('.c-reference-item').count(),2);
+  await page.fill('#free-text','이 두 옷을 비교해줘');await page.press('#free-text','Enter');await settle(page);
+  const afterComparison=await state(page);
+  assert.equal(afterComparison.graph.set_id,beforeComparison.graph.set_id,'explanation does not recommend');
+  assert.deepEqual(afterComparison.graph.shortlist,beforeComparison.graph.shortlist);
+  assert.equal(afterComparison.graph.chat.length,beforeComparison.graph.chat.length+2);
+  assert.equal(afterComparison.graph.chat.at(-2).references.length,2,'shortlist objects are attached');
+  assert.equal(afterComparison.graph.chat.at(-1).cards?.length||0,0);
+  assert.equal(await page.locator('.c-reference-item').count(),0,'question references reset after submission');
+  await snap(page,condition+'-shortlist-question');
+
+  const distinct=[...new Set(await page.locator('.c-thread .c-cards [data-action="object-reference"]').evaluateAll(els=>els.map(e=>e.dataset.product)))];
+  assert.ok(distinct.length>=9);
+  for(const id of distinct.slice(0,8))await imageFor(id).click();
+  assert.equal(await page.locator('.c-reference-item').count(),8);
+  await imageFor(distinct[8]).click();
+  assert.equal(await page.locator('.c-reference-item').count(),8,'eight-product request limit');
+  assert.equal(await imageFor(distinct[8]).getAttribute('aria-pressed'),'false');
+  assert.match(await page.locator('.c-status-slot').innerText(),/8벌까지/);
+  while(await page.locator('.c-reference-item').count())await page.locator('.c-reference-item [data-action="object-remove"]').first().click();
+
   await page.setViewportSize({width:390,height:844});
   if(condition==='L2'){
    await page.click('[data-action="drawer"]');
    const mobileState=await state(page);
-   const arrow=page.locator('.c-understanding .c-chip-move').first();
-   await arrow.focus();await page.keyboard.press('Enter');await settle(page);
+   const chip=page.locator('.c-understanding .c-intent-item:visible [data-action="panel-detail"]').first();
+   await chip.focus();await page.keyboard.press('Enter');
+   const destination=page.locator('.c-understanding [data-action="panel-place"]:not([disabled])').first();
+   await destination.focus();await page.keyboard.press('Enter');await settle(page);
+   const mobileCells=await page.locator('.c-intent-zone').evaluateAll(els=>els.map(e=>({x:e.getBoundingClientRect().x,w:e.getBoundingClientRect().width})));
+   assert.ok(mobileCells.every(b=>Math.abs(b.x-mobileCells[0].x)<1),'four cells stack on mobile');
    assert.equal((await state(page)).graph.understanding.dirty,false);
    assert.equal((await state(page)).graph.set_id,mobileState.graph.set_id);
    assert.deepEqual((await state(page)).graph.chat,mobileState.graph.chat);
@@ -252,6 +381,53 @@ try {
   }
   await snap(page,condition+'-implicit-comparison');
  }
+ for(const condition of ['L1','L2']){
+  await page.goto(url+'/?condition='+condition);
+  await page.click('.c-top [data-action="end"]');await page.click('[data-action="wrap-end"]');
+  await page.waitForSelector('.c-wrap-page');await page.click('[data-action="new"]');
+  await page.click('[data-action="gender"][data-gender="women"]');
+  await page.click('[data-action="garment"][data-garment="Top"]');await page.click('.c-cta');
+  await page.fill('#start-text','출근용 옷의 색감은 어느 정도가 좋을지 비교해서 보여줘');await page.press('#start-text','Enter');await settle(page);
+  const before=await state(page),question=before.graph.ask;
+  assert.equal(question.kind,'degree');assert.equal(question.axis,'Tone');
+  assert.equal(question.options.length,3);assert.equal(new Set(question.options.map(o=>o.product_id)).size,3);
+  assert.equal(await page.locator('.c-ask.is-live .c-photos img').count(),3,'three real catalog photos');
+  await snap(page,condition+'-degree');
+  await page.locator('.c-ask.is-live [data-choice="options"]').nth(1).click();await settle(page);
+  const after=await state(page);
+  assert.equal(after.graph.ask,null);assert.deepEqual(after.graph.shortlist,[],'degree choice is not a save');
+  assert.equal(after.operation,'idle');
+ }
+ await page.setViewportSize({width:1440,height:1000});
+ await page.goto(url+'/?condition=L2');
+ await page.click('.c-top [data-action="end"]');await page.click('[data-action="wrap-end"]');
+ await page.waitForSelector('.c-wrap-page');await page.click('[data-action="new"]');
+ await page.click('[data-action="gender"][data-gender="women"]');
+ await page.click('[data-action="garment"][data-garment="Top"]');await page.click('.c-cta');
+ await page.fill('#start-text','너무 화려하기보다 단정함과 복실함의 경계');await page.press('#start-text','Enter');await settle(page);
+ for(let i=0;i<5 && await page.locator('.c-ask.is-live').count();i++){await page.locator('.c-ask.is-live [data-choice="skip"]').click();await settle(page);}
+ for(const text of ['너무 털달린 옷보다 적당한 정도로','털이 너무 많이 없으면 좋겠어']){
+  await page.fill('#free-text',text);await page.press('#free-text','Enter');await settle(page);
+ }
+ const panel=page.locator('.c-understanding');
+ assert.equal(await panel.locator('.c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1,'one positive feature in avoidance');
+ assert.equal(await panel.locator('[data-drop="optional_avoid"] .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1);
+ assert.equal(await panel.locator('.c-p-text').filter({hasText:/^과한 털감$/}).count(),1,'equivalent amounts share one chip');
+ assert.equal(await panel.locator('.c-p-text').filter({hasText:/^단정한 복실함$/}).count(),1,'compound mood keeps both concepts');
+ const beforeEvidence=await state(page);
+ await panel.locator('.c-p-text').filter({hasText:/^화려한 디자인$/}).click();
+ assert.ok((await panel.locator('.c-intent-detail').innerText()).includes('너무 화려하기보다'),'original quote remains evidence');
+ assert.deepEqual((await state(page)).graph.chat,beforeEvidence.graph.chat,'reading evidence is not an input');
+ await panel.locator('[data-placement="required_avoid"]').click();await settle(page);
+ assert.equal(await panel.locator('[data-drop="required_avoid"] .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1,'moving the canonical feature preserves avoidance');
+ const contrasts=await panel.locator('.c-intent-item:visible .c-p-text').evaluateAll(els=>els.map(el=>{
+  const rgb=s=>s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});
+  const lum=values=>values[0]*.2126+values[1]*.7152+values[2]*.0722;
+  const a=lum(rgb(getComputedStyle(el).color)),b=lum(rgb(getComputedStyle(el.closest('.c-intent-item')).backgroundColor));
+  return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+ }));
+ assert.ok(contrasts.every(ratio=>ratio>=4.5),'chip labels maintain readable contrast');
+ await panel.screenshot({path:join(captures,'L2-clean-keywords.png')});
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({ok:true,conditions:['B','L1','L2'],captures,checks:['save-only','no-preference-on-storage','multi-reference','results-first','popup-links-delete','mobile']}));
+ console.log(JSON.stringify({ok:true,conditions:['B','L1','L2'],captures,checks:['save-only','no-preference-on-storage','multi-reference','results-first','popup-links-delete','past-save','shortlist-questions','four-cell-panel','keyboard-placement','atomic-placement','canonical-negation','semantic-chip-dedup','chip-contrast','degree-comparison','mobile']}));
 } finally {await browser.close();backend.stdin.end(JSON.stringify({op:'close'})+'\n');}

@@ -138,7 +138,8 @@ class StateFromTextTests(StructuredHarness):
         self.assertEqual(plan["hypothesis"], self.active("hypotheses")[0]["id"])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]]
         reasons = [n['text'] for e in self.graph()['chat'] for n in e.get('notices', []) if n.get('kind') == 'rationale']
-        self.assertEqual(sum("‘단정한’ 표현을 미니멀로 해석 · 추정" in (text or "") for text in reasons + why), 1)
+        self.assertEqual(sum("미니멀 디자인" in (text or "") for text in reasons + why), 1)
+        self.assertFalse(any('추정' in (text or '') for text in reasons + why))
 
     def test_correction_replaces_only_that_axis_and_addition_widens_it(self):
         self.begin("여유 있는 핏 베이지, 7만 원 이하",
@@ -195,6 +196,7 @@ class StateFromTextTests(StructuredHarness):
 
 
 class PicksAndQuestionsTests(StructuredHarness):
+    catalog_size = 32  # AgentHarness creates this catalog in setUp, before a test method runs.
     def test_first_screen_asks_one_open_axis_then_shows_cards(self):
         self.begin()
         ask = self.graph()["ask"]
@@ -209,8 +211,8 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertTrue(again is None or again["axis"] != ask["axis"])  # a skipped axis is not asked again
 
     def test_an_open_answer_confirms_that_axis_and_the_next_screen_has_no_question(self):
-        self.catalog_size = 32  # leave unseen matches after the first four cards, regardless of request seed
         self.begin()
+        self.assertEqual(len(self.svc._graph._products(self.intent())),32)
         ask = self.graph()["ask"]
         option = ask["options"][0]
         self.reply(ids=[option["id"]])
@@ -222,10 +224,10 @@ class PicksAndQuestionsTests(StructuredHarness):
         self.assertTrue(match[0])
         why = [c["why"] for e in self.graph()["chat"] if e.get("cards") for c in e["cards"]][-4:]
         raw_why = [structured.why(self.intent(), c, False) for c in self.cards()]
-        self.assertEqual([bool(w and w.startswith("확인하신")) for w in raw_why], match)
+        self.assertEqual([bool(w and w.startswith("고르신")) for w in raw_why], match)
         entry = next(e for e in reversed(self.graph()['chat']) if e.get('cards'))
         rendered = [n['text'] for n in entry.get('notices', [])] + [w for w in why if w]
-        self.assertEqual(sum('확인하신' in text for text in rendered), 1)
+        self.assertEqual(sum('고르신' in text for text in rendered), 1)
 
     def test_picks_are_observations_and_shared_values_become_reason_chips(self):
         self.begin()
