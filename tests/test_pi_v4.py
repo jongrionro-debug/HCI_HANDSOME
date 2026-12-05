@@ -99,7 +99,7 @@ class OuterWeightTest(unittest.TestCase):
 
 class OuterMaterialTest(unittest.TestCase):
     def test_keywords_and_subcategory(self):
-        got = v4.outer_materials("비건 레더 스웨이드 트러커", "레더 재킷")
+        got = v4.outer_materials("램스킨 레더 스웨이드 트러커", "레더 재킷")
         self.assertEqual((got["Fabric"]["values"], got["Fabric"]["status"]), (["Leather"], "confirmed"))
         self.assertEqual(got["Texture"]["values"], ["Suede"])
         self.assertEqual(v4.outer_materials("무스탕 자켓", "무스탕")["Texture"]["values"], ["Shearling"])
@@ -107,7 +107,14 @@ class OuterMaterialTest(unittest.TestCase):
 
     def test_fur_needs_a_fur_word(self):
         self.assertNotIn("Fabric", v4.outer_materials("퍼플 블루종", "블루종"))
-        self.assertEqual(v4.outer_materials("페이크퍼 카라 코트", "롱코트")["Fabric"]["values"], ["Fur"])
+        self.assertEqual(v4.outer_materials("폭스퍼 카라 코트", "롱코트")["Fabric"]["values"], ["Fur"])
+
+    def test_faux_material_is_not_leather_or_fur(self):
+        self.assertNotIn("Fabric", v4.outer_materials("비건 레더 스웨이드 트러커", "레더 재킷"))
+        self.assertNotIn("Fabric", v4.outer_materials("FAUX FUR JACKET", "퍼 재킷"))
+        self.assertNotIn("Fabric", v4.outer_materials("페이크퍼 카라 코트", "롱코트"))
+        # a real material named next to the faux one is kept as matched (left for review)
+        self.assertEqual(v4.outer_materials("리얼 램스킨 카라 페이크 레더 자켓", "")["Fabric"]["values"], ["Leather"])
 
     def test_silk_is_merged_like_v3(self):
         self.assertEqual(v4.outer_materials("silk blend blazer", "블레이저")["Fabric"]["values"], ["Viscose"])

@@ -1,7 +1,5 @@
 # LUMI 현재 시스템 구현과 실행
 
-검토 버전은 `review/p01-study-improvements` 브랜치다. [P01 개선안](specs/p01-user-study-improvements.md)과 [최신 DB·세 조건 실행 안내](specs/catalog-setup.md)를 함께 읽는다. main에는 병합하지 않는다.
-
 현재 시스템의 구현 범위·동작·실행·검증을 설명하는 **유일한 문서 정본**이다. 과거 선택의 이유·승인·대체 관계는 [ADR](adr), 개발 작업 규칙은 [AGENTS.md](../AGENTS.md)에서 관리한다. 다른 설명 문서나 HTML 사본을 함께 유지하지 않는다. 문서 관리 기준은 [ADR 0009](adr/0009-common-context-layout.md)을 따른다. 지난 작업 기록·폐기한 경로의 설명은 Git 이력에서 찾는다.
 
 - [기준과 자료](#기준과-자료)
@@ -308,7 +306,7 @@ B는 위 graph 환경으로 실행한다. **L1/L2는 추가로** 같은 venv에 
 
 ### B 쇼핑 에이전트 써 보기
 
-팀원이 각자 실행하는 **로컬 단일 테스터 프로토타입**이다. 공용 웹 호스팅은 제공하지 않는다. 이번 검토는 `review/p01-study-improvements` 브랜치에서 진행한다. 기존 작업을 건드리지 않으려면 README의 새 폴더 clone 명령을 사용한다. 아래 명령은 저장소 루트의 macOS/Linux 셸 기준이다.
+팀원이 각자 실행하는 **로컬 단일 테스터 프로토타입**이다. 공용 웹 호스팅은 제공하지 않는다. 이미 clone한 팀원은 작업을 보존하고 최신 `main`을 받는다. 아래 명령은 저장소 루트의 macOS/Linux 셸 기준이다.
 
 준비물은 Python 3.11+, 팀에서 사용하는 **상품 카탈로그 SQLite와 해당 로컬 이미지**, 사진 입력을 지원하는 모델 API 키다. 실행 DB와 이미지는 저장소 밖에 둔다. 상품 DB가 없으면 위 [로컬 실행](#로컬-실행)의 팀 드라이브 `lumi-pi-unified.zip` 가져오기 절차를 먼저 따른다. 다른 사람이 사용 중인 DB를 복사할 때는 그 서버를 중지한 일관된 상품 스냅샷을 받는다. 이미지 root 아래 상대 경로는 상품 DB의 이미지 ref와 같아야 한다. B에는 SigLIP 임베딩 파일이나 `vision` 의존성이 필요 없다.
 
@@ -517,7 +515,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | 미구현·미검증 범위 | 필요한 확인 |
 |---|---|
 | 질문 루프 | v1은 구현·기본 on([ADR 0020](adr/0020-question-loop-v1.md)). 최종 카탈로그로 축 중요도 생성·팀 검토, 실제 DeepSeek 방식 선택 품질, 글 답 보강, 말과 선택 충돌 질문([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
-| 상품 카탈로그 | 통합 v5.1 최신 17,438개를 별도 SQLite/Map으로 연결한다([설정 안내](specs/catalog-setup.md)). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
+| 상품 카탈로그 | 통합 v5.1 최신 17,438개를 별도 SQLite/Map으로 연결한다([설정 안내](specs/catalog-setup.md)). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)). PI 오류 분석과 보정·축 개선 제안은 [PI 수정 및 축 개선안](specs/pi-revision.md)(검토 중) |
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |

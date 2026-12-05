@@ -2,14 +2,6 @@
 
 LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품을 탐색하는 패션 추천 연구 프로젝트다. 새 연구는 일반 LLM 쇼핑(B), FEA·PI·SigLIP 통합 추천(L1), 동일 코어와 편집 패널(L2)을 비교한다.
 
-이 브랜치는 **P01 개선 검토용** `review/p01-study-improvements`다. main에는 병합하지 않은 상태로 B·L1·L2를 함께 점검한다. [P01 개선안](docs/specs/p01-user-study-improvements.md)을 읽고, [최신 DB·세 조건 실행](docs/specs/catalog-setup.md)으로 실행한다. 데이터 ZIP·이미지·벡터·API 키는 팀의 기존 공유 경로와 개인 환경을 사용한다.
-
-```sh
-git clone --branch review/p01-study-improvements --single-branch \
-  https://github.com/jongrionro-debug/HCI_HANDSOME.git HCI_HANDSOME-p01-review
-cd HCI_HANDSOME-p01-review
-```
-
 현재 구현·동작·실행·검증의 유일한 문서 정본은 [docs/project.md](docs/project.md)다. 과거 결정과 승인·대체 관계는 [docs/adr/](docs/adr/), 개발 작업 규칙은 [AGENTS.md](AGENTS.md)에서 관리한다. 연구 설계 원문인 중간보고서와 현재 구현의 범위도 project.md에서 구분한다.
 
 ## 연구 질문
