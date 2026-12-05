@@ -509,7 +509,7 @@ LUMI_GRAPH_PYTHON=~/.venvs/lumi-graph/bin/python node tests/check_chat_browser.m
 | 미구현·미검증 범위 | 필요한 확인 |
 |---|---|
 | 질문 루프 | v1은 구현·기본 on([ADR 0020](adr/0020-question-loop-v1.md)). 최종 카탈로그로 축 중요도 생성·팀 검토, 실제 DeepSeek 방식 선택 품질, 글 답 보강, 말과 선택 충돌 질문([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
-| 상품 카탈로그 | 통합 v5.1 최신 17,438개를 별도 SQLite/Map으로 연결한다([설정 안내](specs/catalog-setup.md)). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)) |
+| 상품 카탈로그 | 통합 v5.1 최신 17,438개를 별도 SQLite/Map으로 연결한다([설정 안내](specs/catalog-setup.md)). 모델 보완값 사람 검수 30개 일치율([#41](https://github.com/jongrionro-debug/HCI_HANDSOME/issues/41)). PI 오류 분석과 보정·축 개선 제안은 [PI 수정 및 축 개선안](specs/pi-revision.md)(검토 중) |
 | DeepSeek(OpenCode Go) 품질·한도 | 합성 한국어 추출 16개×2회: 검증 통과 31/32, 중앙 지연 약 3초([ADR 0011](adr/0011-use-deepseek-api-for-real-model.md)). 참가자 말투·선택 이유·FEA→PI 가설 품질과 사용량 한도는 미평가 |
 | 써 보기 | 실제 DeepSeek로 요청 3~4회를 써 보고 ADR 0015의 수치·새로움 칸 비율·프로필 말투·값 라벨을 정한다 |
 | 실제 의미 검색 | 모델 선정 후 관련 근거 회수·오탐·근거 완전성·삭제/재색인·비용 비교 |
