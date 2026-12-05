@@ -134,6 +134,7 @@ try {
   assert.ok(!/(?:상품명|\bPI\b|등록된 속성)/.test(await reply.innerText()),condition+': no internal terminology in recommendation explanation');
   assert.ok(!/(?:사진에서 보이는 느낌을 참고|어울릴 것 같아 참고|\(추정\)|·\s*추정)/.test(await reply.innerText()),condition+': no generic photo-method or guess boilerplate');
   assert.ok(!/추정|참고한 후보/.test(await page.locator('.c-cards:not(.past) .c-card-match').allTextContents().then(xs=>xs.join(' '))),condition+': card reasons name concrete features');
+  if(condition==='B') assert.equal(await page.locator('.c-card-match').count(),0,'B: no per-card reason under products');
   assert.ok((await reply.boundingBox()).height<340,condition+': concise explanation bubble');
   if(condition!=='B'){
    assert.ok((await reply.innerText()).includes('반영한 내용'));
