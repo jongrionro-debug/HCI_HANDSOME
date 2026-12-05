@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, Callable
 import hashlib
 import json
+import re
 
 from . import dialogue
 from . import grid as grid_plan
@@ -132,6 +133,57 @@ def absorb_wishes(intent: dict[str, Any], wishes: list[dict[str, Any]], replaces
         except prefs.StateError as error:
             _log(intent, "state_rejected", wish=key, reason=str(error))
         links[key] = ids
+
+
+def apply_focus(intent: dict[str, Any], focus: list[dict[str, Any]]) -> None:
+    """focus_item (P01 fix ②): a named garment kind either moves what is shown (switch / mix) or only describes what
+    the wanted item goes with (reference, nothing changes). A switch pauses the earlier kind's conditions."""
+    state, turn = _state(intent), intent["turn"]
+    for f in focus:
+        if f["role"] == "reference":
+            _log(intent, "focus_reference", term=f["term"], types=f["types"], model_role=f["model_role"])
+            continue
+        try:
+            result = prefs.switch_focus(state, target_id=f["target_id"], types=f["types"], quote=f["quote"],
+                                        evidence=f.get("source_ids") or [], mix=f["role"] == "mix", turn=turn)
+        except prefs.StateError as error:
+            _log(intent, "state_rejected", focus=f["term"], reason=str(error))
+            continue
+        if result["type_id"] is None:
+            continue
+        for wish in intent.get("wishes", []):  # the legacy wish list must not keep the earlier kind either
+            if wish["target_id"] in (f["target_id"], None) and any(b["feature"] == "Type" for b in wish["pi"]):
+                wish["pi"] = [b for b in wish["pi"] if b["feature"] != "Type"]
+        intent["wishes"] = [w for w in intent.get("wishes", []) if w["pi"] or w["fea"] or w["price"] is not None]
+        intent["focus_note"] = {"term": f["term"], "role": f["role"], **result,
+                                "paused_labels": _labels(state, result["paused"]),
+                                "restored_labels": _labels(state, result["restored"])}
+        _log(intent, "focus_switch", term=f["term"], role=f["role"], model_role=f["model_role"],
+             **{k: result[k] for k in ("from", "to", "paused", "restored")})
+
+
+def _labels(state: dict[str, Any], ids: list[str]) -> list[str]:
+    out = []
+    for item_id in ids:
+        found = prefs.find(state, item_id)
+        item = found[1] if found else {}
+        if item.get("kind") == "pi" and item.get("axis") != "Type":
+            out += [value_label(item["axis"], v) for v in item["values"]]
+    return list(dict.fromkeys(out))
+
+
+def focus_sentence(note: dict[str, Any], cards: int, size: int) -> str:
+    """The code-written line for a kind switch (the agent never writes screen sentences)."""
+    new = "·".join(value_label("Type", v) for v in note["to"]) or note["term"]
+    old = "·".join(value_label("Type", v) for v in note["from"] if v not in note["to"])
+    text = f"이번엔 {new}{'도 함께' if note['role'] == 'mix' else ''} 볼게요."
+    if note["paused_labels"] and old:
+        text += f" {old}를 보면서 정한 {', '.join(note['paused_labels'])} 조건은 잠시 빼 두었어요. 다시 {old}를 보면 되살려요."
+    if note["restored_labels"]:
+        text += f" 전에 {new}에서 정한 {', '.join(note['restored_labels'])} 조건은 다시 적용했어요."
+    if cards < size:
+        text += f" 조건에 맞는 {new}가 {cards}벌뿐이라 다른 종류로 채우지 않았어요." if cards else ""
+    return text
 
 
 def _feeling_ref(intent: dict[str, Any], fea_keys: list[str]) -> str | None:
@@ -268,7 +320,7 @@ def note_feedback(intent: dict[str, Any], cards: list[dict[str, Any]], fresh: li
                 continue
             values = sorted(shared)
             item_id = prefs.suppose(state, target_id=target_id, axis=axis, values=values, source="common_pi",
-                                    evidence=[obs], scope=sc, turn=turn)
+                                    evidence=[obs], scope={}, turn=turn)  # a pick reading holds for the whole request
             item_id = item_id or next((h["id"] for h in prefs.active(state, "hypotheses", target_id, sc, kind="pi")
                                        if h["axis"] == axis and h["values"] == values and h["target_id"] == target_id), None)
             if item_id:
@@ -321,6 +373,7 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
         reference = dict(members[0]) if members else None
         similar = hooks.get("similar") or (lambda p, _ref: max(grid_plan.pi_overlap(p, m) for m in members))
         result = grid_plan.plan_from_state(candidates, state, tid, sc, seed=f"{seed}:{tid}", turn=turn, size=quotas[tid],
+                                           spread_style=wants_variety(intent),
                                            requirement_priority=lambda p: dialogue.requirement_priority(intent, p),
                                            different_from=intent.get("previous_grid_facts", []) if intent.get("explore_direction") else None,
                                            focus_axes=[c["axis"] for c in intent.get("turn_changes", []) if c.get("axis")],
@@ -340,6 +393,14 @@ def plan(intent: dict[str, Any], products: list[dict[str, Any]], turn: int, seed
     return {"status": "results" if cards else "no_results", "cards": cards, "exposures": exposures,
             "pool_sizes": pool_sizes, "shortage": len(cards) < grid_plan.grid_size(),
             "continuation_queues": continuation_queues}
+
+
+VARIETY_WORDS = re.compile(r"다양|여러\s*(?:가지|스타일|느낌|종류)|이것저것|아무거나|잘\s*모르|골고루")
+
+
+def wants_variety(intent: dict[str, Any]) -> bool:
+    """"다양하게 보여줘", "아무거나", "잘 모르겠어", or an explore request: styles may differ across the cards."""
+    return bool(intent.get("explore_direction") or VARIETY_WORDS.search(intent.get("turn_text") or ""))
 
 
 def search_key(intent: dict[str, Any]) -> str:
@@ -632,7 +693,7 @@ def answer(intent: dict[str, Any], question: dict[str, Any], reply: dict[str, An
         _state(intent), candidate, {"choice": "options" if reply["choice"] == "options" else "skip",
                                     "values": [o["value"] for o in chosen], "strengths": strengths,
                                     "quote": ", ".join(o["label"] for o in chosen)},
-        scope=scope(intent), turn=intent["turn"])
+        scope={}, turn=intent["turn"])  # an answer holds for the whole request, not only the situation it was asked in
     _log(intent, "answer", question_id=question["question_id"], mode=question["mode"], kind=candidate["kind"],
          choice=reply["choice"], changed=changed)
     intent["ask"] = None

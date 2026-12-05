@@ -708,8 +708,16 @@ class OpenAIResponsesGateway(ModelOperations):
                              images: list[dict[str, str]]) -> dict[str, Any]:
         return self._complete(instructions, payload, schema, name="lumi_json", images=images)
 
+    # Whether the endpoint takes a sampling temperature (reasoning models on the Responses API reject it).
+    supports_temperature = False
+
+    def complete_deterministic(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
+        """Temperature 0 where the endpoint supports it (situation readings: the same words read the same way)."""
+        return self._complete(instructions, payload, schema, name="lumi_json",
+                              temperature=0.0 if self.supports_temperature else None)
+
     def _complete(self, instructions: str, data: dict[str, Any], schema: dict[str, Any], *, name: str,
-                  images: list[dict[str, str]] | None = None) -> dict[str, Any]:
+                  images: list[dict[str, str]] | None = None, temperature: float | None = None) -> dict[str, Any]:
         if not isinstance(instructions, str) or not isinstance(data, dict) or not isinstance(schema, dict):
             raise StyleMateError("invalid_input", "JSON conversion requires instructions, payload and schema.")
         try:
@@ -721,6 +729,8 @@ class OpenAIResponsesGateway(ModelOperations):
             raise StyleMateError("invalid_input", "JSON conversion input is invalid or too large.") from None
 
         payload = self._build_payload(instructions, user_input, schema, name)
+        if temperature is not None:
+            payload["temperature"] = temperature
         if images:
             # Only bounded, locally read JPEGs. URLs are never fetched from model output.
             try:
@@ -885,6 +895,7 @@ class OpenCodeGoChatGateway(OpenAIResponsesGateway):
     """
 
     user_agent = "lumi-memory-prototype/1"
+    supports_temperature = True  # OpenAI-compatible chat/completions
 
     def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
         content = [{'type': 'text', 'text': text}]
