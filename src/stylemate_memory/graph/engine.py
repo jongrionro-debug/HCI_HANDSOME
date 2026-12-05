@@ -218,11 +218,12 @@ class GraphEngine:
         return gateway is not None and not isinstance(gateway, FakeModelGateway)
 
     def _call(self, intent: dict[str, Any], kind: str, instructions: str, payload: dict[str, Any],
-              schema: dict[str, Any], images: list[dict[str, str]] | None = None) -> Any:
+              schema: dict[str, Any], images: list[dict[str, str]] | None = None, deterministic: bool = False) -> Any:
         started = time.monotonic()
         entry = {"turn": intent["turn"], "event": "llm_call", "kind": kind, "ok": False}
         try:
             result = (self.bridge.complete(instructions, payload, schema, images) if images
+                      else self.bridge.complete(instructions, payload, schema, deterministic=True) if deterministic
                       else self.bridge.complete(instructions, payload, schema))
             entry["ok"] = True
             return result
@@ -254,6 +255,7 @@ class GraphEngine:
         intent = deepcopy(state["intent"])
         event = state["event"] or {"type": "explore", "command_id": None}
         intent["event"] = {k: event.get(k) for k in ("type", "command_id", "action")}
+        intent["turn_text"] = str(event.get("chat_text") or event.get("text") or "")[:400]  # ④ variety wording
         intent["pending_error"] = None
         intent["route_question"] = None
         intent["notices"] = []  # this turn's result sentences (code templates, ADR 0022)
@@ -262,6 +264,7 @@ class GraphEngine:
         intent.pop("agent_ask", None)
         intent.pop("critique_note", None)
         intent.pop("impression_note", None)
+        intent.pop("focus_note", None)
         intent["chat_fresh"] = False
         intent.pop("rewind", None)
         if event.get("command_id") and event["command_id"] in intent["processed"]:
@@ -991,6 +994,9 @@ class GraphEngine:
                                      {f"{turn_tag}-{key}" for key in out["replaces"]},
                                      {f"{turn_tag}-{imp['wish_key']}": imp["en"] for imp in out["impressions"] if imp.get("en")})
             rejected += structured.reject_readings(intent, out["rejections"])
+            structured.apply_focus(intent, out.get("focus", []))
+            if out.get("focus_dropped"):
+                questions.log(intent, {"turn": intent["turn"], "event": "type_by_focus_item", "quotes": out["focus_dropped"]})
         self._agent_hypotheses(intent, [imp for imp in out["impressions"] if imp["wish_key"] in kept], turn_tag, rejected)
         if study:
             structured.absorb_hypotheses(intent, intent["hypotheses"])
@@ -1359,6 +1365,7 @@ class GraphEngine:
             hooks = {}
             if plan is None:
                 if not intent.get('browse_more'):
+                    self._read_situation(intent)  # L1/L2 shared: what the situation suggests (system readings)
                     self._read_feelings(intent, products)  # L1/L2 shared visual core
                 elif not intent.get('anchor'):
                     # Old checkpoints / edited panels have no valid queue. Rebuild once around the visible
@@ -1441,6 +1448,41 @@ class GraphEngine:
             questions.log(intent, {"turn": intent["turn"], "event": "not_ready", "problems": problems})
             study.log(intent, {"event": "not_ready", "problems": problems})
 
+    def _read_situation(self, intent: dict[str, Any]) -> None:
+        """P01 fix ③: read the request's situation once per situation (temperature 0, versioned prompt), check it
+        against the dictionary and store it as system readings below every user condition. A changed situation
+        replaces the earlier readings; a failed call leaves the screen as it was (no reading, logged)."""
+        from . import situation_reading as sr
+        if not intent.get("situations"):
+            return
+        key = list(sr.situation_key(intent))
+        done = intent.get("situation_reading") or {}
+        if done.get("key") == key and done.get("prompt_version") == sr.PROMPT_VERSION:
+            return
+        if done:
+            sr.retire(intent)
+        record = {"key": key, "prompt_version": sr.PROMPT_VERSION, "model": getattr(getattr(getattr(self.bridge, "s", None), "gateway", None), "model", None),
+                  "turn": intent["turn"], "targets": {}}
+        for target in intent["targets"]:
+            tid, garment = target["target_id"], target["garment_type"]
+            payload = sr.payload(intent, garment, self.bridge.registry)
+            try:
+                raw = self._call(intent, "situation_reading", sr.INSTRUCTIONS, payload, sr.schema(), deterministic=True)
+            except StyleMateError as error:
+                questions.log(intent, {"turn": intent["turn"], "event": "situation_reading", "ok": False,
+                                       "target_id": tid, "error": error.code})
+                continue
+            reading, dropped = sr.validate(raw, payload["allowed"])
+            new = sr.apply(intent, tid, reading, f"situation:{sr.digest(reading)}")
+            record["targets"][tid] = {"reading": reading, "hypotheses": new}
+            questions.log(intent, {"turn": intent["turn"], "event": "situation_reading", "ok": True, "target_id": tid,
+                                   "prompt_version": sr.PROMPT_VERSION, "reading": reading, "dropped": dropped,
+                                   "hypotheses": new})
+            if dropped:
+                questions.log(intent, {"turn": intent["turn"], "event": "situation_reading_dropped", "target_id": tid,
+                                       "dropped": dropped})
+        intent["situation_reading"] = record
+
     def _read_feelings(self, intent: dict[str, Any], products: list[dict[str, Any]]) -> None:
         """L2 "feeling" path: a said feeling is read once from the PI of the photos that look most like it. The
         reading is an unconfirmed hypothesis (source siglip_feeling); the question loop may ask about it."""
@@ -1500,7 +1542,7 @@ class GraphEngine:
         refs = (intent.get("refinement") or {}).get("product_ids", [])
         evidence = [f"product:{pid}" for pid in refs] if refs else ([selection] if selection else [])
         new = preferences.suppose(state, target_id=target, axis="Style", values=[value], source="siglip_style",
-                                  evidence=evidence, scope=sc, turn=intent["turn"])
+                                  evidence=evidence, scope={}, turn=intent["turn"])
         self._note_siglip(intent, ["no_common_pi"], model=vision.model, value=value, hypothesis=new,
                           products=[c["product_id"] for c in same])
 
@@ -1613,6 +1655,11 @@ class GraphEngine:
         self._result_sentences(result["intent"])
         if structured.on(result["intent"]):
             dialogue.explain(result["intent"])
+            note = result["intent"].pop("focus_note", None)
+            if note and result["intent"].get("outcome") == "grid":
+                cards = len((result["intent"].get("last_grid") or {}).get("cards", []))
+                result["intent"].setdefault("notices", []).insert(
+                    0, {"kind": "focus", "text": structured.focus_sentence(note, cards, grid_plan.grid_size())})
         self._record_chat(result["intent"])
         return result
 

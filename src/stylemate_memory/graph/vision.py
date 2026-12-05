@@ -178,6 +178,20 @@ def feeling_readings(vision: "Vision", pool: list[dict[str, Any]], english: str,
     return out
 
 
+SITUATION_WEIGHT = 0.5  # the situation photo sentence counts half of the user's own feeling words (가정)
+
+
+def situation_query(intent: dict[str, Any], target_id: str) -> str | None:
+    """The situation's photo sentence from the readings that survived user conditions and deletions."""
+    from . import preferences as prefs
+    from . import situation_reading as sr
+    reading = ((intent.get("situation_reading") or {}).get("targets") or {}).get(target_id)
+    if not reading:
+        return None
+    values = sr.active_values(prefs.ensure(intent), target_id)
+    return sr.image_query(reading["reading"].get("scene") or "", values["want"], values["avoid"])
+
+
 def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str, Any]]) -> dict[str, Any]:
     """The hooks structured.plan passes to grid.plan_from_state for one L2 turn: visual, within, similar, plus
     notes (which cards a feeling or the picked photos put first) and used (the paths that really ran)."""
@@ -209,6 +223,14 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             fits[tid]={p['product_id']:fits[tid].get(p['product_id'],0.0)-avoided.get(p['product_id'],0.0) for p in pools[tid]}
             used += ['feeling']*neg_parts['text']
         used += ["feeling"] * parts["text"] + ["similar"] * parts["photo"]
+        query = situation_query(intent, tid)
+        if query:  # P01 fix ③: weaker than the user's own words, rebuilt from the readings still in effect
+            sit_fit, sit_parts = vibe.blend(vision, pools[tid], [query], [])
+            if sit_parts["text"]:
+                weight = SITUATION_WEIGHT if fits[tid] else 1.0
+                fits[tid] = {p["product_id"]: fits[tid].get(p["product_id"], 0.0) + weight * sit_fit.get(p["product_id"], 0.0)
+                             for p in pools[tid]}
+                used.append("situation")
         if parts["lead"]:
             top = sorted(fits[tid], key=lambda pid: (-fits[tid][pid], pid))[:vibe.TOP_WHY]
             notes[tid] = {"top": top, "lead": parts["lead"], "quote": positive[-1]["quote"] if parts["text"] else None}

@@ -894,7 +894,8 @@ def study_candidates(state: dict[str, Any], pool: list[dict[str, Any]], target_i
     skipped = {o["axis"] for o in prefs.active(state, "observations", target_id, scope) if o["kind"] == "skip" and o["axis"]}
     blocked = set(asked_axes) | skipped | set(SKIP_AXES)
     out: list[dict[str, Any]] = []
-    hyps = sorted(prefs.active(state, "hypotheses", target_id, scope, kind="pi"), key=lambda h: (-h["turn"], h.get("source", "").startswith("siglip"), h["id"]))
+    hyps = sorted((h for h in prefs.active(state, "hypotheses", target_id, scope, kind="pi") if h.get("source") != "situation"),
+                  key=lambda h: (-h["turn"], h.get("source", "").startswith("siglip"), h["id"]))  # situation readings show on the panel
     shared = [h for h in hyps if h["id"] in set(reason_ids)]
     if len(shared) >= REASON_MIN_SHARED:
         shared = shared[:MAX_CHIPS]

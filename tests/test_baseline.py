@@ -173,6 +173,19 @@ class BaselineTests(AgentHarness):
         self.assertEqual(self.svc.state()['operation'], 'interpretation_pending')
         self.assertEqual(len(gateway.calls), baseline.MAX_STEPS)
 
+    def test_search_only_loop_ends_with_one_forced_finish_over_inspected_hits(self):
+        """P01 study: the model re-worded the same search every step; the turn must end, not fail."""
+        def finish(payload):
+            ids = payload['tool_results'][-1]['valid_inspected_ids'][:2]
+            return action('finish', recommendations=[{'product_id': i, 'reason': '사진으로 비교했어요.'} for i in ids])
+        gateway = self.setup_search([action('search', query='Navy knit')] * baseline.MAX_STEPS + [finish])
+        self.begin()
+        self.assertEqual(self.svc.state()['operation'], 'idle')
+        self.assertEqual(len(self.svc.state()['cards']), 2)
+        self.assertEqual(len(gateway.calls), baseline.MAX_STEPS + 1)
+        self.assertEqual(len(self.log('baseline_forced_finish')), 1)
+        self.assertTrue(gateway.photos[-1])
+
     def test_image_failure_does_not_silently_recommend_from_titles(self):
         self.setup_search()
         with patch.object(self.svc._graph_bridge, 'product_photo', side_effect=StyleMateError('context_blocked')):

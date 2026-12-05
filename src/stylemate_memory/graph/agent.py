@@ -24,7 +24,11 @@ from .questions import MODE_NAMES, SIGNALS
 
 TOOL_NAMES = ("update_pi", "add_impression", "add_visual_condition", "ask_question", "critique")
 # ADR 0030 structured core (L1/L2): the same tools plus an explicit correction flag and a way to turn down a reading.
-STUDY_TOOL_NAMES = TOOL_NAMES + ("reject_reading", "track_requirement")
+STUDY_TOOL_NAMES = TOOL_NAMES + ("reject_reading", "track_requirement", "focus_item")
+FOCUS_ROLES = ("switch", "reference", "mix")
+# "청바지랑 입을", "청바지에 어울리는", "청바지 위에": the kind is what the wanted item goes WITH, not what to show.
+REFERENCE_AFTER = (r"^\s*(?:와|과|랑|이랑|하고|에|에다|에도)\s*(?:같이|함께|잘)?\s*(?:입|매치|코디|어울|받쳐|맞)",
+                   r"^\s*(?:위에|밑에|아래|안에|속에|위로|아래로)")
 CRITIQUE_AXES = ("Fit", "Tone", "Length", "Weight")  # ordinal axes with a v3 score (ADR 0016)
 VISUAL_DIRECTIONS = ("present", "absent")
 VISUAL_STRENGTHS = ("must", "want")
@@ -69,6 +73,9 @@ def agent_schema(names: tuple[str, ...] = TOOL_NAMES, modes: tuple[str, ...] = M
             "terms": _strings(8), "en": _nullable(_string(120)),
             "pi_axes": _strings(8), "pi_coverage": {"type": "string", "enum": ["exact", "partial", "none"]}}),
         "reject_reading": _object({"reading_id": _string(64), "quote": _string(400)}),
+        "focus_item": _object({"target_id": target, "term": _string(40),
+                               "role": {"type": "string", "enum": list(FOCUS_ROLES)},
+                               "types": _strings(4), "quote": _string(400)}),
     }
     if "reject_reading" in names:  # study core: update_pi says whether it corrects an earlier word or adds to it
         tools["update_pi"]["properties"]["replaces"] = {"type": "boolean"}
@@ -133,6 +140,16 @@ sentences other than the ask_question prompt."""
 
 STUDY_INSTRUCTIONS = AGENT_INSTRUCTIONS + """
 A question about the meaning of a term is not a preference. Do not emit update_pi just because that term is named in a terminology question.
+- focus_item: whenever the user names a garment KIND (Type value) of the requested item, say what that word does.
+  term = the user's word ("청바지"), types = the registry Type value(s) it means for that target's garment, quote = the
+  exact fragment. role:
+    switch    = the user now wants to see that kind instead of what they were browsing ("청바지 보여줘",
+                "청바지도 볼래요", "이제 청바지로"). "~도" after browsing another kind is a switch of browsing focus in the
+                same situation, not a request to mix both.
+    mix       = they explicitly want both kinds together ("슬랙스랑 청바지 섞어서", "둘 다 비교해서").
+    reference = the kind only describes what the wanted item goes with ("청바지랑 입을 재킷", "청바지에 어울리는").
+  Do NOT also call update_pi on Type for the same words; code applies the focus. Keep colour/style words of the same
+  sentence as their own update_pi ("검정색 청바지도" -> focus_item 청바지 + update_pi Color Black).
 Study core additions:
 - Decide the semantic dimension before choosing a tool. "덜 반질반질한 느낌" is surface gloss, not a
   request for Minimal style. Concrete texture/material/neckline/sleeve/button requests do NOT require
@@ -314,6 +331,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
     wishes, impressions, visual, critiques = [], [], [], []
     replaces: list[str] = []
     rejections: list[dict[str, str]] = []
+    focus: list[dict[str, Any]] = []
     reading_ids = {r["id"] for r in payload.get("readings") or []}
     ask: dict[str, Any] | None = None
     accepted: list[str] = []
@@ -453,6 +471,28 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
             rejections.append({"reading_id": args["reading_id"], "quote": args["quote"]})
             accepted.append(name)
             kept_calls.append(deepcopy(call))
+        elif name == "focus_item":
+            ids = _user_ids(payload, args.get("quote"))
+            if not ids:
+                drop(name, "quote_not_in_text")
+                continue
+            term, types = args.get("term"), args.get("types")
+            if (args.get("role") not in FOCUS_ROLES or not isinstance(term, str) or not term.strip()
+                    or not isinstance(types, list) or not types or len(types) > 4
+                    or not set(types) <= set((pi.get("Type") or {}).get("values") or [])):
+                drop(name, "focus_shape")
+                continue
+            try:  # a kind of another garment ("재킷" while looking at trousers) never moves this target's focus
+                registry.validate_binding({"domain": "PI", "feature": "Type", "values": list(types), "match": "any",
+                                           "polarity": "prefer", "strength": "soft"}, _garment(payload, target_id))
+            except Exception:
+                drop(name, "value_not_for_garment")
+                continue
+            role = "reference" if _reference_use(payload, term) else args["role"]
+            focus.append({"target_id": target_id, "term": term.strip(), "role": role, "model_role": args["role"],
+                          "types": list(dict.fromkeys(types)), "quote": args["quote"], "source_ids": ids})
+            accepted.append(name)
+            kept_calls.append(deepcopy(call))
         elif name == "track_requirement":
             if not _user_ids(payload, args.get("quote")):
                 drop(name, "quote_not_in_text")
@@ -494,10 +534,45 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                               "direction": DIRECTIONS[args["direction"]], "step": STEPS[args["step"]], "quote": args["quote"]})
             accepted.append(name)
             kept_calls.append(deepcopy(call))
+    dropped_types: list[str] = []  # not a fault of the answer: no repair call is spent on it
+    wishes = _without_focus_types(wishes, focus, dropped_types)
     return {"parse": {"situations": raw["situations"], "wishes": wishes, "questions": []},
             "impressions": impressions, "visual": visual, "ask": ask, "critiques": critiques,
             "replaces": replaces, "rejections": rejections, "accepted": accepted, "rejected": rejected,
-            "requirements": requirements, "kept_calls": kept_calls}
+            "requirements": requirements, "kept_calls": kept_calls, "focus": focus,
+            "focus_dropped": dropped_types}
+
+
+def _reference_use(payload: dict[str, Any], term: str) -> bool:
+    """Code decides reference over the model when the words right after the kind say "goes with"."""
+    import re
+    for source in payload["sources"]:
+        if source["kind"] != "user_text":
+            continue
+        for match in re.finditer(re.escape(term), source["content"]):
+            after = source["content"][match.end():match.end() + 16]
+            if any(re.match(p, after) for p in REFERENCE_AFTER):
+                return True
+    return False
+
+
+def _without_focus_types(wishes: list[dict[str, Any]], focus: list[dict[str, Any]],
+                         dropped: list[str]) -> list[dict[str, Any]]:
+    """A named kind goes through focus_item only: Type bindings of the same target (switch / mix) or of the same
+    words (reference) are taken out of update_pi, so "청바지도" can no longer pile up as Type [Jeans, Trousers]."""
+    if not focus:
+        return wishes
+    out = []
+    for wish in wishes:
+        drop_type = any(f["target_id"] == wish["target_id"] and (f["role"] != "reference" or f["term"] in wish["quote"])
+                        for f in focus)
+        if drop_type and any(b["feature"] == "Type" for b in wish["pi"]):
+            wish = dict(wish, pi=[b for b in wish["pi"] if b["feature"] != "Type"])
+            dropped.append(wish["quote"])
+            if not (wish["pi"] or wish["fea"] or wish["price"] is not None):
+                continue
+        out.append(wish)
+    return out
 
 
 # ---- result sentences (code templates; the agent never writes them) --------------------------------------

@@ -584,3 +584,29 @@ class BaselineDialogueTests(AgentHarness):
             data = json.dumps(gateway.payloads[-1])
             self.assertNotIn('product_assertions', data)
             self.assertNotIn('hypotheses', data)
+
+
+class PanelPlacedRequirementTests(unittest.TestCase):
+    """P01 fix ①: a panel-set requirement is not switched off by a later, different mood clause."""
+
+    def test_new_mood_does_not_retire_a_panel_placed_mood(self):
+        from stylemate_memory.graph import dialogue
+        intent = {'turn': 3, 'targets': [{'target_id': 'top'}], 'requirements': [
+            {'id': 'req-1', 'active': True, 'status': 'pending', 'target_id': 'top', 'dimension': 'style',
+             'summary': '단정한 느낌', 'quote': '단정하게', 'polarity': 'prefer', 'verification': 'appearance',
+             'terms': [], 'en': None, 'turn': 1, 'panel_placed': True, 'required': True}]}
+        dialogue.record_requirements(intent, {'requirements': [{'target_id': 'top', 'quote': '좀 더 밝게',
+            'dimension': 'style', 'summary': '밝은 느낌', 'polarity': 'prefer', 'verification': 'appearance',
+            'terms': [], 'en': None}], 'kept_calls': []}, [])
+        self.assertTrue(intent['requirements'][0]['active'])
+
+    def test_a_concrete_correction_still_replaces_a_panel_placed_requirement(self):
+        from stylemate_memory.graph import dialogue
+        intent = {'turn': 3, 'targets': [{'target_id': 'top'}], 'requirements': [
+            {'id': 'req-1', 'active': True, 'status': 'pending', 'target_id': 'top', 'dimension': 'sleeve_length',
+             'summary': '긴 소매', 'quote': '소매 길게', 'polarity': 'prefer', 'verification': 'appearance',
+             'terms': [], 'en': None, 'turn': 1, 'panel_placed': True}]}
+        dialogue.record_requirements(intent, {'requirements': [{'target_id': 'top', 'quote': '소매는 짧게',
+            'dimension': 'sleeve_length', 'summary': '짧은 소매', 'polarity': 'prefer', 'verification': 'appearance',
+            'terms': [], 'en': None}], 'kept_calls': []}, [])
+        self.assertFalse(intent['requirements'][0]['active'])

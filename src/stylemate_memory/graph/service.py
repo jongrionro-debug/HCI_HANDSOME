@@ -47,7 +47,11 @@ class GraphBridge:
 
     # model thread -------------------------------------------------------
     def complete(self, instructions: str, payload: dict[str, Any], schema: dict[str, Any],
-                 images: list[dict[str, str]] | None = None) -> Any:
+                 images: list[dict[str, str]] | None = None, deterministic: bool = False) -> Any:
+        if deterministic and not images:
+            method = getattr(self.s.gateway, 'complete_deterministic', None)
+            if method is not None:
+                return method(instructions, payload, schema)
         if images:
             method = getattr(self.s.gateway, 'complete_with_images', None)
             if method is None:
