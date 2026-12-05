@@ -445,6 +445,40 @@ def run(intent: dict[str, Any], event: dict[str, Any], products: list[dict[str, 
                 inspected.add(pid)
             results.append({'tool': 'inspect', 'products': [details(by_id[pid]) for pid in ids], 'photos_attached': ids})
             log({'event': 'baseline_tool', 'tool': 'inspect', 'product_ids': ids})
+    # The steps ran out without a finish (e.g. the model kept re-wording the same search). Show it the photos of the
+    # first new search hits and ask once more for a finish only, so the turn ends instead of failing.
+    if not inspected & (retrieved | known) & allowed:
+        order = [p['product_id'] for r in results if r.get('tool') == 'search' for p in r.get('products', [])]
+        for pid in [pid for pid in dict.fromkeys(order) if pid in allowed and pid in by_id
+                    and _price_ok(by_id[pid], budget)][:grid.grid_size()]:
+            images[pid] = photo(by_id[pid], read_photo)
+            inspected.add(pid)
+        if inspected:
+            results.append({'tool': 'inspect', 'products': [details(by_id[pid]) for pid in sorted(inspected)],
+                            'photos_attached': sorted(inspected)})
+            log({'event': 'baseline_forced_inspect', 'product_ids': sorted(inspected)})
+    valid_choices = inspected & (retrieved | known) & set(by_id) & allowed
+    if valid_choices:
+        results.append({'tool': 'error', 'message': 'No steps left. You must return action=finish now, choosing only from valid_inspected_ids.',
+                        'valid_inspected_ids': sorted(valid_choices)})
+        data = context | {'active_budget': dict(budget), 'step': MAX_STEPS, 'steps_remaining': 1,
+                          'tool_results': results, 'inspected_ids': sorted(inspected)}
+        try:
+            action = validate(call(INSTRUCTIONS, data, schema(), list(images.values())))
+        except StyleMateError:
+            action = None
+        recs = (action or {}).get('recommendations') or []
+        if (action and action['action'] == 'finish' and recs and len(recs) <= grid.grid_size()
+                and all(r['product_id'] in valid_choices and _price_ok(by_id[r['product_id']], budget) for r in recs)):
+            log({'event': 'baseline_forced_finish', 'product_ids': [r['product_id'] for r in recs]})
+            chosen_ids = {r['product_id'] for r in recs}
+            recipes = searches if continuing and searches else [
+                {k: r.get(k) for k in ('query', 'min_price', 'max_price')} for r in results if r.get('tool') == 'search'
+                and any(p['product_id'] in chosen_ids for p in r.get('products', []))]
+            return {'version': VERSION, 'summary': old['summary'] if continuing and old.get('summary') else action['summary'].strip(), 'message': action['message'],
+                    'recommendations': recs, 'question': action['question'], 'inspected_ids': sorted(inspected),
+                    'searches': recipes, 'budget': budget, 'request_texts': context['request_texts'],
+                    'shown_ids': list(dict.fromkeys(shown + [r['product_id'] for r in recs])), 'rejected_ids': rejected}
     raise StyleMateError('invalid_output', '검색·사진 확인 후 추천을 마무리하지 못했어요. 다시 시도해 주세요.')
 
 
