@@ -384,7 +384,8 @@ function recCards(x, g, entry) {
     const saved = inTray.has(card.product_id);
     const save = researchUi(g) && x.isOpen() ? button(live?"card-save":"product-save", saved ? "후보함에 담김 · 빼기" : "후보함에 담기",
       `data-card="${esc(card.candidate_id)}" data-product="${esc(card.product_id)}" class="c-btn ghost c-save" aria-pressed="${saved}" aria-label="${esc(card.title)} ${saved ? '후보함에서 빼기' : '후보함에 담기'}"`, !x.canFeedback()) : "";
-    const why = humanReplyText(card.why);
+    // B shows no per-card reason under the product (team decision 2026-12-05); the reason stays in state and logs.
+    const why = g.condition === "B" ? "" : humanReplyText(card.why);
     return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${why ? `<span class="c-card-match">${esc(why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${save}${decide}</article>`;
   }).join("");
   if (!live) return `<div class="c-cards past">${cards}</div>`;
