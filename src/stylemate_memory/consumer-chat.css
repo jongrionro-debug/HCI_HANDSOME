@@ -727,7 +727,6 @@
 .chat-ui .c-ftile.is-avoid .c-ftile-v, .chat-ui .c-ftile.is-avoid .c-val { color: var(--c-ink); }
 .chat-ui .c-sep { color: var(--c-faint); font-weight: 400; }
 .chat-ui .c-val { min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.5; text-align: left; overflow-wrap: anywhere; }
-.chat-ui .c-val.is-must::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 5px; border-radius: 50%; background: var(--c-ink); vertical-align: middle; }
 .chat-ui .c-feature-values { display: grid; gap: 5px; min-width: 0; }
 .chat-ui .c-condition { min-width: 0; }
 .chat-ui .c-condition-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
@@ -862,3 +861,22 @@
 .chat-ui .c-home-pill { min-height: 36px; padding: 0 22px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--c-muted); }
 .chat-ui .c-home-pill[aria-pressed="true"] { background: var(--c-ink); color: #fff; box-shadow: 0 6px 14px -8px rgba(11,21,48,.6); }
 .chat-ui .c-home-pill:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--c-ink); }
+
+/* 2026-12-11 (3): each value has its own 꼭 switch, so no extra dot; the feature name sits on the first value's line */
+.chat-ui .c-ftile { align-items: start; }
+.chat-ui .c-ftile-h { padding-top: 6px; }
+.chat-ui .c-ftile:not(.is-must) .c-val.is-must::before { content: none; }
+
+/* opening screen on midnight navy (the logo's own ink), light text, the input stays white */
+.chat-ui.c-home { color: #e8eeff;
+  background: radial-gradient(900px 520px at 50% 38%, #233a78 0%, #13224f 45%, #0a1430 100%); }
+.chat-ui.c-home .c-home-logo { filter: brightness(1.9) saturate(1.1) drop-shadow(0 10px 30px rgba(80, 130, 255, .35)); }
+.chat-ui.c-home .c-home-line { color: #b9c6e6; }
+.chat-ui.c-home .c-home-who { background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); }
+.chat-ui.c-home .c-home-pill { color: #b9c6e6; }
+.chat-ui.c-home .c-home-pill:hover:not(:disabled):not([aria-pressed="true"]) { color: #fff; }
+.chat-ui.c-home .c-home-pill[aria-pressed="true"] { background: #fff; color: var(--c-ink); box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .6); }
+.chat-ui.c-home .c-home-composer { border-color: transparent; box-shadow: 0 24px 48px -24px rgba(0, 0, 0, .6); }
+.chat-ui.c-home .c-home-ex { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .14); color: #c6d2ee; }
+.chat-ui.c-home .c-home-ex:hover:not(:disabled) { background: rgba(255, 255, 255, .12); color: #fff; border-color: rgba(255, 255, 255, .28); }
+.chat-ui.c-home :focus-visible { outline-color: #8fb3ff; }
