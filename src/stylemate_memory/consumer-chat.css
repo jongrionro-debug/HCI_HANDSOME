@@ -625,3 +625,58 @@
   .chat-ui .c-intent-pair { grid-template-columns: 1fr; }
   .chat-ui .c-intent-zone { min-height: 76px; }
 }
+
+/* ---- 이해한 것: feature rows (2026-12-11) ---- */
+.chat-ui .c-frows { display: grid; gap: 2px; margin-top: 10px; }
+.chat-ui .c-frow { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; align-items: start; padding: 9px 0; border-bottom: 1px solid var(--c-line); }
+.chat-ui .c-frow:last-child { border-bottom: 0; }
+.chat-ui .c-frow-name { padding-top: 6px; font-size: 12px; font-weight: 600; color: var(--c-muted); }
+.chat-ui .c-frow .c-ps { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.chat-ui .c-understanding .c-intent-item { cursor: pointer; }
+.chat-ui .c-understanding .c-intent-item.fixed { background: var(--c-ink); color: #fff; border-color: var(--c-ink); }
+.chat-ui .c-understanding .c-intent-item.fixed .c-p-x { color: #fff; }
+.chat-ui .c-understanding .c-intent-item.is-avoid .c-intent-keyword { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.chat-ui .c-understanding .c-intent-item.fixed.is-avoid { background: #6b3a2e; border-color: #6b3a2e; color: #fff; }
+.chat-ui .c-understanding .c-intent-item.is-new { animation: c-chip-new 1.6s ease; }
+@keyframes c-chip-new { 0% { box-shadow: 0 0 0 0 rgba(47,107,255,.55); background-color: #dfe8ff; } 70% { box-shadow: 0 0 0 7px rgba(47,107,255,0); } 100% { box-shadow: none; } }
+.chat-ui .c-legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 0; font-size: 11px; color: var(--c-faint); }
+.chat-ui .c-legend .lg { display: inline-flex; align-items: center; gap: 5px; }
+.chat-ui .c-legend .lg::before { content: ""; width: 14px; height: 9px; border-radius: 3px; border: 1px solid #c6d4eb; background: #fff; }
+.chat-ui .c-legend .lg.fixed::before { background: var(--c-ink); border-color: var(--c-ink); }
+.chat-ui .c-legend .lg.avoid::before { background: linear-gradient(transparent 45%, #a0675a 45%, #a0675a 60%, transparent 60%), #fff6f3; border-color: #e5cfc8; }
+.chat-ui .c-legend .lg.hyp::before { border-style: dashed; }
+.chat-ui .c-place { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 10px 0 8px; }
+.chat-ui .c-place-btn { min-height: 32px; border-radius: 8px; border: 1px solid var(--c-line-2); background: #fff; font-size: 12px; font-weight: 600; color: var(--c-ink); }
+.chat-ui .c-place-btn.is-avoid { color: #7a4337; }
+.chat-ui .c-place-btn[aria-pressed="true"] { background: var(--c-ink); border-color: var(--c-ink); color: #fff; opacity: 1; }
+.chat-ui .c-place-btn.is-avoid[aria-pressed="true"] { background: #6b3a2e; border-color: #6b3a2e; }
+.chat-ui .c-place-btn:hover:not(:disabled) { border-color: var(--c-ink); }
+@media (prefers-reduced-motion: reduce) { .chat-ui .c-understanding .c-intent-item.is-new { animation: none; } }
+
+/* ---- motion (2026-12-11): cards arrive one by one, photos sharpen in, a pick pops, the tray count bumps ---- */
+@keyframes c-card-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes c-unblur { from { filter: blur(10px) saturate(.7); transform: scale(1.04); } to { filter: none; transform: none; } }
+@keyframes c-pop { 0% { transform: scale(.5); } 55% { transform: scale(1.22); } 100% { transform: scale(1); } }
+@keyframes c-bump-k { 0%, 100% { transform: scale(1); } 40% { transform: scale(1.35); } }
+.chat-ui .c-row.c-enter .c-card { animation: c-card-in .55s var(--c-ease) both; animation-delay: calc(var(--i, 0) * 70ms + 120ms); }
+.chat-ui .c-row.c-enter .c-card-img img { animation: c-unblur .9s ease-out both; animation-delay: calc(var(--i, 0) * 70ms + 120ms); }
+.chat-ui .c-card-img.just-on .c-check { animation: c-pop .42s var(--c-ease); }
+.chat-ui .c-card-img.just-on { animation: c-pop-card .35s var(--c-ease); }
+@keyframes c-pop-card { 0% { transform: scale(.97); } 60% { transform: scale(1.015); } 100% { transform: none; } }
+.chat-ui .c-save.just-on { animation: c-pop .4s var(--c-ease); }
+.chat-ui .c-bump { display: inline-block; animation: c-bump-k .45s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-ui .c-row.c-enter .c-card, .chat-ui .c-row.c-enter .c-card-img img, .chat-ui .just-on, .chat-ui .just-on .c-check, .chat-ui .c-bump { animation: none !important; }
+}
+/* ---- answered questions fold to their question line (the answer is the next bubble) ---- */
+.chat-ui .c-ask.is-done { padding-top: 12px; padding-bottom: 12px; }
+.chat-ui .c-ask.is-done .c-photos, .chat-ui .c-ask.is-done .c-options, .chat-ui .c-ask.is-done .c-reasons, .chat-ui .c-ask.is-done .c-adjust { display: none; }
+.chat-ui .c-ask.is-done .c-ask-q { font-size: 13.5px; color: var(--c-muted); font-weight: 500; }
+.chat-ui .c-reply-basis { margin: 2px 0 0; font-size: 12.5px; color: var(--c-muted); }
+/* ---- mobile (2026-12-11): a lighter top bar; the last cards stay above the composer ---- */
+@media (max-width: 760px) {
+  .chat-ui .c-top .c-btn { min-height: 32px; padding: 0 10px; font-size: 12.5px; }
+  .chat-ui .c-top .c-badge { min-width: 18px; height: 18px; font-size: 10.5px; }
+  .chat-ui .c-thread { padding-bottom: 24px; scroll-padding-bottom: 140px; }
+  .chat-ui .c-thread > .c-row:last-of-type { margin-bottom: 18px; }
+}

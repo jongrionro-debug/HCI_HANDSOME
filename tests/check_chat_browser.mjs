@@ -129,19 +129,19 @@ try {
   assert.ok(refined.cards.length>0);
   const reply=page.locator('.c-row.lumi').filter({has:page.locator('.c-cards:not(.past)')}).locator('.c-assistant').first();
   assert.equal(await reply.count(),1,condition+': assistant text is in a bubble');
-  const headings=await reply.locator('.c-reply-sections dt').allTextContents();
-  assert.ok(headings.every(t=>['비교 기준','반영한 내용','고른 이유'].includes(t)),condition+': only three user-facing explanation sections');
+  // LUMI (2026-12-11): one spoken paragraph, no report headings; reasons fold into 자세히
+  assert.equal(await reply.locator('.c-reply-sections, dt').count(),0,condition+': no report-style section headings');
   assert.ok(!/(?:상품명|\bPI\b|등록된 속성)/.test(await reply.innerText()),condition+': no internal terminology in recommendation explanation');
   assert.ok(!/(?:사진에서 보이는 느낌을 참고|어울릴 것 같아 참고|\(추정\)|·\s*추정)/.test(await reply.innerText()),condition+': no generic photo-method or guess boilerplate');
   assert.ok(!/추정|참고한 후보/.test(await page.locator('.c-cards:not(.past) .c-card-match').allTextContents().then(xs=>xs.join(' '))),condition+': card reasons name concrete features');
   if(condition==='B') assert.equal(await page.locator('.c-card-match').count(),0,'B: no per-card reason under products');
   assert.ok((await reply.boundingBox()).height<340,condition+': concise explanation bubble');
   if(condition!=='B'){
-   assert.ok((await reply.innerText()).includes('반영한 내용'));
+   assert.ok(!/반영한 내용|고른 이유/.test(await reply.locator('.c-reply-summary').innerText()),'applied changes are spoken, not labelled');
    assert.equal(await reply.locator('.c-reply-evidence[open]').count(),0,'long processing details folded by default');
    assert.ok((await reply.locator('.c-reply-evidence summary').boundingBox()).height<=26,'collapsed evidence has no inherited 44px blank area');
    await reply.locator('.c-reply-evidence summary').click();
-   assert.ok((await reply.locator('.c-reply-evidence').innerText()).includes('반영'));
+   assert.ok((await reply.locator('.c-reply-evidence').innerText()).trim().length>2,'details open');
    await reply.locator('.c-reply-evidence summary').click();
   }
   await snap(page,condition+'-refined');
@@ -168,31 +168,32 @@ try {
    assert.equal(await page.locator('#c-understanding-content').isVisible(),false);
    await page.click('[data-action="panel-toggle"]');
    const row=page.locator('.c-intent-item').filter({hasText:'캐주얼'}).first();
-   const preferred=page.locator('.c-understanding [data-drop="optional_prefer"]');
-   const avoided=page.locator('.c-understanding [data-drop="required_avoid"]');
-   assert.equal(await page.locator('.c-intent-zone').count(),4,'four stable destinations');
+   // 2026-12-11: one row per feature in a fixed order; strength and direction are chip states, set from the chip's detail
+   assert.equal(await page.locator('.c-intent-zone, [data-drop]').count(),0,'no strength/direction cells');
+   assert.equal(await page.locator('.c-frow[data-feature="Style"] .c-intent-item').filter({hasText:'캐주얼'}).count(),1,'style chips sit on the style row');
+   const order=await page.locator('.c-frow').evaluateAll(els=>els.map(e=>e.dataset.feature));
+   const fixedOrder=(await state(page)).graph.understanding.feature_order;
+   assert.deepEqual(order,[...order].sort((a,b)=>fixedOrder.indexOf(a)-fixedOrder.indexOf(b)),'rows follow the fixed feature order');
+   assert.equal(new Set(order).size,order.length,'one row per feature');
    assert.equal(await page.locator('.c-understanding .c-chip-move, .c-understanding [data-panel-op="required"], .c-understanding [data-panel-op="optional"]').count(),0,'no per-chip importance toggle');
    assert.ok((await page.locator('.c-side').boundingBox()).width>=390,'expanded understanding panel');
-   const leftCell=await page.locator('[data-drop="required_prefer"]').boundingBox();
-   const rightCell=await avoided.boundingBox();
-   assert.ok(leftCell.x<rightCell.x && Math.abs(leftCell.y-rightCell.y)<1,'two columns on desktop');
-   assert.match(await preferred.innerText(),/원하는 것/);
-   assert.match(await avoided.innerText(),/피하고 싶은 것/);
    const beforeMove=await state(page);
-   await row.dragTo(avoided);await settle(page);
+   await row.locator('[data-action="panel-detail"]').click();
+   assert.deepEqual((await state(page)).graph.chat,beforeMove.graph.chat,'selecting a chip only shows its evidence');
+   assert.equal(await page.locator('.c-place [data-action="panel-place"]').count(),4,'four placements in the detail');
+   await page.locator('[data-placement="required_avoid"]').click();await settle(page);
    let moved=await state(page);
    assert.equal(moved.graph.set_id,beforeMove.graph.set_id,'chip move does not retrieve');
    assert.deepEqual(moved.graph.chat,beforeMove.graph.chat,'chip move does not talk');
    assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').polarity,'avoid');
-   assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').required,true,'diagonal move updates direction and importance atomically');
+   assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').required,true,'one placement updates direction and importance atomically');
    assert.equal(moved.graph.understanding.dirty,false);
+   assert.equal(await page.locator('.c-frow[data-feature="Style"] .c-intent-item.fixed.is-avoid').filter({hasText:'캐주얼'}).count(),1,'꼭 피하기 shows on the chip');
    assert.equal(await page.locator('[data-action="panel-apply"], [data-action="panel-cancel"]').count(),0);
    assert.equal(await page.locator('#free-text').isEnabled(),true);
    await snap(page,'L2-chip-saved');
-   const afterDrag=await state(page);
-   await avoided.locator('.c-intent-item').filter({hasText:'캐주얼'}).first().locator('[data-action="panel-detail"]').click();
-   assert.deepEqual((await state(page)).graph.chat,afterDrag.graph.chat,'selecting a chip only shows its evidence');
-   await preferred.locator('[data-action="panel-place"]').click();await settle(page);
+   await row.locator('[data-action="panel-detail"]').click();
+   await page.locator('[data-placement="optional_prefer"]').click();await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').polarity,'prefer');
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
    await row.locator('[data-action="panel-detail"]').focus();await page.keyboard.press('Enter');
@@ -200,7 +201,7 @@ try {
    await requiredDestination.focus();await page.keyboard.press('Enter');await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,true,'keyboard placement');
    await row.locator('[data-action="panel-detail"]').click();
-   await preferred.locator('[data-action="panel-place"]').click();await settle(page);
+   await page.locator('[data-placement="optional_prefer"]').click();await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
    await row.locator('[data-action="panel-detail"]').click();
    await page.locator('.c-intent-detail [data-action="panel-editor"]').click();
@@ -331,10 +332,9 @@ try {
    const mobileState=await state(page);
    const chip=page.locator('.c-understanding .c-intent-item:visible [data-action="panel-detail"]').first();
    await chip.focus();await page.keyboard.press('Enter');
-   const destination=page.locator('.c-understanding [data-action="panel-place"]:not([disabled])').first();
+   const destination=page.locator('.c-understanding .c-place [data-action="panel-place"]:not([disabled])').first();
    await destination.focus();await page.keyboard.press('Enter');await settle(page);
-   const mobileCells=await page.locator('.c-intent-zone').evaluateAll(els=>els.map(e=>({x:e.getBoundingClientRect().x,w:e.getBoundingClientRect().width})));
-   assert.ok(mobileCells.every(b=>Math.abs(b.x-mobileCells[0].x)<1),'four cells stack on mobile');
+   assert.ok(await page.locator('.c-frow').count()>=1,'feature rows on mobile');
    assert.equal((await state(page)).graph.understanding.dirty,false);
    assert.equal((await state(page)).graph.set_id,mobileState.graph.set_id);
    assert.deepEqual((await state(page)).graph.chat,mobileState.graph.chat);
@@ -412,7 +412,7 @@ try {
  }
  const panel=page.locator('.c-understanding');
  assert.equal(await panel.locator('.c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1,'one positive feature in avoidance');
- assert.equal(await panel.locator('[data-drop="optional_avoid"] .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1);
+ assert.equal(await panel.locator('.c-intent-item.is-avoid:not(.fixed) .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1);
  assert.equal(await panel.locator('.c-p-text').filter({hasText:/^과한 털감$/}).count(),1,'equivalent amounts share one chip');
  assert.equal(await panel.locator('.c-p-text').filter({hasText:/^단정한 복실함$/}).count(),1,'compound mood keeps both concepts');
  const beforeEvidence=await state(page);
@@ -420,7 +420,7 @@ try {
  assert.ok((await panel.locator('.c-intent-detail').innerText()).includes('너무 화려하기보다'),'original quote remains evidence');
  assert.deepEqual((await state(page)).graph.chat,beforeEvidence.graph.chat,'reading evidence is not an input');
  await panel.locator('[data-placement="required_avoid"]').click();await settle(page);
- assert.equal(await panel.locator('[data-drop="required_avoid"] .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1,'moving the canonical feature preserves avoidance');
+ assert.equal(await panel.locator('.c-intent-item.is-avoid.fixed .c-p-text').filter({hasText:/^화려한 디자인$/}).count(),1,'moving the canonical feature preserves avoidance');
  const contrasts=await panel.locator('.c-intent-item:visible .c-p-text').evaluateAll(els=>els.map(el=>{
   const rgb=s=>s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});
   const lum=values=>values[0]*.2126+values[1]*.7152+values[2]*.0722;

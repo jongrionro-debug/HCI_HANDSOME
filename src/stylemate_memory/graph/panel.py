@@ -537,6 +537,8 @@ def _groups(intent, registry):
                                              {'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
                                              not r['required'], rows.index(r)))
         item = {k:v for k,v in primary.items() if k != '_meaning'}
+        item['feature'] = _feature(primary, raw[primary['key']][1], primary['_meaning'])
+        item['feature_label'] = _feature_label(item['feature'], dictionary)
         item['member_keys'] = [primary['key']] + [r['key'] for r in members if r['key'] != primary['key']]
         item['required'] = any(r['required'] for r in members)
         item['panel_placed'] = any(r['panel_placed'] for r in members)
@@ -564,6 +566,44 @@ def _groups(intent, registry):
     return [row for _,row in sorted(result,key=lambda r:r[0])]
 
 
+# Panel rows (2026-12-11): every chip sits on one feature row, in this fixed order. A chip that names no
+# dictionary feature goes to 외형 (visual) or 그 밖의 요구. Presentation only: nothing here changes a preference.
+FEATURE_ORDER = ('Type', 'Style', 'Color', 'Tone', 'Fit', 'Length', 'Fabric', 'Texture', 'Pattern', 'Detail', 'Weight',
+                 'Brand', 'Look', 'Other')
+FEATURE_LABELS = {'Style': '스타일·분위기', 'Look': '외형', 'Other': '그 밖의 요구'}
+FAMILY_FEATURES = {'body_length': 'Length', 'sleeve_length': 'Length', 'tone': 'Tone', 'surface': 'Texture',
+                   'fur_amount': 'Texture', 'fur_look': 'Texture', 'mood_blend': 'Style', 'ornamentation': 'Detail'}
+DIMENSION_FEATURES = {'sleeve_length': 'Length', 'body_length': 'Length', 'fabric_opacity': 'Fabric',
+                      'fabric_structure': 'Fabric', 'neckline': 'Detail', 'reference_mood': 'Style'}
+
+
+def _feature(row, item, meaning):
+    if row['kind'] == 'pi' and row.get('axis') in FEATURE_ORDER:
+        return row['axis']
+    semantic = meaning.get('semantic')
+    if semantic and isinstance(semantic.get('key'), tuple) and semantic['key'][0] in FAMILY_FEATURES:
+        return FAMILY_FEATURES[semantic['key'][0]]
+    if meaning.get('concept') and meaning['concept'][0] in FEATURE_ORDER:
+        return meaning['concept'][0]
+    dimension = str(item.get('dimension') or '').strip().casefold().replace('-', '_')
+    if dimension in DIMENSION_FEATURES:
+        return DIMENSION_FEATURES[dimension]
+    titled = dimension[:1].upper() + dimension[1:]
+    if titled in FEATURE_ORDER[:12]:
+        return titled
+    if row['kind'] == 'feeling':
+        return 'Style'
+    if row['kind'] == 'visual':
+        return 'Look'
+    return 'Other'
+
+
+def _feature_label(feature, dictionary):
+    if feature in FEATURE_LABELS:
+        return FEATURE_LABELS[feature]
+    return re.sub(r'\s*\(.*?\)', '', dictionary.get(feature, {}).get('label_ko') or feature)
+
+
 def _find_group(intent, key, registry):
     if not isinstance(key, str):
         return None
@@ -572,5 +612,5 @@ def _find_group(intent, key, registry):
 
 def view(intent: dict[str, Any], registry) -> dict[str, Any]:
     rows = _groups(preview(intent, registry), registry)
-    return {'version': conditions.DESIGN_VERSION, 'items': rows, 'dirty': False,
+    return {'version': conditions.DESIGN_VERSION, 'items': rows, 'feature_order': list(FEATURE_ORDER), 'dirty': False,
             'draft_count': 0, 'interaction':'silent_next_turn'}

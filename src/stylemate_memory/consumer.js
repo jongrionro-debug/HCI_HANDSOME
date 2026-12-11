@@ -72,6 +72,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let drawerOpen = false;
   let shortlistOpen = false;
   let understandingCollapsed = false;
+  let panelSeen = null, freshKeys = new Set(), freshTimer = null;
+  let popTarget = null, trayCountSeen = null;  // the photo just picked pops once; the tray badge bumps when it grows  // chips that just appeared in the panel flash once
   let panelEditor = null;
   let panelDetails = null;
   const studyUi = () => Boolean(state?.graph?.study_ui || state?.graph?.panel === false);
@@ -582,13 +584,28 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function chatCtx() {
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
-      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
       pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
+  function notePanelChanges() {
+    const items = state?.graph?.understanding?.items;
+    if (!items) { panelSeen = null; return; }
+    const keys = new Set(items.map(i => i.key));
+    if (panelSeen) {
+      const added = [...keys].filter(k => !panelSeen.has(k));
+      if (added.length) {
+        freshKeys = new Set(added);
+        clearTimeout(freshTimer);
+        freshTimer = setTimeout(() => { freshKeys = new Set(); }, 1800);
+      }
+    }
+    panelSeen = keys;
+  }
   function render() {
     if (disposed) return;
+    notePanelChanges();
     cancelDrag();
     if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
@@ -613,6 +630,15 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (shortlist && kept.shortlist != null) shortlist.scrollTop = kept.shortlist;
       const library = root.querySelector(".c-library");
       if (library && kept.library != null) library.scrollTop = kept.library;
+      if (popTarget) {
+        const id = CSS.escape(popTarget);
+        root.querySelectorAll(`.c-card-img[aria-pressed="true"][data-card="${id}"], .c-card-img[aria-pressed="true"][data-product="${id}"], .c-save[aria-pressed="true"][data-product="${id}"]`)
+          .forEach(el => el.classList.add("just-on"));
+        popTarget = null;
+      }
+      const trayCount = state.graph?.shortlist?.length ?? 0;
+      if (trayCountSeen != null && trayCount > trayCountSeen) root.querySelectorAll(".c-badge, .c-library-head h2 span").forEach(el => el.classList.add("c-bump"));
+      trayCountSeen = trayCount;
       if (pendingEdit && chatShown() && canFeedback() && state.graph?.set_id && state.graph.set_id !== pendingEdit.after) {
         const d = draft(); d.text = pendingEdit.text; d.version += 1;
         pendingEdit = null;
@@ -859,6 +885,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   async function onClick(event) {
     const b = event.target.closest("button[data-action]");
+    if (b && ["select", "object-reference", "card-save", "product-save"].includes(b.dataset.action)) popTarget = b.dataset.card || b.dataset.product || null;
     if (!b || b.disabled) return;
     if (!state) { if (b.dataset.action === "refresh") await refresh(null); return; }
     const d = draft();
