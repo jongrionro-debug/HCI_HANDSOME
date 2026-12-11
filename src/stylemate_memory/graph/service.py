@@ -26,6 +26,7 @@ from . import questions
 from . import scoring
 from . import structured
 from . import panel as understanding
+from . import reply as natural_reply
 from .labels import VALUE_LABELS_KO, value_label
 from .summary_text import POLISH_INSTRUCTIONS, polish_payload, polish_schema, validate_polish
 
@@ -390,6 +391,10 @@ def _price_label(price: dict[str, Any]) -> str:
 
 def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
     """Transcript bubbles with image URLs and titles. Cards keep their candidate IDs so the latest set stays clickable."""
+    try:
+        natural = service._graph.replies(intent["request_id"]) if natural_reply.enabled() else {}
+    except Exception:
+        natural = {}
     titles: dict[str, str] = {}
     brands: dict[str, str | None] = {}
 
@@ -433,6 +438,11 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         if entry.get("picks"):
             view["picks"] = [{"product_id": p, "title": title(p), "image_url": url(shortlist[p]) if p in shortlist else None}
                              for p in entry["picks"]]
+        reply = natural.get(entry.get("id"))
+        if reply and reply["status"] == "pending":
+            view["natural"] = {"pending": True}
+        elif reply and reply["status"] == "ok" and reply["text"]:
+            view["natural"] = {"text": reply["text"]}
         result.append(view)
     return result
 
@@ -557,8 +567,51 @@ def run_turn(service: Any, request_id: str, command_id: str, event: dict[str, An
             service._journal.set_operation(request_id, "error", "storage_failed")
         else:
             service._journal.set_operation(request_id, "idle")
+            if outcome == "grid" and natural_reply.enabled():
+                entry, _ = natural_reply.latest_cards_entry(intent)
+                if entry and entry["id"] not in service._graph.replies(request_id):
+                    service._graph.put_reply(request_id, entry["id"], "pending")
+                    service._models.submit(write_reply, service, request_id, entry["id"])
 
     service._submit_model(request_id, calculate, apply_result)
+
+
+def write_reply(service: Any, request_id: str, entry_id: str) -> None:
+    """Final LUMI: the sentence above the products just shown (graph/reply.py). Runs after the turn on the model
+    thread; the screen shows the cards first and polls until this is done. Any failure keeps the template reply."""
+    try:
+        intent = service._graph.intent(request_id)
+        entry, user = natural_reply.latest_cards_entry(intent or {})
+        if not intent or not entry or entry["id"] != entry_id:
+            service._graph.put_reply(request_id, entry_id, "skipped")
+            return
+
+        def gather() -> tuple[dict, dict, list[str], set[str]]:
+            views = {(v["product_id"], v["target_id"]): v for v in service._graph_bridge.products_now()}
+            ids = {c["product_id"] for c in entry["cards"]} | {s["product_id"] for s in intent.get("shortlist") or []}
+            titles = {}
+            for pid in ids:
+                try:
+                    record = service._catalog.get_record(pid)
+                    meta = record.get("raw_metadata") or {}
+                    titles[pid] = (record["title"], meta.get("brand") or meta.get("brand_text"))
+                except Exception:
+                    titles[pid] = ("", None)
+            try:
+                prefs = [i.get("chip_label") or i.get("label") for i in understanding.view(intent, service.registry)["items"]]
+            except Exception:
+                prefs = []
+            return views, titles, [p for p in prefs if p], natural_reply.vocabulary(service.registry)
+        views, titles, prefs, words = service._graph_bridge._db(gather)
+        data = natural_reply.payload(intent, entry, user, views, titles, prefs)
+        raw = service._graph.bridge.complete(natural_reply.INSTRUCTIONS, data, natural_reply.SCHEMA)
+        text = natural_reply.check((raw or {}).get("message"), data, words)
+        service._graph.put_reply(request_id, entry_id, "ok" if text else "rejected", text)
+    except Exception:
+        try:
+            service._graph.put_reply(request_id, entry_id, "failed")
+        except Exception:
+            pass
 
 
 # ---- ADR 0015 end summary ------------------------------------------------------------

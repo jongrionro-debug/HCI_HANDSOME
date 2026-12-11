@@ -91,6 +91,9 @@ class GraphEngine:
             # Chat rewind (ADR 0023 결정 10): the intent as it was just before each user input, erased with the request.
             self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_snapshots (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
                                "payload_json TEXT NOT NULL, PRIMARY KEY (request_id, entry_id))")
+            # Final LUMI natural replies (graph/reply.py): the sentence written after a turn, per chat entry.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_replies (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
+                               "status TEXT NOT NULL, text TEXT, PRIMARY KEY (request_id, entry_id))")
             self._conn.commit()
         g = StateGraph(GraphState)
         for name in ("parse_turn", "update_intent", "propose_hypotheses", "ask_clarify", "retrieve",
@@ -169,6 +172,7 @@ class GraphEngine:
         self.put_summary(request_id, None)
         with self._summary_lock, self.saver.lock:
             self._conn.execute("DELETE FROM lumi_snapshots WHERE request_id=?", (request_id,))
+            self._conn.execute("DELETE FROM lumi_replies WHERE request_id=?", (request_id,))
             self._conn.commit()
 
     def _put_snapshot(self, request_id: str, entry_id: str, intent: dict[str, Any]) -> None:
@@ -197,6 +201,18 @@ class GraphEngine:
         with self._summary_lock, self.saver.lock:
             row = self._conn.execute("SELECT payload_json FROM lumi_summaries WHERE request_id=?", (request_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def replies(self, request_id: str) -> dict[str, dict[str, Any]]:
+        if request_id in self._forgotten:
+            return {}
+        with self._summary_lock, self.saver.lock:
+            rows = self._conn.execute("SELECT entry_id, status, text FROM lumi_replies WHERE request_id=?", (request_id,)).fetchall()
+        return {entry: {"status": status, "text": text} for entry, status, text in rows}
+
+    def put_reply(self, request_id: str, entry_id: str, status: str, text: str | None = None) -> None:
+        with self._summary_lock, self.saver.lock:
+            self._conn.execute("INSERT OR REPLACE INTO lumi_replies VALUES (?,?,?,?)", (request_id, entry_id, status, text))
+            self._conn.commit()
 
     def put_summary(self, request_id: str, payload: dict[str, Any] | None) -> None:
         with self._summary_lock, self.saver.lock:

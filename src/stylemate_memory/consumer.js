@@ -71,6 +71,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   let drawerOpen = false;
   let shortlistOpen = false;
+  let sideTab = "u";  // the side panel's tab: "u" 이해한 것, "t" 후보함
   let understandingCollapsed = false;
   let panelSeen = null, freshKeys = new Set(), freshTimer = null;
   let popTarget = null, trayCountSeen = null;  // the photo just picked pops once; the tray badge bumps when it grows  // chips that just appeared in the panel flash once
@@ -586,7 +587,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
+      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function notePanelChanges() {
@@ -774,7 +775,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
-    if (!disposed && (["running", "interpretation_pending"].includes(state?.operation) || state?.graph?.summary?.profile?.status === "running") && !state.error && !localError) {
+    const replyPending = (state?.graph?.chat ?? []).some(e => e.natural?.pending);  // LUMI's sentence follows the cards
+    if (!disposed && (["running", "interpretation_pending"].includes(state?.operation) || replyPending || state?.graph?.summary?.profile?.status === "running") && !state.error && !localError) {
       pollTimer = setTimeout(() => { if (!busy) refresh(requestId(), true); else schedulePoll(); }, 650);
     }
   }
@@ -1022,8 +1024,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
-      case "drawer": drawerOpen = !drawerOpen; shortlistOpen = false; render(); break;
-      case "shortlist-drawer": shortlistOpen = !shortlistOpen; drawerOpen = false; render(); break;
+      case "drawer": drawerOpen = !(drawerOpen && sideTab === "u"); sideTab = "u"; shortlistOpen = false; render(); break;
+      case "shortlist-drawer": drawerOpen = !(drawerOpen && sideTab === "t"); sideTab = "t"; shortlistOpen = false; render(); break;
+      case "side-tab": sideTab = b.dataset.tab === "t" ? "t" : "u"; render(); root.querySelector(`[data-action="side-tab"][data-tab="${sideTab}"]`)?.focus({ preventScroll: true }); break;
       case "panels-close": drawerOpen = false; shortlistOpen = false; render(); break;
       case "panel-toggle": understandingCollapsed = !understandingCollapsed; render(); break;
       case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
