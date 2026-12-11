@@ -4,6 +4,8 @@ Only the panel treatment exposes this view and accepts its commands. Viewing and
 the shared core state; the next user input uses it. Old saved drafts are retained across the upgrade.
 """
 from __future__ import annotations
+
+import os
 from copy import deepcopy
 import re
 from typing import Any
@@ -630,7 +632,53 @@ def _feature_label(feature, dictionary):
 def _find_group(intent, key, registry):
     if not isinstance(key, str):
         return None
-    return next((g for g in _groups(intent, registry) if key in g['member_keys']), None)
+    groups = _groups(intent, registry)
+    if _app():  # an edit reaches what the shopper saw merged into this row (_tidy)
+        groups = _tidy(groups) + [g for g in groups if g.get('axis') is None and g.get('group') == 'unverified']
+    return next((g for g in groups if key in g['member_keys']), None)
+
+
+def _app() -> bool:
+    return os.environ.get('LUMI_APP', 'off').strip().casefold() == 'on'
+
+
+AXIS_NOUNS = ('톤', '핏', '기장', '소매', '두께', '색감', '무늬', '소재', '디테일')
+
+
+def _words(text: str) -> str:
+    return re.sub(r'^피하기:\s*|\s*(피하기|빼고|싫어요?)$', '', str(text or '')).strip()
+
+
+def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Final LUMI panel (2026-12-11): what reads as noise to a shopper is folded away, never lost.
+    - a raw sentence the system could not read yet ("좀 더 색감 있는걸로", unverified) is not shown;
+    - a free-text item that only repeats a dictionary item of the same direction ("니트" under "스웨터·니트",
+      "칙칙한 톤" beside "어두운 톤") is merged into it, so removing the one removes both."""
+    shown, folded = [], []
+    for row in rows:
+        if row.get('axis') is None and row.get('group') == 'unverified':
+            continue
+        shown.append(row)
+    keep = []
+    for row in shown:
+        if row.get('axis') is not None or row.get('group') == 'guess':
+            keep.append(row)
+            continue
+        words = _words(row.get('chip_label') or row.get('label'))
+        same = [r for r in shown if r is not row and r.get('axis') is not None and r['polarity'] == row['polarity']]
+        host = next((r for r in same if words and words in _words(r.get('chip_label') or r.get('label'))), None)
+        host = host or next((r for r in same for noun in AXIS_NOUNS
+                             if noun in words and noun in _words(r.get('chip_label') or r.get('label'))), None)
+        if host is None:
+            row['chip_label'] = ('피하기: ' if row['polarity'] == 'avoid' else '') + words if words else row.get('chip_label')
+            keep.append(row)
+        else:
+            host['member_keys'] = list(dict.fromkeys([*host.get('member_keys', [host['key']]), *row.get('member_keys', [row['key']])]))
+            host.setdefault('quotes', [])
+            for quote in row.get('quotes') or []:
+                if quote not in host['quotes']:
+                    host['quotes'].append(quote)
+    return keep
 
 
 def view(intent: dict[str, Any], registry) -> dict[str, Any]:
@@ -649,6 +697,8 @@ def view(intent: dict[str, Any], registry) -> dict[str, Any]:
               and not (ask.get('axis') == r.get('axis') and ask.get('target_id') == r.get('target_id'))]
     priorities = {'common_pi': 0, 'siglip_style': 1, 'text': 2, 'siglip_feeling': 3}
     useful.sort(key=lambda r: priorities.get(r.get('source'), 4))
+    if _app():
+        rows = _tidy(rows)
     return {'version': conditions.DESIGN_VERSION, 'items': rows, 'feature_order': list(FEATURE_ORDER), 'dirty': False,
             'draft_count': 0, 'interaction':'silent_next_turn',
             'suggested_keys': [r['key'] for r in useful[:1]],

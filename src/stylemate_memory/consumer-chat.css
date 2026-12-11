@@ -895,3 +895,11 @@
 /* 후보함: the list scrolls; "후보함 보기" stays at the bottom however many are in it */
 .chat-ui .c-side-understanding > .c-tabpane[data-tab="t"] { overflow-y: auto; }
 .chat-ui .c-tabpane[data-tab="t"] > .c-panel > .c-btn.c-wide { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -10px 16px -6px #fff, inset 0 1px 0 rgba(255,255,255,.22); }
+
+/* 2026-12-11 (5) */
+.chat-ui .c-preference-group h3 { display: flex; justify-content: space-between; align-items: baseline; }
+.chat-ui .c-must-head { margin-right: 74px; font-size: 11px; font-weight: 600; color: var(--c-muted); }
+.chat-ui .c-scope-line { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--c-muted); }
+.chat-ui .c-panel-search .c-btn.ghost { min-height: 36px; font-size: 13px; color: var(--c-ink-2); }
+.chat-ui .c-panel-search.is-pending p { color: var(--c-accent-ink); font-weight: 600; }
+.chat-ui.c-app .c-card-img.is-static { cursor: default; }

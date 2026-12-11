@@ -10,6 +10,8 @@ other complete callers own their minimal payload and domain output validation.
 
 from __future__ import annotations
 
+import os
+
 import json
 import base64
 import math
@@ -936,6 +938,11 @@ class OpenCodeGoChatGateway(OpenAIResponsesGateway):
             # Only OpenCode accepts this field; an OpenAI-compatible proxy (LiteLLM -> OpenRouter, 2026-12-01)
             # rejects the whole request with 400 UnsupportedParamsError, so other hosts never get it.
             payload["thinking"] = {"type": "disabled"}
+        effort = os.environ.get("STYLEMATE_REASONING_EFFORT", "").strip().lower()
+        if not self.thinking and effort in ("none", "low", "medium", "high") and urlparse(self.endpoint).hostname != "opencode.ai":
+            # Opt-in (final LUMI demo, 2026-12-11): the LiteLLM gateway accepts reasoning_effort; "none" measured
+            # 0 reasoning tokens where the default spent most of a 14 s situation reading on reasoning.
+            payload["reasoning_effort"] = effort
         return payload
 
     def _build_headers(self) -> dict[str, str]:

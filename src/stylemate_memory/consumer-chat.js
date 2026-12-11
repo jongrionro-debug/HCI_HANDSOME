@@ -314,7 +314,7 @@ function bubble(x, g, entry) {
     if (entry.similar?.length) parts.push(`<div class="c-picked"><span class="c-picked-thumbs">${entry.similar.slice(0, 4).map(s =>
       s.image_url ? `<img src="${esc(s.image_url)}" alt="${esc(s.title)}">` : "").join("")}</span><span>${entry.similar.length > 1 ? `이 ${entry.similar.length}벌과` : "이 옷과"} 비슷한 걸 보여 주세요</span></div>`);
     if (entry.comparison_basis?.source === 'latest_grid') parts.push(`<span class="c-comparison-basis">방금 추천한 ${esc(entry.comparison_basis.count)}벌을 기준으로</span>`);
-    if (entry.references?.length) parts.push(`<div class="c-picked"><span>${entry.references.length}벌을 기준으로 요청</span><span class="c-picked-thumbs">${entry.references.map(p => p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
+    if (entry.references?.length) parts.push(`<div class="c-picked">${x.app ? "" : `<span>${entry.references.length}벌을 기준으로 요청</span>`}<span class="c-picked-thumbs">${entry.references.map(p => p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.title)}">` : "").join("")}</span></div>`);
     if (entry.all_bad) parts.push("<p>다른 방향으로 볼래요</p>");
     if (entry.text) parts.push(`<p>${esc(entry.text)}</p>`);
     if (!parts.length) return "";
@@ -332,7 +332,8 @@ function bubble(x, g, entry) {
   // One thing to answer per screen: while a question is open its cards wait; skipped or answered, they show again.
   const askOpen = Boolean(g.ask);
   const live = liveSet(x, g, entry);
-  const hidden = live ? askOpen && entry.kind !== "compare" : entry.hidden_by_ask;
+  // Final LUMI: the cards the reply talks about stay on screen; the question simply follows them.
+  const hidden = x.app ? false : live ? askOpen && entry.kind !== "compare" : entry.hidden_by_ask;
   let cards = "";
   if (entry.cards?.length && !hidden) cards = entry.kind === "compare" ? compareCards(x, g, entry) : recCards(x, g, entry);
   const intro = entry.cards?.length && !hidden && !notices && entry.kind !== "compare"
@@ -479,9 +480,17 @@ function rewindControls(x, g, entry, bubbleHtml) {
 }
 
 // Shop titles carry campaign tags and codes ("[29CM 단독]", "_black", "SW6W…"); show the product name only.
+// Final LUMI: a question card says only the question (no "종류는 옷의 형태를 뜻해요. 용어 대신 사진으로 볼게요.").
+function askLine(prompt) {
+  const parts = String(prompt ?? "").split(/(?<=[.?!요])\s+/).filter(Boolean);
+  const asked = parts.filter(t => /\?$/.test(t));
+  return (asked.length ? asked : parts.slice(-1)).join(" ") + (asked.length && /여러 개/.test(prompt) && !asked.some(t => /여러 개/.test(t)) ? " 여러 개 골라도 돼요." : "");
+}
+
 function cleanTitle(title) {
   const t = String(title ?? "").replace(/\[[^\]]*\]/g, " ").replace(/\((?:[^)]*(?:착용|pick|PICK|단독|리오더|EDITION|우먼|여성|남성)[^)]*)\)/g, " ")
-    .replace(/_[^\s_]+$/, "").replace(/\s+[A-Z]{2,}\d[A-Z0-9]{2,}\b/g, "").replace(/\s+/g, " ").trim();
+    .replace(/_[^\s_]+$/, "").replace(/\(\s*\d+\s*colou?rs?\s*\)/gi, " ").replace(/\s+-?\s*\d+\s*colou?rs?\b/gi, " ")
+    .replace(/\s+-?\s*[A-Z][A-Z0-9]*\d[A-Z0-9]{3,}\b/g, "").replace(/\s+-\s*$/, "").replace(/\s+/g, " ").trim();
   return t || String(title ?? "");
 }
 
@@ -506,7 +515,7 @@ function recCards(x, g, entry) {
     const image = card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : '<span class="c-noimg">사진 없음</span>';
     const badge = card.slot === "novel" ? '<span class="c-new">새로운 스타일</span>' : "";
     const frame = `${image}${badge}<span class="c-check" aria-hidden="true">✓</span>`;
-    const pic = researchUi(g) && x.isOpen() ? referencePhoto(x, card, badge, entry.id) : live
+    const pic = x.app ? `<div class="c-card-img is-static">${image}${badge}</div>` : researchUi(g) && x.isOpen() ? referencePhoto(x, card, badge, entry.id) : live
       ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "선택 해제" : "선택"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
       : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
     const decide = live && !researchUi(g) ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
@@ -575,7 +584,7 @@ function askBubble(x, g, entry) {
   const chosen = id => live ? pick.picks.includes(id) : (ans.option_ids ?? []).includes(id);
   const done = entry.answer ? `<span class="c-done-tag">${ans.choice === "closed" ? "지나간 질문" : "답했어요"}</span>` : "";
   const prompt = q.mode === "explain_images" && q.term
-    ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?${q.multi ? " 여러 개 골라도 돼요." : ""}` : esc(q.prompt);
+    ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?${q.multi ? " 여러 개 골라도 돼요." : ""}` : esc(x.app ? askLine(q.prompt) : q.prompt);
   if (q.mode === "propose_compare") {
     return lumi(`<div class="c-propose ${entry.answer ? "is-done" : ""}"><div><strong>${prompt}</strong><span>고르신 기준으로 나란히 보여 드려요.</span></div>
       <div class="c-propose-actions">${q.options.map((o, i) => button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" class="c-btn ${i ? "outline" : "light"}" aria-pressed="${chosen(o.id)}"`, off)).join("")}</div>${done}</div>`, "LUMI 비교 제안");
@@ -813,7 +822,7 @@ function understandingPanel(x, g) {
   };
   const value = (item, guess) => {
     const word = keyword(item), editing = x.panelEditor === item.key;
-    const toggle = button('tile-must', '<span>꼭</span><i aria-hidden="true"></i>',
+    const toggle = button('tile-must', '<i aria-hidden="true"></i>',
       `data-keys="${esc(item.key)}" data-avoid="${item.polarity === 'avoid'}" role="switch" aria-checked="${Boolean(item.required)}"
        class="c-toggle" aria-label="${esc(word)} 꼭 지키기"`, off);
     return `<div class="c-condition ${x.freshKeys?.has(item.key) ? 'is-new' : ''}" data-intent-key="${esc(item.key)}">
@@ -840,17 +849,19 @@ function understandingPanel(x, g) {
         <div class="c-feature-values">${row.items.map(item => value(item, guess)).join('')}</div></div>`).join('');
   };
   const section = (kind, title, items, empty, guess = false) => `<section class="c-preference-group ${items.length ? '' : 'is-empty'}" data-preference="${kind}" aria-label="${title}">
-    <h3>${title}</h3>${items.length ? `<div class="c-ftiles">${tiles(items, kind === 'avoid', guess)}</div>` : `<span class="c-empty-note">${empty}</span>`}</section>`;
+    <h3>${title}${items.length ? '<span class="c-must-head" aria-hidden="true">꼭</span>' : ''}</h3>${items.length ? `<div class="c-ftiles">${tiles(items, kind === 'avoid', guess)}</div>` : `<span class="c-empty-note">${empty}</span>`}</section>`;
   const pending = Boolean(panel.search_pending);
   return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && off)}" aria-labelledby="c-understanding-title">
     <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
     <div id="c-understanding-content">
+      ${(() => { const who = { women: '여성', men: '남성' }[g.gender]; const what = x.garmentLabel(g.garment ?? x.state.request?.targets?.[0]?.garment_type ?? '');
+        return who || what ? `<p class="c-scope-line">${esc([who, what].filter(Boolean).join(' · '))}</p>` : ''; })()}
       ${section('prefer', '원하는 것', stated.filter(item => item.polarity !== 'avoid'), '원하는 취향을 알려 주세요.')}
       ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '아직 없어요')}
       ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
     </div>
-    <div class="c-panel-search"><p role="status">${pending ? '바꾼 조건을 새 추천에 반영해요' : '지금 조건으로 다른 옷을 찾아봐요'}</p>
-      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off)}</div>
+    <div class="c-panel-search ${pending ? 'is-pending' : ''}">${pending ? '<p role="status">바꾼 조건으로 다시 찾아볼까요?</p>' : ''}
+      ${button('panel-search', '이 조건으로 다시 찾기', `class="c-btn ${pending ? 'primary' : 'ghost'} c-wide"`, off)}</div>
   </section>`;
 }
 

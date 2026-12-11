@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
@@ -141,9 +143,21 @@ class ConsumerService:
                 db = Path(db_path)
                 # Checkpoints sit next to the external memory DB, never in the repository.
                 self._graph = GraphEngine(self._graph_bridge, db.with_name(db.stem + ".graph.sqlite3"))
+                if os.environ.get("LUMI_APP", "off").strip().casefold() == "on":
+                    self._models.submit(self._warm)  # final LUMI: the first search should not pay for loading
             except BaseException:
                 self.close()
                 raise
+
+    def _warm(self) -> None:
+        """Load the SigLIP2 vectors, its text tower and the catalog view once at start (LUMI_APP=on)."""
+        try:
+            vision = self._graph.vision
+            if vision is not None:
+                vision.text(["a photo of clothing"])
+            self._graph_bridge.products_now()
+        except Exception:
+            pass  # warming is an optimisation; the first turn loads whatever is missing
 
     def _open(self, db_path: Any, catalog_path: Any, image_root: Any, clock: Any) -> None:
         from .catalog import Catalog

@@ -130,6 +130,14 @@ class GraphEngine:
     def vision(self, value: Any) -> None:
         self._vision = value
 
+    def _ranker(self, intent: dict[str, Any]) -> Any:
+        """The vision index that picks representative photos for questions, or None (B, L1, or no text encoder)."""
+        try:
+            v = self.vision_for(intent)
+        except Exception:
+            return None
+        return v if v is not None and getattr(v, "_encode", None) is not None else None
+
     def vision_for(self, intent: dict[str, Any]) -> Any:
         """SigLIP vectors for this request, or None when its condition must not load or call them."""
         return self.vision if conditions.profile(it.condition(intent)).vision else None
@@ -643,6 +651,7 @@ class GraphEngine:
             pool = grid_plan.eligible(self._products(intent), target, intent, scope)[0]
             candidate = {"id": f"{target}:{question['axis']}", "target_id": target, "axis": question["axis"], "kind": "switch",
                          "values": [o["value"] for o in question["options"] if "value" in o]}
+            questions.RANKER.set(self._ranker(intent))
             modes, built = questions.allowed(candidate, pool, self._labels())
             if answer["switch_to"] in built:
                 questions.log(intent, {"turn": intent["turn"], "event": "switch", "question_id": question["question_id"],
@@ -2021,6 +2030,7 @@ class GraphEngine:
             # (questions.choose returns early otherwise). A text turn already used its one agent call.
             def chooser(instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> Any:
                 return self._call(intent, "choose", instructions, payload, schema)
+        questions.RANKER.set(self._ranker(intent))
         intent["ask"] = questions.plan(intent, pools, fixed, self._labels(), products, scope, chooser, self._scales(), preset)
         if intent["ask"] and intent["ask"]["mode"] == "reason_chips":
             intent["reason_prompt"] = None  # one question per screen: the shared-value chips replace the F4 banner
