@@ -2,6 +2,7 @@
  * Both adapters use the same state(request_id) / command(command) contract.
  */
 import { chatPending, chatScreen, chatStart, chatWrap, lumiHome, lumiPre, trayDetail, INTENT_PLACEMENTS } from "./consumer-chat.js";
+import { createCharacter } from "./consumer-character.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -33,6 +34,8 @@ const questionLabel = text => /unconfirmed_hypothesis|\[q\d+\]|"(?:garment_type|
   : text;
 
 export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, openHome = false } = {}) {
+  const character = createCharacter(root);
+  let characterSavePending = null;  // accepted async saves react only after the existing state poll completes
   let state = null;
   let busy = false;
   let panel = null;
@@ -633,6 +636,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     if (disposed) return;
     const working = busy || ["running", "interpretation_pending"].includes(state?.operation) || Boolean(talkWaiting)
       || (state?.graph?.chat ?? []).some(e => e.natural?.pending) || Boolean(pre?.starting) || Boolean(pre?.messages?.some(m => m.pending));
+    if (characterSavePending) {
+      if (characterSavePending !== requestId() || localError || uncertain || state?.error) characterSavePending = null;
+      else if (!working) { character.saved(); characterSavePending = null; }
+    }
     waitSince = working ? (waitSince ?? Date.now()) : null;
     if (homeIntro && !homeIntroTimer && app() && chatStartShown()) homeIntroTimer = setTimeout(() => { homeIntro = false; }, 1400);
     notePanelChanges();
@@ -647,6 +654,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, shortlist: root.querySelector(".c-shortlist-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
       root.innerHTML = chatPreShown() ? lumiPre(chatCtx()) : chatPendingShown() ? chatPending(chatCtx())
         : chatStartShown() ? (app() ? lumiHome(chatCtx()) : chatStart(chatCtx())) : chatScreen(chatCtx());
+      character.sync({
+        enabled: app() && (studyCondition ?? state.graph?.condition ?? state.study_condition ?? "L2") === "L2",
+        working: !silentPanel && working, saving: silentPanel && busy,
+        error: Boolean(localError || uncertain || state.error || state.operation === "no_results" || (!working && state.graph?.chat?.at(-1)?.empty)),
+        graph: state.graph, request: requestId(), closed: state.request?.status === "closed",
+        preAsk: Boolean(pre?.ask), preCount: pre?.messages.length ?? 0,
+      });
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -900,6 +914,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       updateState(result.state);
       if (result.outcome === "rejected") localError = result.error ?? result.state.error ?? { code: "invalid_input" };
       else {
+        if (!result.state.error &&
+            (saveChanges(outgoing.action) || (outgoing.action.op === "adjust_intent" && outgoing.action.action === "panel_edit"))) {
+          characterSavePending = outgoing.request_id;
+        }
         if (outgoing.action.op === 'adjust_intent' && outgoing.action.action === 'panel_edit') {
           panelEditor = null; panelEditValue = null;  // a removed/replaced chip must not leave an invisible editor open
         }
@@ -1668,7 +1686,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   const ready = refresh(null).then(() => {
     if (openHome && app() && state?.request) { panel = "start"; startMode = "shopping"; home.gender = home.gender || knownGender() || ""; render(); }
   });
-  return { ready, refresh, destroy() { disposed = true; cancelDrag(); clearTimeout(pollTimer); window.removeEventListener("blur", cancelDrag); Object.entries(listeners).forEach(([name, handler]) => root.removeEventListener(name, handler)); } };
+  return { ready, refresh, destroy() { disposed = true; character.destroy(); cancelDrag(); clearTimeout(pollTimer); window.removeEventListener("blur", cancelDrag); Object.entries(listeners).forEach(([name, handler]) => root.removeEventListener(name, handler)); } };
 }
 
 const root = typeof document === "undefined" ? null : document.querySelector('#consumer-app[data-adapter="fixture"]');
