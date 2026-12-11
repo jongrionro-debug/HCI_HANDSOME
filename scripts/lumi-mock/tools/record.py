@@ -81,6 +81,9 @@ with sync_playwright() as pw:
             if chip.count():
                 shot(page, f"{n + 1:02}_b_garment"); chip.first.click()
         elif step["kind"] in ("say", "talk"):
+            for k, pid in enumerate(step.get("select") or []):  # 사진을 눌러 대화 대상으로 지정
+                page.locator(f'[data-action="object-reference"][data-product="{pid}"]').last.click()
+                page.wait_for_timeout(500); shot(page, f"{n + 1:02}_s_selected{k}")
             page.fill("#free-text", step["say"]); page.wait_for_timeout(400); shot(page, f"{n + 1:02}_a_typed")
             page.keyboard.press("Enter")
         elif step["kind"] == "panel":
@@ -101,7 +104,9 @@ with sync_playwright() as pw:
                 page.wait_for_timeout(2500)
             shot(page, f"{n + 1:02}_b_edited")
             page.click('[data-action="panel-search"]')
-        if step["kind"] == "talk":
+        elif step["kind"] == "save":
+            page.locator(f'.c-heart[data-product="{step["product"]}"]').last.click()
+        if step["kind"] in ("talk", "save"):
             page.wait_for_timeout(4000)
         else:
             page.wait_for_timeout(900); shot(page, f"{n + 1:02}_c_working")

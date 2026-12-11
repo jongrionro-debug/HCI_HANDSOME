@@ -53,7 +53,8 @@ def set_id(state) -> str | None:
 def kind_of(request) -> tuple:
     action = (request or {}).get("action") or {}
     edit = action.get("edit") or {}
-    return (action.get("op"), action.get("action"), edit.get("operation"))
+    sub = action.get("action") or action.get("operation") or ("save" if action.get("mode") == "save" else None)
+    return (action.get("op"), sub, edit.get("operation"))
 
 
 def typed_text(request) -> str | None:
@@ -101,11 +102,22 @@ class Tape:
             who = {"women": "여성", "men": "남성"}.get(act.get("gender"), "성별")
             garment = {"Top": "상의", "Bottom": "하의", "Outer": "아우터", "Skirt": "스커트"}.get(((act.get("targets") or [{}])[0]).get("garment_type"), "품목")
             return f"첫 화면에서 ‘{who}’ 누르고 입력 →  {text}   (옷 종류를 물으면 ‘{garment}’ 누르기)"
+        before = self.posts[k - 1]["final"] if k else self.initial
+        shown = [e for e in ((before or {}).get("graph") or {}).get("chat", []) if e.get("role") == "lumi" and e.get("kind") == "cards"]
+        cards = (shown[-1].get("cards") or []) if shown else []
+
+        def where(ids, field):
+            spots = [str(n + 1) for n, c in enumerate(cards) if c.get(field) in ids]
+            return ("·".join(spots) + "번째 옷") if spots else "옷"
+        if op == "product_action" and action == "request":
+            return f"방금 나온 {where(act.get('product_ids') or [], 'product_id')} 사진을 눌러 지정(✓) → 채팅창에 입력 →  {text}"
+        if op == "product_action" or (op == "grid_feedback" and action == "save"):
+            ids = act.get("product_ids") or [x.get("candidate_id") for x in act.get("selections") or []]
+            return f"방금 나온 {where(ids, 'product_id' if act.get('product_ids') else 'candidate_id')}의 하트(♡) 누르기"
         if post["talk"] or op in ("grid_feedback", "submit_feedback"):
             return f"채팅창에 입력 →  {text}"
         if op == "adjust_intent" and action == "panel_edit":
             value = (act.get("edit") or {}).get("value")
-            before = self.posts[k - 1]["final"] if k else self.initial
             items = (((before or {}).get("graph") or {}).get("understanding") or {}).get("items") or []
             item = next((i for i in items if act.get("key") in ([i.get("key")] + (i.get("member_keys") or []))), None)
             if item:
@@ -133,6 +145,8 @@ class Tape:
             return f"약 {max(seconds, 1)}초 뒤 옷 {cards}벌 + LUMI 한마디 “{said}”"
         if post["talk"]:
             return "LUMI가 말로 답해요"
+        if op == "product_action" or (op == "grid_feedback" and action == "save"):
+            return f"하트가 채워지고 ‘후보함’ 숫자가 {len(post['final']['graph'].get('shortlist') or [])}이 돼요"
         if op == "adjust_intent" and action == "panel_edit":
             return {"confirm": "그 조건이 ‘원하는 것’으로 올라가요",
                     "replace": "패널의 값이 바뀌고 ‘바꾼 조건으로 다시 찾아볼까요?’가 떠요",

@@ -88,7 +88,7 @@ class ScenarioGateway(FakeModelGateway):
             note("agent", text=text, matched=bool(step), out=out)
             return out
         if instructions == natural_reply.INSTRUCTIONS:
-            i = count["reply"]; count["reply"] += 1
+            i = max(count["plan"] - 1, 0)  # the reply belongs to the screen planned last
             message = SCREENS[i]["reply"] if i < len(SCREENS) else "조건에 맞춰 다시 골라 봤어요."
             note("reply", index=i, message=message, user_said=payload.get("user_said"))
             return {"message": message}
