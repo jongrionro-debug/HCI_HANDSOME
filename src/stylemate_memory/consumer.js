@@ -71,7 +71,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
   // Final LUMI app (state.lumi_app): opening screen → a short talk before the request → the conversation.
   const app = () => Boolean(state?.lumi_app);
-  const home = { text: "" };
+  const home = { text: "", gender: "" };
   let pre = null;       // {messages, text, garment, gender, base, ask, starting}: words before a request exists
   let preLog = null;    // {requestId, messages, hide}: those words, kept above the conversation they started
   let talkWaiting = null;  // a question sent to LUMI inside a conversation, waiting for the answer
@@ -99,6 +99,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
+  home.gender = ["women", "men"].includes(startGender) ? startGender : "";
   const summaryChoices = new Map();
   const profileChoices = new Map();
   const drafts = new Map();
@@ -915,7 +916,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
         break;
-      case "home": pre = null; home.text = ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home": pre = null; home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home-gender": home.gender = b.dataset.gender; storeGender(home.gender); render(); root.querySelector("#home-text")?.focus(); break;
       case "home-example": home.text = b.dataset.text; await homeSubmit(); break;
       case "scope-garment": if (pre) { pre.garment = b.dataset.garment; await maybeStart(); } break;
       case "scope-gender": if (pre) { pre.gender = b.dataset.gender === "any" ? "" : b.dataset.gender; storeGender(pre.gender); await maybeStart(); } break;
@@ -1068,6 +1070,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
       case "panel-command":
         await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
+        panelChanged();
         break;
       case "panel-apply": case "panel-cancel":
         panelEditor = null; panelDetails = null;
@@ -1295,6 +1298,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (value) {
         const key=form.dataset.panelKey; panelEditor=null;
         await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
+        panelChanged();
       }
       return;
     }
@@ -1379,9 +1383,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   function scrollThreadEnd() { const t = root.querySelector(".c-thread"); if (t) t.scrollTop = t.scrollHeight; }
   async function homeSubmit() {
     const text = home.text.trim();
-    if (!text || busy) return;
+    if (!text || busy || !home.gender) return;
     const sc = scopeOf(text);
-    pre = { messages: [{ role: "user", text }], text: "", garment: sc.garment, gender: sc.gender ?? knownGender(), base: text, ask: false, starting: false };
+    pre = { messages: [{ role: "user", text }], text: "", garment: sc.garment, gender: home.gender || sc.gender, base: text, ask: false, starting: false };
     home.text = "";
     await transition(render);
     await routePre(text, true);
@@ -1489,6 +1493,16 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
   }
+  let repickTimer = null;
+  function panelChanged() {  // final LUMI: the panel and the conversation are one — an edit re-picks clothes on that basis
+    if (!app()) return;
+    clearTimeout(repickTimer);
+    repickTimer = setTimeout(async () => {
+      await settle();
+      if (!disposed && !busy && canFeedback() && !state?.graph?.ask) await send({ op: "explore" });
+      else if (!disposed && !busy && canFeedback()) await send({ op: "explore" });
+    }, 1100);
+  }
   async function settle() {  // wait for a panel change to land before the next one
     for (let i = 0; i < 40 && ["running", "interpretation_pending"].includes(state?.operation); i += 1) {
       await new Promise(resolve => setTimeout(resolve, 250));
@@ -1499,7 +1513,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if(!canFeedback() || !INTENT_PLACEMENTS.some(p=>p.key===placement))return;
     panelDetails=null;panelEditor=null;
     await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
-    root.querySelector(`[data-drop="${placement}"]`)?.focus({preventScroll:true});
+    panelChanged();
   }
   // Structured chips move atomically between direction/importance cells; legacy panel actions remain separate.
   const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },

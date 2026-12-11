@@ -115,13 +115,15 @@ export function lumiHome(x) {
       <div class="c-home-center">
         <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo.png" alt="LUMI" width="260" height="98"></h1>
         <p class="c-home-line">오늘은 어떤 옷을 찾아볼까요?</p>
+        <div class="c-home-who" role="group" aria-label="누구 옷을 볼까요?">${[["women", "여성"], ["men", "남성"]].map(([v, l]) =>
+          button("home-gender", l, `data-gender="${v}" aria-pressed="${x.home.gender === v}" class="c-home-pill"`, x.busy)).join("")}</div>
         <form data-form="home" class="c-composer c-home-composer" aria-label="LUMI에게 말하기">
           <label for="home-text" class="visually-hidden">찾는 옷이나 궁금한 것</label>
-          <textarea id="home-text" rows="1" maxlength="1000" placeholder="입을 자리나 찾는 옷을 편하게 적어 주세요" ${x.busy ? "disabled" : ""}>${esc(text)}</textarea>
-          <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !text.trim() ? "disabled" : ""}>${SEND_ICON}</button>
+          <textarea id="home-text" rows="1" maxlength="1000" placeholder="${x.home.gender ? "입을 자리나 찾는 옷을 편하게 적어 주세요" : "먼저 위에서 누구 옷인지 골라 주세요"}" ${x.busy || !x.home.gender ? "disabled" : ""}>${esc(text)}</textarea>
+          <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !x.home.gender || !text.trim() ? "disabled" : ""}>${SEND_ICON}</button>
         </form>
         <div class="c-home-examples" role="group" aria-label="이렇게 말해 보세요">${HOME_EXAMPLES.map(t =>
-          button("home-example", esc(t), `data-text="${esc(t)}" class="c-home-ex"`, x.busy)).join("")}</div>
+          button("home-example", esc(t), `data-text="${esc(t)}" class="c-home-ex"`, x.busy || !x.home.gender)).join("")}</div>
       </div>
     </main></div>`;
 }
@@ -141,7 +143,7 @@ function scopeCard(x) {
   const rows = [];
   if (!pre.garment) rows.push(`<div class="c-scope-row"><span>어떤 옷부터 볼까요?</span><div class="c-quick">${SCOPE_GARMENTS
     .filter(([v]) => !(v === "Skirt" && pre.gender === "men")).map(([v, label]) => button("scope-garment", label, `data-garment="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
-  if (pre.gender == null) rows.push(`<div class="c-scope-row"><span>누구 옷이에요?</span><div class="c-quick">${SCOPE_GENDERS
+  if (false && pre.gender == null) rows.push(`<div class="c-scope-row"><span>누구 옷이에요?</span><div class="c-quick">${SCOPE_GENDERS
     .map(([v, label]) => button("scope-gender", label, `data-gender="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
   return lumi(`<div class="c-assistant c-scope"><p class="c-say">${pre.asked || "좋아요. 하나만 알려 주시면 바로 골라 볼게요."}</p>${rows.join("")}</div>`);
 }
@@ -825,11 +827,6 @@ function understandingPanel(x, g) {
   const tiles = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) => tile(f, row.label, row.items)).join('')
     + guesses.slice(0, 3).map(guessTile).join('')
     + (avoids.length ? tile('Avoid', '피하고 싶은 것', avoids, true) : '');
-  // One sentence of what LUMI is looking for: wanted values in feature order, then what to leave out.
-  const wanted = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).flatMap(([, row]) => row.items.map(keyword)).slice(0, 6);
-  const leave = avoids.map(keyword).slice(0, 3);
-  const scope = [{ women: '여성', men: '남성' }[g.gender], x.garmentLabel(g.garment ?? x.state.request?.targets?.[0]?.garment_type ?? '')].filter(Boolean).join(' ');
-  const summary = wanted.length || leave.length ? `<p class="c-summary"><span>지금 찾는 옷${scope ? ` · ${esc(scope)}` : ''}</span>${esc(wanted.join(' · '))}${leave.length ? `${wanted.length ? ' — ' : ''}${esc(leave.join(' · '))}은 빼고` : ''}</p>` : '';
   const placeButtons = item => {
     const now = intentPlacement(item);
     return `<div class="c-place" role="group" aria-label="반영 방식">${[['required_prefer', '꼭 원해요'], ['optional_prefer', '가능하면 원해요'],
@@ -853,7 +850,7 @@ function understandingPanel(x, g) {
   return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && !x.canFeedback())}" aria-labelledby="c-understanding-title">
     <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
     <div id="c-understanding-content">
-      ${panel.items.length ? `${summary}<div class="c-ftiles">${tiles}</div>${details}`
+      ${panel.items.length ? `<div class="c-ftiles">${tiles}</div>${details}`
         : '<p class="c-empty-note">대화를 나누면 LUMI가 이해한 취향이 여기에 정리돼요.</p>'}
     </div></section>`;
 }

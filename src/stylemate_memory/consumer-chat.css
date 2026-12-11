@@ -803,7 +803,7 @@
 .chat-ui .c-home-main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px 20px 12vh; outline: none; }
 .chat-ui .c-home-center { width: min(680px, 100%); display: flex; flex-direction: column; align-items: center; gap: 18px; }
 .chat-ui .c-home-brand { margin: 0; }
-.chat-ui .c-home-logo { width: clamp(180px, 28vw, 260px); height: auto; animation: c-home-logo 1s var(--c-ease) both; }
+.chat-ui .c-home-logo { width: clamp(260px, 40vw, 400px); height: auto; animation: c-home-logo 1s var(--c-ease) both; }
 .chat-ui .c-home-line { font-size: 17px; color: var(--c-muted); letter-spacing: -.01em; animation: c-home-up .8s .15s var(--c-ease) both; }
 .chat-ui .c-home-composer { width: 100%; margin-top: 10px; border-radius: 24px; box-shadow: 0 1px 0 #fff inset, 0 18px 40px -24px rgba(11,21,48,.45); animation: c-home-up .8s .25s var(--c-ease) both; }
 .chat-ui .c-home-composer textarea { font-size: 16px; }
@@ -834,3 +834,20 @@
   .chat-ui.c-arrive .c-side-card, .chat-ui .c-row.lumi.c-enter .c-mark, .chat-ui .c-ftile.is-new, .chat-ui .c-val.is-new { animation: none; }
 }
 .chat-ui.c-app .c-avatar, .chat-ui.c-pre .c-avatar { width: 36px; height: 36px; border-radius: 12px; }
+
+/* 2026-12-11 (2): avoid looks like want — same white tile and type; only the label says "피하고 싶은 것" with a minus */
+.chat-ui .c-ftile.is-avoid { background: #fff; border-color: var(--c-line); }
+.chat-ui .c-ftile.is-avoid .c-ftile-h { color: var(--c-muted); }
+.chat-ui .c-ftile.is-avoid .c-ftile-h::before { content: "−"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 5px; border-radius: 50%; background: var(--c-ink); color: #fff; font-size: 12px; line-height: 1; }
+.chat-ui .c-ftile.is-avoid .c-ftile-h { justify-content: space-between; }
+.chat-ui .c-ftile.is-avoid .c-ftile-v, .chat-ui .c-ftile.is-avoid .c-val { color: var(--c-ink); }
+.chat-ui .c-ftile.is-avoid.is-must { border-color: var(--c-ink); box-shadow: inset 3px 0 0 var(--c-ink); }
+.chat-ui .c-ftile.is-avoid .c-toggle[aria-checked="true"] i { background: var(--c-ink); }
+.chat-ui .c-ftile:not(.is-must) .c-val.is-must { text-decoration: none; }
+.chat-ui .c-ftile:not(.is-must) .c-val.is-must::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--c-ink); vertical-align: middle; }
+.chat-ui .c-val { border-bottom: 0; }
+.chat-ui .c-val:hover { text-decoration: underline; text-underline-offset: 3px; }
+.chat-ui .c-home-who { display: inline-flex; gap: 6px; padding: 4px; border-radius: 999px; background: var(--c-chip); animation: c-home-up .8s .2s var(--c-ease) both; }
+.chat-ui .c-home-pill { min-height: 36px; padding: 0 22px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--c-muted); }
+.chat-ui .c-home-pill[aria-pressed="true"] { background: var(--c-ink); color: #fff; box-shadow: 0 6px 14px -8px rgba(11,21,48,.6); }
+.chat-ui .c-home-pill:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--c-ink); }
