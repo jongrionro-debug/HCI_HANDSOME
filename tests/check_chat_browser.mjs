@@ -177,18 +177,18 @@ try {
    assert.equal(await page.locator('.c-side [aria-labelledby="c-tray"]').count(),1);
    await page.click('[data-action="side-tab"][data-tab="u"]');
    assert.ok((await page.locator('.c-summary').count())<=1,'one summary sentence at most');
-   const row=page.locator('.c-intent-item').filter({hasText:'캐주얼'}).first();
-   // 2026-12-11: one row per feature in a fixed order; strength and direction are chip states, set from the chip's detail
+   const row=page.locator('.c-understanding [data-action="panel-detail"]').filter({hasText:'캐주얼'}).first();
+   // 2026-12-11 design C: one tile per feature in a fixed order with a 꼭 switch; a value opens its detail
    assert.equal(await page.locator('.c-intent-zone, [data-drop]').count(),0,'no strength/direction cells');
-   assert.equal(await page.locator('.c-frow[data-feature="Style"] .c-intent-item').filter({hasText:'캐주얼'}).count(),1,'style chips sit on the style row');
-   const order=await page.locator('.c-frow').evaluateAll(els=>els.map(e=>e.dataset.feature));
+   assert.equal(await page.locator('.c-ftile[data-feature="Style"] [data-action="panel-detail"]').filter({hasText:'캐주얼'}).count(),1,'style values sit on the style tile');
+   const order=await page.locator('.c-ftile:not(.is-guess):not(.is-avoid)').evaluateAll(els=>els.map(e=>e.dataset.feature));
    const fixedOrder=(await state(page)).graph.understanding.feature_order;
    assert.deepEqual(order,[...order].sort((a,b)=>fixedOrder.indexOf(a)-fixedOrder.indexOf(b)),'rows follow the fixed feature order');
    assert.equal(new Set(order).size,order.length,'one row per feature');
    assert.equal(await page.locator('.c-understanding .c-chip-move, .c-understanding [data-panel-op="required"], .c-understanding [data-panel-op="optional"]').count(),0,'no per-chip importance toggle');
    assert.ok((await page.locator('.c-side').boundingBox()).width>=340,'side panel keeps a readable width');
    const beforeMove=await state(page);
-   await row.locator('[data-action="panel-detail"]').click();
+   await row.click();
    assert.deepEqual((await state(page)).graph.chat,beforeMove.graph.chat,'selecting a chip only shows its evidence');
    assert.equal(await page.locator('.c-place [data-action="panel-place"]').count(),4,'four placements in the detail');
    await page.locator('[data-placement="required_avoid"]').click();await settle(page);
@@ -198,22 +198,27 @@ try {
    assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').polarity,'avoid');
    assert.equal(moved.graph.understanding.items.find(i=>i.axis==='Style').required,true,'one placement updates direction and importance atomically');
    assert.equal(moved.graph.understanding.dirty,false);
-   assert.equal(await page.locator('.c-frow.is-avoid-tile .c-intent-item.is-must.is-avoid').filter({hasText:'캐주얼'}).count(),1,'꼭 피하기 moves to the avoid tile with a 꼭 badge');
+   assert.equal(await page.locator('.c-ftile.is-avoid .c-val.is-must').filter({hasText:'캐주얼'}).count(),1,'꼭 피하기 moves to the avoid tile with its 꼭 switch on');
    assert.equal(await page.locator('[data-action="panel-apply"], [data-action="panel-cancel"]').count(),0);
    assert.equal(await page.locator('#free-text').isEnabled(),true);
    await snap(page,'L2-chip-saved');
-   await row.locator('[data-action="panel-detail"]').click();
+   await row.click();
    await page.locator('[data-placement="optional_prefer"]').click();await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').polarity,'prefer');
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
-   await row.locator('[data-action="panel-detail"]').focus();await page.keyboard.press('Enter');
+   await row.focus();await page.keyboard.press('Enter');
    const requiredDestination=page.locator('[data-placement="required_prefer"]');
    await requiredDestination.focus();await page.keyboard.press('Enter');await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,true,'keyboard placement');
-   await row.locator('[data-action="panel-detail"]').click();
+   await row.click();
    await page.locator('[data-placement="optional_prefer"]').click();await settle(page);
    assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false);
-   await row.locator('[data-action="panel-detail"]').click();
+   const styleSwitch=page.locator('.c-ftile[data-feature="Style"] [data-action="tile-must"]');
+   await styleSwitch.click();await settle(page);
+   assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,true,'the tile switch keeps the feature 꼭');
+   await page.locator('.c-ftile[data-feature="Style"] [data-action="tile-must"]').click();await settle(page);
+   assert.equal((await state(page)).graph.understanding.items.find(i=>i.axis==='Style').required,false,'and lets it go');
+   await row.click();
    await page.locator('.c-intent-detail [data-action="panel-editor"]').click();
    await page.locator('#panel-value').selectOption('Minimal');
    const beforePanel=await state(page);
@@ -231,7 +236,7 @@ try {
    assert.ok(newCards.every(c=>c.facts.Style.includes('Minimal')),'next results obey edited style');
    const original='단정하고 깔끔한 인상을 주는 상의를 원해요.';
    await page.fill('#free-text',original);await page.locator('#free-text').press('Enter');await settle(page);
-   const compact=page.locator('.c-intent-item [data-action="panel-detail"]').filter({hasText:'단정함 · 깔끔함'}).first();
+   const compact=page.locator('.c-understanding .c-val').filter({hasText:'단정함 · 깔끔함'}).first();
    assert.equal(await compact.innerText(),'단정함 · 깔끔함');
    assert.ok(!(await compact.innerText()).includes('원해요'));
    await compact.click();
@@ -239,11 +244,11 @@ try {
    await snap(page,'L2-keyword-chips');
    await page.fill('#free-text','빈티지와 스트릿함이 살아있으면. 빈티지한거로 볼래');
    await page.locator('#free-text').press('Enter');await settle(page);
-   const unified=page.locator('.c-intent-item').filter({hasText:'빈티지 · 스트리트'});
+   const unified=page.locator('.c-understanding .c-val').filter({hasText:'빈티지 · 스트리트'});
    assert.equal(await unified.count(),1,'one chip for repeated style wording and PI');
    const grouped=(await state(page)).graph.understanding.items.find(i=>i.chip_label==='빈티지 · 스트리트');
    assert.equal(grouped.member_keys.length,3);
-   await unified.locator('[data-action="panel-detail"]').click();
+   await unified.click();
    const detail=await page.locator('.c-intent-detail').innerText();
    assert.ok(detail.includes('빈티지와 스트릿함이 살아있으면'));
    assert.ok(detail.includes('빈티지한거로 볼래'));
@@ -254,7 +259,8 @@ try {
    assert.deepEqual(afterGroup.graph.chat,beforeGroup.graph.chat);
    assert.equal(afterGroup.graph.set_id,beforeGroup.graph.set_id);
    assert.equal(afterGroup.graph.understanding.items.filter(i=>i.chip_label==='빈티지 · 스트리트').length,1);
-   await page.locator('.c-intent-item').filter({hasText:'빈티지 · 스트리트'}).locator('[data-panel-op="remove"]').click();await settle(page);
+   await page.locator('.c-understanding .c-val').filter({hasText:'빈티지 · 스트리트'}).click();
+   await page.locator('.c-intent-detail [data-panel-op="remove"]').click();await settle(page);
    assert.ok(!(await state(page)).graph.understanding.items.some(i=>/빈티지|스트리트/.test(i.chip_label)));
 
   }
@@ -341,11 +347,11 @@ try {
   if(condition==='L2'){
    await page.click('[data-action="drawer"]');
    const mobileState=await state(page);
-   const chip=page.locator('.c-understanding .c-intent-item:visible [data-action="panel-detail"]').first();
+   const chip=page.locator('.c-understanding [data-action="panel-detail"]:visible').first();
    await chip.focus();await page.keyboard.press('Enter');
    const destination=page.locator('.c-understanding .c-place [data-action="panel-place"]:not([disabled])').first();
    await destination.focus();await page.keyboard.press('Enter');await settle(page);
-   assert.ok(await page.locator('.c-frow').count()>=1,'feature rows on mobile');
+   assert.ok(await page.locator('.c-ftile').count()>=1,'feature tiles on mobile');
    assert.equal((await state(page)).graph.understanding.dirty,false);
    assert.equal((await state(page)).graph.set_id,mobileState.graph.set_id);
    assert.deepEqual((await state(page)).graph.chat,mobileState.graph.chat);
@@ -422,20 +428,20 @@ try {
   await page.fill('#free-text',text);await page.press('#free-text','Enter');await settle(page);
  }
  const panel=page.locator('.c-understanding');
- assert.equal(await panel.locator('.c-intent-keyword').filter({hasText:/^화려한 디자인$/}).count(),1,'one positive feature in avoidance');
- assert.equal(await panel.locator('.c-intent-item.is-avoid:not(.is-must) .c-intent-keyword').filter({hasText:/^화려한 디자인$/}).count(),1);
- assert.equal(await panel.locator('.c-intent-keyword').filter({hasText:/^과한 털감$/}).count(),1,'equivalent amounts share one chip');
- assert.equal(await panel.locator('.c-intent-keyword').filter({hasText:/^단정한 복실함$/}).count(),1,'compound mood keeps both concepts');
+ assert.equal(await panel.locator('.c-val').filter({hasText:/^화려한 디자인$/}).count(),1,'one positive feature in avoidance');
+ assert.equal(await panel.locator('.c-ftile.is-avoid .c-val:not(.is-must)').filter({hasText:/^화려한 디자인$/}).count(),1);
+ assert.equal(await panel.locator('.c-val').filter({hasText:/^과한 털감$/}).count(),1,'equivalent amounts share one chip');
+ assert.equal(await panel.locator('.c-val').filter({hasText:/^단정한 복실함$/}).count(),1,'compound mood keeps both concepts');
  const beforeEvidence=await state(page);
- await panel.locator('.c-intent-keyword').filter({hasText:/^화려한 디자인$/}).click();
+ await panel.locator('.c-val').filter({hasText:/^화려한 디자인$/}).click();
  assert.ok((await panel.locator('.c-intent-detail').innerText()).includes('너무 화려하기보다'),'original quote remains evidence');
  assert.deepEqual((await state(page)).graph.chat,beforeEvidence.graph.chat,'reading evidence is not an input');
  await panel.locator('[data-placement="required_avoid"]').click();await settle(page);
- assert.equal(await panel.locator('.c-intent-item.is-avoid.is-must .c-intent-keyword').filter({hasText:/^화려한 디자인$/}).count(),1,'moving the canonical feature preserves avoidance');
- const contrasts=await panel.locator('.c-intent-item:visible .c-p-text').evaluateAll(els=>els.map(el=>{
+ assert.equal(await panel.locator('.c-ftile.is-avoid .c-val.is-must').filter({hasText:/^화려한 디자인$/}).count(),1,'moving the canonical feature preserves avoidance');
+ const contrasts=await panel.locator('.c-val:visible, .c-guess-v:visible').evaluateAll(els=>els.map(el=>{
   const rgb=s=>s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});
   const lum=values=>values[0]*.2126+values[1]*.7152+values[2]*.0722;
-  const a=lum(rgb(getComputedStyle(el).color)),b=lum(rgb(getComputedStyle(el.closest('.c-intent-item')).backgroundColor));
+  const a=lum(rgb(getComputedStyle(el).color)),b=lum(rgb(getComputedStyle(el.closest('.c-ftile')).backgroundColor));
   return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
  }));
  assert.ok(contrasts.every(ratio=>ratio>=4.5),'chip labels maintain readable contrast');

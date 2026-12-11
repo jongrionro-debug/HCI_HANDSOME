@@ -22,7 +22,18 @@ const FACT_AXES = ["Fit", "Tone", "Length", "Color", "Texture"];
 
 const svg = (path, size = 22) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"></path></svg>`;
 // The four-point star of the logo, in the logo's chrome blue (avatar and accents).
-const STAR = '<svg width="18" height="18" viewBox="0 0 24 24"><defs><linearGradient id="lumi-star" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#9fc2ff"/><stop offset="1" stop-color="#3b6fff"/></linearGradient></defs><path d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.9 4.9-10.5 10.5C11.4 16.9 7.1 12.6 1.5 12 7.1 11.4 11.4 7.1 12 1.5z" fill="url(#lumi-star)"/></svg>';
+// LUMI mark (2026-12-11): a faceted four-point star — each arm split into a lit and a shaded half — on a glossy
+// midnight tile, so it reads as a small solid object rather than a flat glyph.
+const STAR = `<svg class="c-mark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><defs>
+  <linearGradient id="lm-lit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfe0ff"/></linearGradient>
+  <linearGradient id="lm-shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8fb3ff"/><stop offset="1" stop-color="#3a66e8"/></linearGradient>
+  <radialGradient id="lm-glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#bcd2ff" stop-opacity=".9"/><stop offset="1" stop-color="#bcd2ff" stop-opacity="0"/></radialGradient></defs>
+  <circle cx="12" cy="12" r="7" fill="url(#lm-glow)"/>
+  <path d="M12 1.2 14.3 9.7 12 12z" fill="url(#lm-lit)"/><path d="M12 1.2 9.7 9.7 12 12z" fill="url(#lm-shade)"/>
+  <path d="M22.8 12 14.3 14.3 12 12z" fill="url(#lm-shade)"/><path d="M22.8 12 14.3 9.7 12 12z" fill="url(#lm-lit)"/>
+  <path d="M12 22.8 9.7 14.3 12 12z" fill="url(#lm-shade)"/><path d="M12 22.8 14.3 14.3 12 12z" fill="#5d86f2"/>
+  <path d="M1.2 12 9.7 9.7 12 12z" fill="url(#lm-lit)"/><path d="M1.2 12 9.7 14.3 12 12z" fill="url(#lm-shade)"/>
+  <circle cx="12" cy="12" r=".9" fill="#fff"/></svg>`;
 const SEND_ICON = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"></path></svg>';
 const ARROW = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>';
 
@@ -75,6 +86,79 @@ function topBar(x, g) {
       ${g?.pending ? button("cancel-pending", "품목 다시 고르기", 'class="c-btn ghost"', false)
         : g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
     </nav></header>`;
+}
+
+// ===== Final LUMI app (LUMI_APP=on, 2026-12-11) =====
+// No study chrome: the opening screen is the logo and one input; the conversation screen keeps only the logo
+// (tap = new conversation). Garment and gender are read from the first words, and only what is missing is asked.
+const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 때 입을 니트", "데이트룩은 어떻게 입을까?"];
+const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "하의"], ["Skirt", "스커트"]];
+const SCOPE_GENDERS = [["women", "여성"], ["men", "남성"], ["any", "상관없어요"]];
+
+function appBar(x, g) {
+  const { button } = x;
+  const count = (g?.shortlist ?? []).length;
+  const live = g && !g.pending && x.isOpen();
+  return `<header class="c-top c-top-app">${button("home", '<img class="c-logo" src="/brand/lumi-logo.png" alt="" width="96" height="36">',
+      'class="c-logo-btn" aria-label="LUMI · 새 대화"', false)}
+    <nav class="c-top-right" aria-label="패널">
+      ${live && g.understanding ? button("drawer", "이해한 것", `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen && x.sideTab() === "u"}" aria-controls="c-side"`, false) : ""}
+      ${live ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
+    </nav></header>`;
+}
+
+export function lumiHome(x) {
+  const { esc, button } = x;
+  const text = x.home.text;
+  return `<div class="chat-ui c-home">
+    <main class="c-home-main" id="workspace" tabindex="-1">${x.statusMarkup()}
+      <div class="c-home-center">
+        <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo.png" alt="LUMI" width="260" height="98"></h1>
+        <p class="c-home-line">오늘은 어떤 옷을 찾아볼까요?</p>
+        <form data-form="home" class="c-composer c-home-composer" aria-label="LUMI에게 말하기">
+          <label for="home-text" class="visually-hidden">찾는 옷이나 궁금한 것</label>
+          <textarea id="home-text" rows="1" maxlength="1000" placeholder="입을 자리나 찾는 옷을 편하게 적어 주세요" ${x.busy ? "disabled" : ""}>${esc(text)}</textarea>
+          <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !text.trim() ? "disabled" : ""}>${SEND_ICON}</button>
+        </form>
+        <div class="c-home-examples" role="group" aria-label="이렇게 말해 보세요">${HOME_EXAMPLES.map(t =>
+          button("home-example", esc(t), `data-text="${esc(t)}" class="c-home-ex"`, x.busy)).join("")}</div>
+      </div>
+    </main></div>`;
+}
+
+function talkLumi(x, m, live) {
+  const { esc, button } = x;
+  if (m.pending) return lumi('<div class="c-assistant c-writing"><span class="c-dots" aria-label="LUMI가 답을 쓰고 있어요"><i></i><i></i><i></i></span></div>');
+  const go = m.suggest && live ? `<div class="c-next c-next-light">${button("talk-suggest", `‘${esc(m.suggest)}’ 보러 가기 ${ICON_MORE}`,
+    `data-text="${esc(m.suggest)}" class="c-link-btn"`, x.busy)}</div>` : "";
+  return lumi(`<div class="c-assistant"><p class="c-say">${esc(m.text)}</p></div>${go}`);
+}
+const talkUser = (x, text) => `<div class="c-row user"><div class="c-user"><p>${x.esc(text)}</p></div></div>`;
+
+function scopeCard(x) {
+  const { button } = x;
+  const pre = x.pre;
+  const rows = [];
+  if (!pre.garment) rows.push(`<div class="c-scope-row"><span>어떤 옷부터 볼까요?</span><div class="c-quick">${SCOPE_GARMENTS
+    .filter(([v]) => !(v === "Skirt" && pre.gender === "men")).map(([v, label]) => button("scope-garment", label, `data-garment="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
+  if (pre.gender == null) rows.push(`<div class="c-scope-row"><span>누구 옷이에요?</span><div class="c-quick">${SCOPE_GENDERS
+    .map(([v, label]) => button("scope-gender", label, `data-gender="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
+  return lumi(`<div class="c-assistant c-scope"><p class="c-say">${pre.asked || "좋아요. 하나만 알려 주시면 바로 골라 볼게요."}</p>${rows.join("")}</div>`);
+}
+
+/** Before a request exists: the first words, LUMI's answer to a question, and the one card asking what is missing. */
+export function lumiPre(x) {
+  const pre = x.pre;
+  const thread = pre.messages.map(m => m.role === "user" ? talkUser(x, m.text) : talkLumi(x, m, true)).join("")
+    + (pre.ask ? scopeCard(x) : "") + (pre.starting ? thinking(x, true) : "");
+  return `<div class="chat-ui c-workspace c-pre">${appBar(x, null)}
+    <div class="c-body"><main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">${thread}
+      <div class="c-status-slot">${x.statusMarkup()}</div>
+      <form data-form="pre" class="c-composer" aria-label="메시지 보내기">
+        <label for="pre-text" class="visually-hidden">메시지</label>
+        <textarea id="pre-text" rows="1" maxlength="1000" placeholder="더 궁금한 걸 물어보거나 찾는 옷을 말씀해 주세요" ${x.busy ? "disabled" : ""}>${x.esc(pre.text)}</textarea>
+        <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !pre.text.trim() ? "disabled" : ""}>${SEND_ICON}</button></form>
+    </main></div></div>`;
 }
 
 const SITUATIONS = ["출근할 때 입을 옷이에요", "데이트에 입고 갈 거예요", "주말에 편하게 입을 거예요", "여행 갈 때 입으려고요"];
@@ -172,10 +256,13 @@ export function chatScreen(x) {
         ${recap(x, g)}<p class="c-hint">이 대화의 내용은 다음 대화로 이어지지 않아요.</p>
         <div class="c-wrap-actions">${button("new", `새 대화 시작 ${ARROW}`, 'class="c-btn primary"', false)}</div></section></main></div>`;
   }
-  return `<div class="chat-ui c-workspace">${topBar(x, g)}
+  const app = x.app;
+  const opening = app ? (x.preLog ?? []).map(m => m.role === "user" ? talkUser(x, m.text) : talkLumi(x, m, false)).join("") : enter(greeting(x, g), x.animateFrom === 0);
+  const waiting = app && x.talkWaiting ? talkUser(x, x.talkWaiting) + talkLumi(x, { pending: true }, false) : "";
+  return `<div class="chat-ui c-workspace${app ? " c-app" : ""}${x.arriving ? " c-arrive" : ""}">${app ? appBar(x, g) : topBar(x, g)}
     <div class="c-body">
       <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
-        ${enter(greeting(x, g), x.animateFrom === 0)}${(g.chat ?? []).map((entry, i) => enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}
+        ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}
         <div class="c-status-slot">${x.statusMarkup()}</div>
         ${composer(x, g)}
       </main>
@@ -214,6 +301,7 @@ function josa(word) {
 
 function bubble(x, g, entry) {
   const { esc } = x;
+  if (entry.kind === "talk") return entry.role === "user" ? talkUser(x, entry.text) : talkLumi(x, entry, x.isOpen() && x.canFeedback());
   if (entry.role === "user") {
     const parts = [];
     if (entry.answer) parts.push(`<p>${esc(entry.answer)}</p>`);
@@ -568,10 +656,10 @@ function finalBubble(x, g) {
     </article>`, "결정한 옷");
 }
 
-function thinking(x) {
-  if (x.silentPanel) return "";
+function thinking(x, force = false) {
+  if (x.silentPanel && !force) return "";
   const op = x.state.operation;
-  const waiting = x.pending ? x.busy : x.busy || op === "running" || op === "interpretation_pending" || !x.state.graph;
+  const waiting = force || (x.pending ? x.busy : (x.busy && !x.talkWaiting) || op === "running" || op === "interpretation_pending" || !x.state.graph);
   if (!waiting) return "";
   const label = x.pending || op !== "interpretation_pending" ? "말씀을 읽고 옷을 고르고 있어요" : "말씀을 정리하고 있어요";
   // Skeleton: the shape of the coming answer (a line of text and four cards) shimmers until it is filled in.
@@ -691,39 +779,57 @@ export function intentPlacement(item) {
 function understandingPanel(x, g) {
   const {esc, button} = x;
   const panel = g.understanding;
-  const collapsed = x.understandingCollapsed;
   const off = !x.canFeedback();
   const selected = panel.items.find(item=>item.key===x.panelDetails || item.key===x.panelEditor);
   const keyword=item=>(item.chip_label || item.label).replace(/^피하기:\s*/,'');
   const action = (op, label, item) => button('panel-command', label,
     `data-panel-op="${op}" data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off);
-  const chip = item => `<li class="c-intent-item c-p ${intentPlacement(item) ? 'confirmed' : 'hyp'} ${item.required ? 'is-must' : ''} ${item.polarity==='avoid'?'is-avoid':''} ${selected?.key===item.key?'is-selected':''} ${x.freshKeys?.has(item.key)?'is-new':''}"
-      data-intent-key="${esc(item.key)}">
-    ${button('panel-detail',`${item.required ? '<span class="c-must">꼭</span>' : ''}<span class="c-intent-keyword">${esc(keyword(item))}</span>${!intentPlacement(item) ? '<span class="c-guess-q" aria-label="짐작">?</span>' : ''}`,
-      `data-panel-key="${esc(item.key)}" class="c-p-text" aria-pressed="${selected?.key===item.key}" aria-expanded="${selected?.key===item.key}" title="눌러서 근거를 보거나 반영 방식을 바꾸기"`,false)}
-    ${button('panel-command','×',`data-panel-op="remove" data-panel-key="${esc(item.key)}" class="c-p-x" aria-label="${esc(item.label)} 조건 제거"`,off)}</li>`;
-  // One row per feature in a fixed order (2026-12-11). Strength and direction live on the chip itself:
-  // solid = 꼭, plain = 가능하면, struck-through = 피하기, dashed = 아직 짐작(추정·미확인).
+  // Design C (2026-12-11): one tile per feature in a fixed order. A tile names the feature, lists its values in
+  // plain words and carries one 꼭 switch; a guess gets its own dashed tile with 맞아요 / 아니에요; what to avoid
+  // sits in one tile at the end. A value opens its evidence and the four ways to keep it.
   const order = panel.feature_order ?? [];
+  const rank = f => { const i = order.indexOf(f); return i < 0 ? order.length : i; };
+  const placed = panel.items.filter(item => intentPlacement(item));
+  const guesses = panel.items.filter(item => !intentPlacement(item)).sort((a, b) => rank(a.feature ?? 'Other') - rank(b.feature ?? 'Other'));
   const byFeature = new Map();
-  const avoids = panel.items.filter(item => item.polarity === 'avoid');
-  for (const item of panel.items.filter(item => item.polarity !== 'avoid')) {
+  for (const item of placed.filter(item => item.polarity !== 'avoid')) {
     const f = item.feature ?? 'Other';
     if (!byFeature.has(f)) byFeature.set(f, { label: item.feature_label ?? f, items: [] });
     byFeature.get(f).items.push(item);
   }
-  const rank = f => { const i = order.indexOf(f); return i < 0 ? order.length : i; };
-  const strength = item => (item.required ? 0 : intentPlacement(item) ? 1 : 2) + (item.polarity === 'avoid' ? 3 : 0);
-  const tile = (f, label, items, cls = '') => `<div class="c-frow ${cls}" data-feature="${esc(f)}">
-      <span class="c-frow-name">${esc(label)}</span>
-      <ul class="c-ps">${items.slice().sort((a, b) => strength(a) - strength(b)).map(chip).join('')}</ul></div>`;
-  const rows = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) => tile(f, row.label, row.items)).join('')
-    + (avoids.length ? tile('Avoid', '피하고 싶은 것', avoids, 'is-avoid-tile') : '');
+  const avoids = placed.filter(item => item.polarity === 'avoid');
+  const value = item => button('panel-detail', esc(keyword(item)),
+    `data-panel-key="${esc(item.key)}" class="c-val ${item.required?'is-must':''} ${selected?.key===item.key?'is-selected':''} ${x.freshKeys?.has(item.key)?'is-new':''}" aria-expanded="${selected?.key===item.key}" title="근거 보기 · 바꾸기"`, false);
+  const tile = (f, label, items, avoid = false) => {
+    const must = items.every(item => item.required);
+    const mixed = !must && items.some(item => item.required);  // the strict values carry their own mark
+    const wide = avoid || items.length > 2 || items.map(keyword).join('').length > 12;
+    const toggle = button('tile-must', '<span>꼭</span><i aria-hidden="true"></i>', `data-keys="${esc(items.map(item => item.key).join(' '))}" data-avoid="${avoid}"
+      role="switch" aria-checked="${must ? 'true' : mixed ? 'mixed' : 'false'}" class="c-toggle" aria-label="${esc(label)} 꼭 지키기"`, off);
+    return `<div class="c-ftile ${must ? 'is-must' : ''} ${avoid ? 'is-avoid' : ''} ${wide ? 'is-wide' : ''}" data-feature="${esc(f)}">
+      <span class="c-ftile-h">${esc(label)}${toggle}</span>
+      <span class="c-ftile-v">${items.map(value).join('<span class="c-sep" aria-hidden="true">·</span>')}</span></div>`;
+  };
+  const guessText = item => {
+    const word = keyword(item);
+    const last = word.charCodeAt(word.length - 1);
+    const batchim = last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28;
+    if (['Other', 'Look'].includes(item.feature ?? 'Other')) return `‘${word}’ — 이렇게 이해했는데 맞을까요?`;  // free wording, not a taste
+    return item.polarity === 'avoid' ? `${word}${batchim ? '은' : '는'} 피하고 싶으신 것 같아요` : `${word}도 좋아하시는 것 같아요`;
+  };
+  const guessTile = item => `<div class="c-ftile is-guess is-wide ${x.freshKeys?.has(item.key)?'is-new':''}" data-feature="${esc(item.feature ?? 'Other')}" data-intent-key="${esc(item.key)}">
+      <span class="c-ftile-h">${esc(item.feature_label ?? '')} · 짐작<span class="c-mini">${button('guess-yes', '맞아요',
+        `data-panel-key="${esc(item.key)}" data-confirm="${Boolean(item.can_confirm)}" data-yes="${item.polarity === 'avoid' ? 'optional_avoid' : 'optional_prefer'}"`, off)}${button('panel-command', '아니에요',
+        `data-panel-op="remove" data-panel-key="${esc(item.key)}"`, off)}</span></span>
+      ${button('panel-detail', esc(guessText(item)), `data-panel-key="${esc(item.key)}" class="c-ftile-v c-guess-v" aria-expanded="${selected?.key===item.key}" title="근거 보기"`, false)}</div>`;
+  const tiles = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) => tile(f, row.label, row.items)).join('')
+    + guesses.slice(0, 3).map(guessTile).join('')
+    + (avoids.length ? tile('Avoid', '피하고 싶은 것', avoids, true) : '');
   // One sentence of what LUMI is looking for: wanted values in feature order, then what to leave out.
-  const wanted = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0]))
-    .flatMap(([, row]) => row.items.filter(item => intentPlacement(item)).map(keyword)).slice(0, 6);
-  const leave = avoids.filter(item => intentPlacement(item)).map(keyword).slice(0, 3);
-  const summary = wanted.length || leave.length ? `<p class="c-summary"><span>지금 찾는 옷</span>${esc(wanted.join(' · '))}${leave.length ? `${wanted.length ? ' — ' : ''}${esc(leave.join(' · '))}은 빼고` : ''}</p>` : '';
+  const wanted = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).flatMap(([, row]) => row.items.map(keyword)).slice(0, 6);
+  const leave = avoids.map(keyword).slice(0, 3);
+  const scope = [{ women: '여성', men: '남성' }[g.gender], x.garmentLabel(g.garment ?? x.state.request?.targets?.[0]?.garment_type ?? '')].filter(Boolean).join(' ');
+  const summary = wanted.length || leave.length ? `<p class="c-summary"><span>지금 찾는 옷${scope ? ` · ${esc(scope)}` : ''}</span>${esc(wanted.join(' · '))}${leave.length ? `${wanted.length ? ' — ' : ''}${esc(leave.join(' · '))}은 빼고` : ''}</p>` : '';
   const placeButtons = item => {
     const now = intentPlacement(item);
     return `<div class="c-place" role="group" aria-label="반영 방식">${[['required_prefer', '꼭 원해요'], ['optional_prefer', '가능하면 원해요'],
@@ -737,7 +843,8 @@ function understandingPanel(x, g) {
     ${selected.edit_note ? `<p class="c-intent-state">${esc(selected.edit_note)}</p>`:''}
     <div class="c-intent-actions">${selected.can_confirm ? action('confirm','맞아요',selected):''}
       ${button('panel-editor','내용 수정',`data-panel-key="${esc(selected.key)}" class="c-btn quiet"`,off)}
-      ${button('panel-unselect','선택 해제','class="c-btn quiet"',false)}</div>
+      ${action('remove','빼기',selected)}
+      ${button('panel-unselect','닫기','class="c-btn quiet"',false)}</div>
     ${x.panelEditor===selected.key ? `<form data-form="panel-edit" data-panel-key="${esc(selected.key)}" class="c-intent-form">
       <label for="panel-value">${selected.choices.length?'바꿀 속성':'원하는 내용'}</label>
       ${selected.choices.length ? `<select id="panel-value" name="value">${selected.choices.map(o=>`<option value="${esc(o.value)}" ${selected.values.includes(o.value)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`
@@ -746,9 +853,8 @@ function understandingPanel(x, g) {
   return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && !x.canFeedback())}" aria-labelledby="c-understanding-title">
     <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
     <div id="c-understanding-content">
-      ${panel.items.length ? `${summary}<div class="c-frows">${rows}</div>
-      <p class="c-legend"><span class="c-must">꼭</span> 꼭 지킬 조건 · <span class="c-guess-q">?</span> 짐작한 것 · 칩을 누르면 바꿀 수 있어요</p>`
-        : '<p class="c-empty-note">대화를 나누면 LUMI가 이해한 취향이 여기에 정리돼요.</p>'}${details}
+      ${panel.items.length ? `${summary}<div class="c-ftiles">${tiles}</div>${details}`
+        : '<p class="c-empty-note">대화를 나누면 LUMI가 이해한 취향이 여기에 정리돼요.</p>'}
     </div></section>`;
 }
 

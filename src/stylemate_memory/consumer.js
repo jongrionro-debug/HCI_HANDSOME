@@ -1,7 +1,7 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatScreen, chatStart, chatWrap, trayDetail, INTENT_PLACEMENTS } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart, chatWrap, lumiHome, lumiPre, trayDetail, INTENT_PLACEMENTS } from "./consumer-chat.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -69,6 +69,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return ["B", "L1", "L2"].includes(value) ? value : null;
   })();
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
+  // Final LUMI app (state.lumi_app): opening screen → a short talk before the request → the conversation.
+  const app = () => Boolean(state?.lumi_app);
+  const home = { text: "" };
+  let pre = null;       // {messages, text, garment, gender, base, ask, starting}: words before a request exists
+  let preLog = null;    // {requestId, messages, hide}: those words, kept above the conversation they started
+  let talkWaiting = null;  // a question sent to LUMI inside a conversation, waiting for the answer
+  let arriving = false;    // the first drawing of a conversation: the panel slides in once
   let drawerOpen = false;
   let shortlistOpen = false;
   let sideTab = "u";  // the side panel's tab: "u" 이해한 것, "t" 후보함
@@ -121,7 +128,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const graphMode = () => Boolean(state?.graph) && isOpen();
   const chatMode = () => state?.ui === "chat" && state?.engine === "graph";
   const chatPendingShown = () => chatMode() && Boolean(chatPendingStart) && panel !== "preferences";
-  const chatStartShown = () => chatMode() && !chatPendingShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
+  const chatPreShown = () => chatMode() && app() && Boolean(pre);
+  const chatStartShown = () => chatMode() && !chatPendingShown() && !chatPreShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
   const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
@@ -587,7 +595,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
+      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, arriving,
+      preLog: preLog && preLog.requestId === state?.request?.id ? preLog.messages : null,
+      preHide: preLog && preLog.requestId === state?.request?.id ? preLog.hide : null, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
   }
   function notePanelChanges() {
@@ -608,7 +618,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (disposed) return;
     notePanelChanges();
     cancelDrag();
-    if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
+    if (state && (chatPreShown() || chatPendingShown() || chatStartShown() || chatShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.id;
       const focusData = focused ? { ...focused.dataset } : {};
@@ -616,7 +626,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
       const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, shortlist: root.querySelector(".c-shortlist-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
-      root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      root.innerHTML = chatPreShown() ? lumiPre(chatCtx()) : chatPendingShown() ? chatPending(chatCtx())
+        : chatStartShown() ? (app() ? lumiHome(chatCtx()) : chatStart(chatCtx())) : chatScreen(chatCtx());
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -904,6 +915,14 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
         break;
+      case "home": pre = null; home.text = ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home-example": home.text = b.dataset.text; await homeSubmit(); break;
+      case "scope-garment": if (pre) { pre.garment = b.dataset.garment; await maybeStart(); } break;
+      case "scope-gender": if (pre) { pre.gender = b.dataset.gender === "any" ? "" : b.dataset.gender; storeGender(pre.gender); await maybeStart(); } break;
+      case "talk-suggest":
+        if (pre) { pre.messages.push({ role: "user", text: b.dataset.text }); await routePre(b.dataset.text, false); }
+        else if (canFeedback()) { const d = draft(); d.text = b.dataset.text; d.version += 1; render(); await submitFeedback({ talk: false }); }
+        break;
       case "new": chatPendingStart = null; panel = "start"; startMode = "shopping"; part = null; render(); focusMain(); break;
       case "preferences": panel = "preferences"; part = null; render(); focusMain(); break;
       case "close-preferences": panel = null; render(); focusMain(); break;
@@ -1032,6 +1051,20 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
       case "panel-unselect": panelDetails=null;panelEditor=null;render();break;
       case "panel-place": if(panelDetails) await placePanelItem(panelDetails,b.dataset.placement);break;
+      case "tile-must": {  // one 꼭 switch per feature tile: every value of the tile moves together
+        const on = b.getAttribute("aria-checked") === "false", avoid = b.dataset.avoid === "true";
+        const placement = `${on ? "required" : "optional"}_${avoid ? "avoid" : "prefer"}`;
+        for (const key of b.dataset.keys.split(" ").filter(Boolean)) {
+          const item = state.graph?.understanding?.items?.find(i => i.key === key);
+          if (!item || Boolean(item.required) === on) continue;
+          await placePanelItem(key, placement); await settle();
+        }
+        break;
+      }
+      case "guess-yes":
+        if (b.dataset.confirm === "true") await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:'confirm',value:null}});
+        else await placePanelItem(b.dataset.panelKey, b.dataset.yes);
+        break;
       case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
       case "panel-command":
         await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
@@ -1202,6 +1235,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (sendButton) sendButton.disabled = !canFeedback() || !t.value.trim();
     }
     if (t.id === "initial-text") initialText[startMode] = t.value;
+    if (t.id === "home-text" || (t.id === "pre-text" && pre)) {
+      if (t.id === "home-text") home.text = t.value; else pre.text = t.value;
+      const sendButton = t.closest("form")?.querySelector(".c-send");
+      if (sendButton) sendButton.disabled = busy || !t.value.trim();
+    }
     if (t.id === "start-text" && chatPendingStart) {
       chatPendingStart.text = t.value;
       const sendButton = root.querySelector('[data-form="chat-start"] .c-send');
@@ -1276,12 +1314,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           ...(studyCondition ? { condition: studyCondition } : {}) } : {}) });
       if (result && result.outcome !== "rejected") focusMain();
     }
-    if (form.dataset.form === "feedback" && canFeedback()) {
-      const action = feedbackAction();
-      if (!action || (action.op === "grid_feedback" && !canSubmit(draft())) || (action.op === "submit_feedback" && !action.text && !action.selections.length && action.reaction === "text_only")) return;
-      // A skipped question sends no text; preserve any separately drafted text.
-      const version = draft().reaction === "question_skipped" && draft().text ? -1 : draft().version;
-      await send(action, { submitted: { version } });
+    if (form.dataset.form === "home") { await homeSubmit(); return; }
+    if (form.dataset.form === "pre" && pre?.text.trim()) {
+      const text = pre.text.trim(); pre.text = ""; pre.messages.push({ role: "user", text });
+      const sc = scopeOf(text); pre.garment = sc.garment ?? pre.garment; pre.gender = sc.gender ?? pre.gender;
+      await routePre(text, true); return;
     }
     if (form.dataset.form === "edit" && editing?.text.trim()) await prepare(editing.id, "replace", editing.text);
     if (form.dataset.form === "part" && part) {
@@ -1296,6 +1333,94 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         part_ref: { image_id: part.imageId, image_version: part.imageVersion, region_id: null, box: clone(box) } });
       d.reaction = "selected"; d.version += 1; part = null; render(); root.querySelector("#free-text")?.focus();
     }
+    if (form.dataset.form === "feedback" && canFeedback()) { await submitFeedback({ talk: true }); return; }
+  }
+  async function submitFeedback({ talk }) {
+    {
+      if (talk && app() && adapter.talk) {
+        // A question that changes nothing ("주말 카페엔 뭘 입지?") gets an answer without new cards; an open
+        // question card stays open for later.
+        const d = draft(), text = (d.text ?? "").trim();
+        if (text && isQuestion(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+          talkWaiting = text; d.text = ""; d.version += 1; busy = true; render(); scrollThreadEnd();
+          let r = null;
+          try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
+          busy = false; talkWaiting = null;
+          if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); return; }
+          d.text = text; d.version += 1;  // a change of what to look for: the usual turn
+        }
+      }
+      const action = feedbackAction();
+      if (!action || (action.op === "grid_feedback" && !canSubmit(draft())) || (action.op === "submit_feedback" && !action.text && !action.selections.length && action.reaction === "text_only")) return;
+      // A skipped question sends no text; preserve any separately drafted text.
+      const version = draft().reaction === "question_skipped" && draft().text ? -1 : draft().version;
+      await send(action, { submitted: { version } });
+    }
+  }
+  // ---- final LUMI app: opening screen and the talk before a request (2026-12-11) ----
+  const GARMENT_WORDS = { Outer: /코트|재킷|자켓|패딩|점퍼|아우터|블레이저|무스탕|트렌치|야상|바람막이|플리스|후리스|베스트|조끼/,
+    Top: /니트|셔츠|블라우스|티셔츠|맨투맨|후드티|후디|스웨터|카디건|가디건|상의|탑|나시|슬리브리스/,
+    Bottom: /바지|팬츠|슬랙스|청바지|데님\s*팬츠|하의|쇼츠|반바지|조거|레깅스/, Skirt: /스커트|치마/ };
+  const WOMEN = /여성|여자(?!\s*친구)|우먼/, MEN = /남성|남자(?!\s*친구)|맨즈/;
+  const QUESTION = /\?|뭐야|뭘|뭐가|뭐\s*입|무엇|어때|어떨까|어떻게|어울리|추천해|알려\s*줘|무슨|궁금|왜|좋을까|할까|인가요|나요(?![가-힣])|까요(?![가-힣])|고민/;
+  const isQuestion = text => QUESTION.test(text);
+  function scopeOf(text) {
+    const found = Object.entries(GARMENT_WORDS).filter(([, re]) => re.test(text)).map(([g]) => g);
+    const w = WOMEN.test(text), m = MEN.test(text);
+    return { garment: found.length === 1 ? found[0] : null, gender: w && !m ? "women" : m && !w ? "men" : null };
+  }
+  const knownGender = () => { try { return localStorage.getItem("lumi.gender"); } catch { return null; } };  // null: never chosen
+  const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  function transition(update) {
+    // The logo and the input glide from the opening screen into the conversation (View Transitions where available).
+    if (!document.startViewTransition || reducedMotion()) { update(); return Promise.resolve(); }
+    return document.startViewTransition(update).finished.catch(() => {});
+  }
+  function scrollThreadEnd() { const t = root.querySelector(".c-thread"); if (t) t.scrollTop = t.scrollHeight; }
+  async function homeSubmit() {
+    const text = home.text.trim();
+    if (!text || busy) return;
+    const sc = scopeOf(text);
+    pre = { messages: [{ role: "user", text }], text: "", garment: sc.garment, gender: sc.gender ?? knownGender(), base: text, ask: false, starting: false };
+    home.text = "";
+    await transition(render);
+    await routePre(text, true);
+  }
+  async function routePre(text, ask) {
+    if (!pre) return;
+    if (ask && isQuestion(text) && adapter.talk) {
+      pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
+      const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
+      let r = null;
+      try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); } catch { r = null; }
+      if (!pre) return;
+      pre.messages = pre.messages.filter(m => !m.pending);
+      if (r) { pre.garment = pre.garment ?? r.garment; if (pre.gender == null && r.gender) pre.gender = r.gender; }
+      if (!r) { pre.messages.push({ role: "lumi", text: "잠깐 답을 못 했어요. 찾는 옷을 말씀해 주시면 바로 골라 볼게요." }); render(); return; }
+      if (r.route === "talk") { pre.messages.push({ role: "lumi", text: r.message, suggest: r.suggest }); render(); scrollThreadEnd(); return; }
+    }
+    const sc = scopeOf(text);
+    pre.garment = sc.garment ?? pre.garment;
+    // what starts the search: the user's recent words (a question and its follow-up read together)
+    pre.base = pre.messages.filter(m => m.role === "user").slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+    await maybeStart();
+  }
+  async function maybeStart() {
+    if (!pre) return;
+    if (!pre.garment || pre.gender == null) {
+      pre.asked = pre.messages.some(m => m.role === "lumi" && m.text) ? "이 느낌으로 골라 볼게요. 하나만 알려 주세요." : null;
+      pre.ask = true; render(); scrollThreadEnd(); return;
+    }
+    const p = pre;
+    p.ask = false; p.starting = true; render(); scrollThreadEnd();
+    const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
+      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base, gender: p.gender || null, situation: null });
+    if (result && result.outcome !== "rejected" && state.request) {
+      preLog = { requestId: state.request.id, messages: p.messages.filter(m => !m.pending && m.text), hide: p.base };
+      pre = null; panel = null; arriving = true; chatLength = 0;
+      await transition(render);
+      setTimeout(() => { arriving = false; }, 1500);
+    } else if (pre) { p.starting = false; p.ask = true; render(); }
   }
   let drag = null;
   function point(event, stage) {
@@ -1339,6 +1464,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         event.preventDefault(); (event.shiftKey ? nodes.at(-1) : nodes[0]).focus();
       }
     }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && ["home-text", "pre-text"].includes(event.target.id)) {
+      event.preventDefault();
+      if (event.target.value.trim()) event.target.closest("form")?.requestSubmit();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "start-text" && chatPendingShown()) {
       event.preventDefault();
       if (chatPendingStart.text.trim()) root.querySelector('[data-form="chat-start"]')?.requestSubmit();
@@ -1358,6 +1488,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
+  }
+  async function settle() {  // wait for a panel change to land before the next one
+    for (let i = 0; i < 40 && ["running", "interpretation_pending"].includes(state?.operation); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await refresh(requestId(), true);
+    }
   }
   async function placePanelItem(key, placement) {
     if(!canFeedback() || !INTENT_PLACEMENTS.some(p=>p.key===placement))return;

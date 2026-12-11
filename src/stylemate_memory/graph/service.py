@@ -27,6 +27,7 @@ from . import scoring
 from . import structured
 from . import panel as understanding
 from . import reply as natural_reply
+from . import talk as free_talk
 from .labels import VALUE_LABELS_KO, value_label
 from .summary_text import POLISH_INSTRUCTIONS, polish_payload, polish_schema, validate_polish
 
@@ -444,6 +445,11 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         elif reply and reply["status"] == "ok" and reply["text"]:
             view["natural"] = {"text": reply["text"]}
         result.append(view)
+    if free_talk.enabled() and it.condition(intent) in (None, "L2"):
+        try:
+            result = free_talk.interleave(result, service._graph.talks(intent["request_id"]))
+        except Exception:
+            pass
     return result
 
 

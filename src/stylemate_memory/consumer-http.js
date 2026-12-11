@@ -12,6 +12,12 @@ export function createHttpAdapter() {
       const query = requestId ? `?request_id=${encodeURIComponent(requestId)}` : '';
       return read(await fetch(`/api/state${query}`, { cache: 'no-store', credentials: 'same-origin' }));
     },
+    async talk(body) {  // final LUMI free talk (LUMI_APP=on)
+      const response = await fetch('/api/talk', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error('talk_failed');
+      return response.json();
+    },
     async command(command) {
       return read(await fetch('/api/command', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) }));

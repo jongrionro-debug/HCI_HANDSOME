@@ -37,7 +37,8 @@ MAX_CHARS = 140
 
 
 def enabled() -> bool:
-    return os.environ.get("LUMI_NATURAL_REPLY", "off").strip().casefold() == "on"
+    return (os.environ.get("LUMI_NATURAL_REPLY", "off").strip().casefold() == "on"
+            or os.environ.get("LUMI_APP", "off").strip().casefold() == "on")  # the final LUMI app writes them too
 
 
 def _facts(view: dict[str, Any] | None) -> dict[str, list[str]]:

@@ -94,6 +94,10 @@ class GraphEngine:
             # Final LUMI natural replies (graph/reply.py): the sentence written after a turn, per chat entry.
             self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_replies (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
                                "status TEXT NOT NULL, text TEXT, PRIMARY KEY (request_id, entry_id))")
+            # Final LUMI free talk: a question answered without new cards, shown after the entry it followed.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_talk (request_id TEXT NOT NULL, seq INTEGER NOT NULL, "
+                               "after_id TEXT, role TEXT NOT NULL, text TEXT NOT NULL, suggest TEXT, "
+                               "PRIMARY KEY (request_id, seq))")
             self._conn.commit()
         g = StateGraph(GraphState)
         for name in ("parse_turn", "update_intent", "propose_hypotheses", "ask_clarify", "retrieve",
@@ -173,6 +177,7 @@ class GraphEngine:
         with self._summary_lock, self.saver.lock:
             self._conn.execute("DELETE FROM lumi_snapshots WHERE request_id=?", (request_id,))
             self._conn.execute("DELETE FROM lumi_replies WHERE request_id=?", (request_id,))
+            self._conn.execute("DELETE FROM lumi_talk WHERE request_id=?", (request_id,))
             self._conn.commit()
 
     def _put_snapshot(self, request_id: str, entry_id: str, intent: dict[str, Any]) -> None:
@@ -212,6 +217,22 @@ class GraphEngine:
     def put_reply(self, request_id: str, entry_id: str, status: str, text: str | None = None) -> None:
         with self._summary_lock, self.saver.lock:
             self._conn.execute("INSERT OR REPLACE INTO lumi_replies VALUES (?,?,?,?)", (request_id, entry_id, status, text))
+            self._conn.commit()
+
+    def talks(self, request_id: str) -> list[dict[str, Any]]:
+        if request_id in self._forgotten:
+            return []
+        with self._summary_lock, self.saver.lock:
+            rows = self._conn.execute("SELECT seq, after_id, role, text, suggest FROM lumi_talk WHERE request_id=? ORDER BY seq",
+                                      (request_id,)).fetchall()
+        return [{"seq": seq, "after_id": after, "role": role, "text": text, "suggest": suggest} for seq, after, role, text, suggest in rows]
+
+    def put_talk(self, request_id: str, after_id: str | None, pairs: list[tuple[str, str, str | None]]) -> None:
+        with self._summary_lock, self.saver.lock:
+            seq = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM lumi_talk WHERE request_id=?", (request_id,)).fetchone()[0]
+            for role, text, suggest in pairs:
+                seq += 1
+                self._conn.execute("INSERT INTO lumi_talk VALUES (?,?,?,?,?,?)", (request_id, seq, after_id, role, text, suggest))
             self._conn.commit()
 
     def put_summary(self, request_id: str, payload: dict[str, Any] | None) -> None:
