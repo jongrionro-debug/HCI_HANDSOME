@@ -123,7 +123,7 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
             if not self._allowed():
                 self._fail(403, "invalid_input")
                 return
-            if self.path != "/api/command":
+            if self.path not in ("/api/command", "/api/talk"):
                 self._fail(404, "not_found")
                 return
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
@@ -140,6 +140,12 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 data = self.rfile.read(length)
                 if len(data) != length:
                     raise ValueError
+                if self.path == "/api/talk":
+                    try:
+                        self._send(200, service.talk(_decode(data)))
+                    except StyleMateError as exc:
+                        self._send(503 if exc.code == "provider_unavailable" else 400, {"error": _error(exc)})
+                    return
                 result = service.command(_decode(data))
                 status = 400 if result["outcome"] == "rejected" else 202 if result["outcome"] == "accepted" else 200
                 if result["error"] and result["error"]["code"] in ("version_conflict", "stale_context", "idempotency_conflict"):

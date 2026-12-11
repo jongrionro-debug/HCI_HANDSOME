@@ -318,7 +318,10 @@ class ConsumerService:
         }
         if self.engine == "graph":
             from .graph.grid import ui_mode
+            from .graph import talk as free_talk
             result["ui"] = ui_mode()  # Phase 3: STYLEMATE_UI=chat (default) | grid
+            if free_talk.enabled():
+                result["lumi_app"] = True  # final LUMI: opening screen, free talk, no study chrome
         if request_id is None:
             return result
         snapshot = self._snapshot(request_id)
@@ -411,6 +414,13 @@ class ConsumerService:
             reviews.append({"ref": {"type": "display", "id": row["id"], "version": 1}, "purpose": "delete_request",
                             "snapshot": {"meaning": None, "bindings": [], "subject_refs": []}})
         return reviews
+
+    def talk(self, body: Any) -> dict[str, Any]:
+        """Final LUMI free talk (graph/talk.py). Model work runs on the model executor, data on the DB thread."""
+        if self.engine != "graph":
+            raise StyleMateError("invalid_input")
+        from .graph import talk as free_talk
+        return free_talk.handle(self, body)
 
     def command(self, command: c.ConsumerCommand) -> c.ConsumerResult:
         return self._run(self._command, deepcopy(command))

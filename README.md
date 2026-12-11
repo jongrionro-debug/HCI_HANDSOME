@@ -16,6 +16,10 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 현재 데이터는 **`lumi-pi-unified 2.zip`의 17,438개 상품·이미지**다. [압축 해제 → SQLite/Map → SigLIP 준비 → B·L1·L2 실행 안내](docs/specs/catalog-setup.md)를 따른다. 기존 소규모 임베딩 Release만으로 새 L1/L2를 실행할 수 없다. 원본 ZIP·이미지·실행 DB는 팀 공유 파일로 별도 전달한다.
 
+## 최종 LUMI 작업 버전
+
+`feat/lumi-polish` 브랜치에서 최종 LUMI를 사용할 수 있다. 기존 [graph/chat 실행 설정](docs/project.md#로컬-실행)에 `LUMI_APP=on`을 추가한다. 조건을 지정하지 않으면 L2와 같은 추천 코어·편집 패널을 사용한다. 시작 화면에서 성별과 찾는 옷을 입력하고, 이해한 것 패널을 수정한 뒤 **이 조건으로 다시 찾기**로 새 추천을 받는다. [최신 DB 연결](docs/specs/catalog-setup.md)의 카탈로그·이미지·SigLIP과 실제 모델 설정이 필요하다.
+
 ## B·L1·L2 팀 구현 시작
 
 **B 쇼핑 에이전트 프로토타입을 실행할 수 있다.** [B 실행 안내](docs/project.md#b-쇼핑-에이전트-써-보기)에 따라 상품 DB·이미지와 로컬 API 키를 연결한다. B는 원문 검색·사진 확인·LLM 비교/추천을 사용하며 FEA·PI·SigLIP은 사용하지 않는다.

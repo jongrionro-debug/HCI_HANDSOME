@@ -1,0 +1,102 @@
+"""Final LUMI natural replies (graph/reply.py): code checks the model's sentence; the screen gets it after the cards."""
+import os
+import time
+import unittest
+
+from stylemate_memory.graph import reply, talk
+from stylemate_memory.graph.engine import graph_available
+from stylemate_memory.registry import load_registry
+from tests.test_agent import AgentGateway, AgentHarness
+
+DATA = {"user_said": "깔끔한 니트 보여줘", "preferences": ["니트"],
+        "products": [{"brand": "리이", "title": "울 니트", "facts": {"Color": ["네이비"], "Type": ["스웨터·니트"]}}],
+        "shortlist": []}
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.words = reply.vocabulary(load_registry("lumi-pi-v5.1"))
+
+    def test_a_supported_sentence_passes(self):
+        self.assertEqual(reply.check("리이의 네이비 니트가 깔끔하게 떨어져요.", DATA, self.words), "리이의 네이비 니트가 깔끔하게 떨어져요.")
+
+    def test_a_colour_no_product_has_is_refused(self):
+        self.assertIsNone(reply.check("베이지 니트로 골라 봤어요.", DATA, self.words))
+
+    def test_system_wording_and_report_openings_are_refused(self):
+        self.assertIsNone(reply.check("네이비 속성을 반영했어요.", DATA, self.words))
+        self.assertIsNone(reply.check("말씀하신 니트로 골라 봤어요.", DATA, self.words))
+        self.assertIsNone(reply.check("가" * 200, DATA, self.words))
+        self.assertIsNone(reply.check(None, DATA, self.words))
+
+
+class TalkRoutingTests(unittest.TestCase):
+    def test_explicit_search_skips_the_classifier_but_advice_keeps_it(self):
+        for text in ('여성 니트 추천해줘','면접에 어울리는 재킷 추천해 주세요','이런 스커트 보여줘'):
+            self.assertTrue(talk.direct_search(text),text)
+        for text in ('니트 코디 추천해줘','니트와 어울리는 바지 추천해줘','니트 관리 방법 알려줘','뭐 입을까?'):
+            self.assertFalse(talk.direct_search(text),text)
+
+    def test_search_route_does_not_submit_a_model_job_or_modify_a_conversation(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        service=SimpleNamespace(_graph=object(),_models=Mock())
+        with patch.dict(os.environ,{'LUMI_APP':'on'}):
+            result=talk.handle(service,{'request_id':None,'text':'여성 니트 추천해줘'})
+        self.assertEqual((result['route'],result['garment'],result['gender']),('search','Top','women'))
+        service._models.submit.assert_not_called()
+
+
+class ReplyGateway(AgentGateway):
+    def complete(self, instructions, payload, schema):
+        if instructions == reply.INSTRUCTIONS:
+            self.calls.append("reply")
+            self.reply_payloads = getattr(self, "reply_payloads", []) + [payload]
+            colour = next((v for p in payload["products"] for v in p["facts"].get("Color", [])), "")
+            return {"message": f"{colour} 톤으로 편하게 입기 좋은 옷들이에요."}
+        return super().complete(instructions, payload, schema)
+
+
+@unittest.skipUnless(graph_available(), "optional graph dependency (langgraph) is not installed")
+class FlowTests(AgentHarness):
+    ui = "chat"
+
+    def setUp(self):
+        super().setUp()
+        previous = os.environ.get("LUMI_NATURAL_REPLY")
+        os.environ["LUMI_NATURAL_REPLY"] = "on"
+        self.addCleanup(lambda: os.environ.pop("LUMI_NATURAL_REPLY", None) if previous is None
+                        else os.environ.__setitem__("LUMI_NATURAL_REPLY", previous))
+
+    def natural(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            entry = next((e for e in reversed(self.svc.state()["graph"]["chat"]) if e.get("cards")), None)
+            if entry and entry.get("natural") and not entry["natural"].get("pending"):
+                return entry["natural"]
+            time.sleep(0.05)
+        return None
+
+    def test_the_sentence_follows_the_cards_and_talks_about_them(self):
+        gateway = ReplyGateway([{"situations": [], "tools": []}])
+        self.service(gateway)
+        self.start("출근할 때 입을 옷이에요")
+        natural = self.natural()
+        self.assertIsNotNone(natural, "the reply arrives after the turn")
+        self.assertTrue(natural["text"].endswith("편하게 입기 좋은 옷들이에요."))
+        sent = gateway.reply_payloads[-1]
+        self.assertEqual(len(sent["products"]), len(self.svc.state()["cards"]))
+        self.assertIn("출근", sent["user_said"])
+
+    def test_off_by_default_for_the_study(self):
+        os.environ["LUMI_NATURAL_REPLY"] = "off"
+        gateway = ReplyGateway([{"situations": [], "tools": []}])
+        self.service(gateway)
+        self.start("출근할 때 입을 옷이에요")
+        time.sleep(0.3)
+        self.assertNotIn("reply", gateway.calls)
+        self.assertFalse(any(e.get("natural") for e in self.svc.state()["graph"]["chat"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,7 +22,18 @@ const FACT_AXES = ["Fit", "Tone", "Length", "Color", "Texture"];
 
 const svg = (path, size = 22) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"></path></svg>`;
 // The four-point star of the logo, in the logo's chrome blue (avatar and accents).
-const STAR = '<svg width="18" height="18" viewBox="0 0 24 24"><defs><linearGradient id="lumi-star" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#9fc2ff"/><stop offset="1" stop-color="#3b6fff"/></linearGradient></defs><path d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.9 4.9-10.5 10.5C11.4 16.9 7.1 12.6 1.5 12 7.1 11.4 11.4 7.1 12 1.5z" fill="url(#lumi-star)"/></svg>';
+// LUMI mark (2026-12-11): a faceted four-point star — each arm split into a lit and a shaded half — on a glossy
+// midnight tile, so it reads as a small solid object rather than a flat glyph.
+const STAR = `<svg class="c-mark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><defs>
+  <linearGradient id="lm-lit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfe0ff"/></linearGradient>
+  <linearGradient id="lm-shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8fb3ff"/><stop offset="1" stop-color="#3a66e8"/></linearGradient>
+  <radialGradient id="lm-glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#bcd2ff" stop-opacity=".9"/><stop offset="1" stop-color="#bcd2ff" stop-opacity="0"/></radialGradient></defs>
+  <circle cx="12" cy="12" r="7" fill="url(#lm-glow)"/>
+  <path d="M12 1.2 14.3 9.7 12 12z" fill="url(#lm-lit)"/><path d="M12 1.2 9.7 9.7 12 12z" fill="url(#lm-shade)"/>
+  <path d="M22.8 12 14.3 14.3 12 12z" fill="url(#lm-shade)"/><path d="M22.8 12 14.3 9.7 12 12z" fill="url(#lm-lit)"/>
+  <path d="M12 22.8 9.7 14.3 12 12z" fill="url(#lm-shade)"/><path d="M12 22.8 14.3 14.3 12 12z" fill="#5d86f2"/>
+  <path d="M1.2 12 9.7 9.7 12 12z" fill="url(#lm-lit)"/><path d="M1.2 12 9.7 14.3 12 12z" fill="url(#lm-shade)"/>
+  <circle cx="12" cy="12" r=".9" fill="#fff"/></svg>`;
 const SEND_ICON = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"></path></svg>';
 const ARROW = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>';
 
@@ -68,13 +79,88 @@ function topBar(x, g) {
   const count = (g?.shortlist ?? []).length;
   const panel = g?.panel !== false;  // ADR 0025: B and L1 have no understanding panel
   return `<header class="c-top"><div class="c-top-left"><img class="c-logo" src="/brand/lumi-logo.png" alt="LUMI" width="96" height="36">
-      ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span>${g.turn ? `<span class="c-turn">${esc(g.turn)}번째 대화</span>` : ""}` : ""}</div>
+      ${g ? `<span class="c-pill">${esc([gender, garment].filter(Boolean).join(" · "))}</span>` : ""}</div>
     <nav class="c-top-right" aria-label="주요 메뉴">
-      ${g && !g.pending && x.isOpen() ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.shortlistOpen)}" aria-controls="c-shortlist-side"`, false) : ""}
+      ${g && !g.pending && x.isOpen() ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
       ${g && panel && !g.pending && x.isOpen() ? button("drawer", '이해한 것', `class="c-btn ghost c-drawer-btn" aria-label="지금까지 이해한 것 열기" aria-expanded="${x.drawerOpen}" aria-controls="c-side"`, false) : ""}
       ${g?.pending ? button("cancel-pending", "품목 다시 고르기", 'class="c-btn ghost"', false)
         : g && x.isOpen() ? button("end", "마치기", 'class="c-btn ghost"') : button("new", "새 요청", 'class="c-btn ghost"', false)}
     </nav></header>`;
+}
+
+// ===== Final LUMI app (LUMI_APP=on, 2026-12-11) =====
+// No study chrome: the opening screen is the logo and one input; the conversation screen keeps only the logo
+// (tap = new conversation). Garment and gender are read from the first words, and only what is missing is asked.
+const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 때 입을 니트", "데이트룩은 어떻게 입을까?"];
+const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "하의"], ["Skirt", "스커트"]];
+const SCOPE_GENDERS = [["women", "여성"], ["men", "남성"], ["any", "상관없어요"]];
+
+function appBar(x, g) {
+  const { button } = x;
+  const count = (g?.shortlist ?? []).length;
+  const live = g && !g.pending && x.isOpen();
+  return `<header class="c-top c-top-app">${button("home", '<img class="c-logo" src="/brand/lumi-logo.png" alt="" width="96" height="36">',
+      'class="c-logo-btn" aria-label="LUMI · 새 대화"', false)}
+    <nav class="c-top-right" aria-label="패널">
+      ${live && g.understanding ? button("drawer", "이해한 것", `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen && x.sideTab() === "u"}" aria-controls="c-side"`, false) : ""}
+      ${live ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
+    </nav></header>`;
+}
+
+export function lumiHome(x) {
+  const { esc, button } = x;
+  const text = x.home.text;
+  return `<div class="chat-ui c-home">
+    <main class="c-home-main" id="workspace" tabindex="-1">${x.statusMarkup()}
+      <div class="c-home-center">
+        <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo.png" alt="LUMI" width="260" height="98"></h1>
+        <p class="c-home-line">오늘은 어떤 옷을 찾아볼까요?</p>
+        <div class="c-home-who" role="group" aria-label="누구 옷을 볼까요?">${[["women", "여성"], ["men", "남성"]].map(([v, l]) =>
+          button("home-gender", l, `data-gender="${v}" aria-pressed="${x.home.gender === v}" class="c-home-pill"`, x.busy)).join("")}</div>
+        <form data-form="home" class="c-composer c-home-composer" aria-label="LUMI에게 말하기">
+          <label for="home-text" class="visually-hidden">찾는 옷이나 궁금한 것</label>
+          <textarea id="home-text" rows="1" maxlength="1000" placeholder="${x.home.gender ? "입을 자리나 찾는 옷을 편하게 적어 주세요" : "먼저 위에서 누구 옷인지 골라 주세요"}" ${x.busy || !x.home.gender ? "disabled" : ""}>${esc(text)}</textarea>
+          <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !x.home.gender || !text.trim() ? "disabled" : ""}>${SEND_ICON}</button>
+        </form>
+        <div class="c-home-examples" role="group" aria-label="이렇게 말해 보세요">${HOME_EXAMPLES.map(t =>
+          button("home-example", esc(t), `data-text="${esc(t)}" class="c-home-ex"`, x.busy || !x.home.gender)).join("")}</div>
+      </div>
+    </main></div>`;
+}
+
+function talkLumi(x, m, live) {
+  const { esc, button } = x;
+  if (m.pending) return lumi('<div class="c-assistant c-writing"><span class="c-dots" aria-label="LUMI가 답을 쓰고 있어요"><i></i><i></i><i></i></span></div>');
+  const go = m.suggest && live ? `<div class="c-next c-next-light">${button("talk-suggest", `‘${esc(m.suggest)}’ 보러 가기 ${ICON_MORE}`,
+    `data-text="${esc(m.suggest)}" class="c-link-btn"`, x.busy)}</div>` : "";
+  return lumi(`<div class="c-assistant"><p class="c-say">${esc(m.text)}</p></div>${go}`);
+}
+const talkUser = (x, text) => `<div class="c-row user"><div class="c-user"><p>${x.esc(text)}</p></div></div>`;
+
+function scopeCard(x) {
+  const { button } = x;
+  const pre = x.pre;
+  const rows = [];
+  if (!pre.garment) rows.push(`<div class="c-scope-row"><span>어떤 옷부터 볼까요?</span><div class="c-quick">${SCOPE_GARMENTS
+    .filter(([v]) => !(v === "Skirt" && pre.gender === "men")).map(([v, label]) => button("scope-garment", label, `data-garment="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
+  if (false && pre.gender == null) rows.push(`<div class="c-scope-row"><span>누구 옷이에요?</span><div class="c-quick">${SCOPE_GENDERS
+    .map(([v, label]) => button("scope-gender", label, `data-gender="${v}" class="c-chip"`, x.busy)).join("")}</div></div>`);
+  return lumi(`<div class="c-assistant c-scope"><p class="c-say">${pre.asked || "좋아요. 하나만 알려 주시면 바로 골라 볼게요."}</p>${rows.join("")}</div>`);
+}
+
+/** Before a request exists: the first words, LUMI's answer to a question, and the one card asking what is missing. */
+export function lumiPre(x) {
+  const pre = x.pre;
+  const thread = pre.messages.map(m => m.role === "user" ? talkUser(x, m.text) : talkLumi(x, m, true)).join("")
+    + (pre.ask ? scopeCard(x) : "") + (pre.starting ? thinking(x, true) : "");
+  return `<div class="chat-ui c-workspace c-pre">${appBar(x, null)}
+    <div class="c-body"><main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">${thread}
+      <div class="c-status-slot">${x.statusMarkup()}</div>
+      <form data-form="pre" class="c-composer" aria-label="메시지 보내기">
+        <label for="pre-text" class="visually-hidden">메시지</label>
+        <textarea id="pre-text" rows="1" maxlength="1000" placeholder="더 궁금한 걸 물어보거나 찾는 옷을 말씀해 주세요" ${x.busy ? "disabled" : ""}>${x.esc(pre.text)}</textarea>
+        <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !pre.text.trim() ? "disabled" : ""}>${SEND_ICON}</button></form>
+    </main></div></div>`;
 }
 
 const SITUATIONS = ["출근할 때 입을 옷이에요", "데이트에 입고 갈 거예요", "주말에 편하게 입을 거예요", "여행 갈 때 입으려고요"];
@@ -172,18 +258,33 @@ export function chatScreen(x) {
         ${recap(x, g)}<p class="c-hint">이 대화의 내용은 다음 대화로 이어지지 않아요.</p>
         <div class="c-wrap-actions">${button("new", `새 대화 시작 ${ARROW}`, 'class="c-btn primary"', false)}</div></section></main></div>`;
   }
-  return `<div class="chat-ui c-workspace">${topBar(x, g)}
+  const app = x.app;
+  const opening = app ? (x.preLog ?? []).map(m => m.role === "user" ? talkUser(x, m.text) : talkLumi(x, m, false)).join("") : enter(greeting(x, g), x.animateFrom === 0);
+  const waiting = app && x.talkWaiting ? talkUser(x, x.talkWaiting) + talkLumi(x, { pending: true }, false) : "";
+  return `<div class="chat-ui c-workspace${app ? " c-app" : ""}${x.arriving ? " c-arrive" : ""}">${app ? appBar(x, g) : topBar(x, g)}
     <div class="c-body">
-      <aside class="c-shortlist-side" id="c-shortlist-side" aria-label="후보함" data-open="${Boolean(x.shortlistOpen)}">${tray(x, g)}</aside>
       <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
-        ${enter(greeting(x, g), x.animateFrom === 0)}${(g.chat ?? []).map((entry, i) => enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}
+        ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}
         <div class="c-status-slot">${x.statusMarkup()}</div>
         ${composer(x, g)}
       </main>
-      ${x.drawerOpen || x.shortlistOpen ? button("panels-close", "", 'class="c-scrim" aria-label="패널 닫기"', false) : ""}
-      <aside class="c-side ${g.panel === false ? 'c-side-empty' : ''}" id="c-side" aria-label="지금까지 이해한 것" ${g.panel === false ? 'aria-hidden="true"' : ''} data-open="${x.drawerOpen}">${g.understanding ? understandingPanel(x, g) : g.panel === false ? "" : understood(x, g)}</aside>
+      ${x.drawerOpen ? button("panels-close", "", 'class="c-scrim" aria-label="패널 닫기"', false) : ""}
+      <aside class="c-side c-side-tabs" id="c-side" aria-label="이해한 것과 후보함" data-open="${x.drawerOpen}">${sidePanel(x, g)}</aside>
     </div>
     ${x.overlays()}</div>`;
+}
+
+// One side panel (2026-12-11): [이해한 것 | 후보함] tabs. Without an understanding panel (B, L1) only the tray shows.
+function sidePanel(x, g) {
+  const { button } = x;
+  const hasPanel = Boolean(g.understanding) || g.panel !== false;
+  const tab = hasPanel ? x.sideTab() : "t";
+  const count = (g.shortlist ?? []).length;
+  const tabs = hasPanel ? `<div class="c-tabs" role="tablist" aria-label="패널">
+      ${button("side-tab", "이해한 것", `data-tab="u" role="tab" aria-selected="${tab === "u"}" class="c-tab"`, false)}
+      ${button("side-tab", `후보함 <span class="c-badge">${count}</span>`, `data-tab="t" role="tab" aria-selected="${tab === "t"}" class="c-tab"`, false)}</div>` : "";
+  const body = tab === "t" ? tray(x, g) : g.understanding ? understandingPanel(x, g) : understood(x, g);
+  return `<div class="c-side-card ${tab === 'u' && g.understanding ? 'c-side-understanding' : ''}">${tabs}<div class="c-tabpane" role="tabpanel" data-tab="${tab}">${body}</div></div>`;
 }
 
 // New bubbles slide in once; a re-render of the same conversation never replays the animation.
@@ -202,6 +303,7 @@ function josa(word) {
 
 function bubble(x, g, entry) {
   const { esc } = x;
+  if (entry.kind === "talk") return entry.role === "user" ? talkUser(x, entry.text) : talkLumi(x, entry, x.isOpen() && x.canFeedback());
   if (entry.role === "user") {
     const parts = [];
     if (entry.answer) parts.push(`<p>${esc(entry.answer)}</p>`);
@@ -218,7 +320,8 @@ function bubble(x, g, entry) {
   }
   if (entry.kind === "ask") return askBubble(x, g, entry);
   const presentation = replyPresentation(entry);
-  const notices = presentation.summary || presentation.sections.length ? assistantReply(x, presentation) : '';
+  presentation.natural = entry.natural ?? null;  // final LUMI: the stylist sentence written after the cards
+  const notices = presentation.natural || presentation.summary || presentation.sections.length ? assistantReply(x, presentation) : '';
   const text = '';
   const empty = entry.empty ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "현재 조건에서 새로 볼 수 있는 옷이 없어요. 원하는 조건을 바꾸거나 후보함을 열어 보세요."}</p>
     ${entry.empty === "hidden_empty" && liveSet(x, g, entry) ? x.button("adjust", "숨긴 옷 다시 보기", 'data-adjust="unhide" class="c-btn ghost"', !x.canFeedback()) : ""}</div>` : "";
@@ -321,13 +424,24 @@ export function replyPresentation(entry) {
     details:[...new Set(quotes)].slice(0,3).map(q=>`“${q.length>140?q.slice(0,140)+'…':q}”`)};
 }
 
+// LUMI (2026-12-11): one spoken paragraph instead of a report. What was applied joins the opening sentence
+// ("…다시 골랐어요. 코트를 우선했어요."); the comparison basis is a quiet line; reasons and quotes fold into 자세히.
+const sentence = text => { const t = String(text).replace(/^[^:：]{1,10}[:：]\s*/, '').trim(); return !t ? '' : /[.!?요다]$/.test(t) ? t : t + '.'; };
 function assistantReply(x, reply) {
   const {esc} = x;
+  const section = title => reply.sections.find(s => s.title === title)?.items ?? [];
+  const applied = section('반영한 내용').map(sentence).filter(Boolean);
+  const basis = section('비교 기준');
+  const reasons = section('고른 이유');
+  // Cards and the checked result sentence are already ready; do not hide them behind a second writing wait.
+  const opening = reply.natural?.text || [reply.summary, ...applied].filter(Boolean).join(' ')
+    || (reply.natural?.pending ? '이런 옷은 어떠세요? 마음에 드는 옷을 골라 주세요.' : '');
+  const more = [...reasons.map(r => `고른 이유 · ${r}`), ...reply.details];
   return `<div class="c-assistant">
-    ${reply.summary ? `<p class="c-reply-summary">${esc(reply.summary)}</p>`:''}
+    ${opening ? `<p class="c-reply-summary">${esc(opening)}</p>`:''}
     ${reply.paragraphs.map(text=>`<p class="c-say">${esc(text)}</p>`).join('')}
-    ${reply.sections.length ? `<dl class="c-reply-sections">${reply.sections.map(section=>`<div><dt>${esc(section.title)}</dt><dd><ul>${section.items.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></dd></div>`).join('')}</dl>`:''}
-    ${reply.details.length ? `<details class="c-reply-evidence"><summary>반영 근거 자세히</summary>${reply.details.map(text=>`<p>${esc(text)}</p>`).join('')}</details>`:''}
+    ${basis.length && !reply.natural?.text ? `<p class="c-reply-basis">${basis.map(esc).join(' · ')}</p>`:''}
+    ${more.length ? `<details class="c-reply-evidence"><summary>자세히</summary>${more.map(text=>`<p>${esc(text)}</p>`).join('')}</details>`:''}
   </div>`;
 }
 
@@ -355,6 +469,13 @@ function rewindControls(x, g, entry, bubbleHtml) {
   return `${bubbleHtml}${tools}`;
 }
 
+// Shop titles carry campaign tags and codes ("[29CM 단독]", "_black", "SW6W…"); show the product name only.
+function cleanTitle(title) {
+  const t = String(title ?? "").replace(/\[[^\]]*\]/g, " ").replace(/\((?:[^)]*(?:착용|pick|PICK|단독|리오더|EDITION|우먼|여성|남성)[^)]*)\)/g, " ")
+    .replace(/_[^\s_]+$/, "").replace(/\s+[A-Z]{2,}\d[A-Z0-9]{2,}\b/g, "").replace(/\s+/g, " ").trim();
+  return t || String(title ?? "");
+}
+
 const highlight = html => html.replace(/^'([^']+)'/, (_, q) => `<mark>‘${q}’</mark>`);
 const liveSet = (x, g, entry) => entry.set_id && entry.set_id === g.set_id && x.isOpen();
 
@@ -371,7 +492,7 @@ function recCards(x, g, entry) {
   const live = liveSet(x, g, entry);
   const d = x.draft();
   const inTray = new Set((g.shortlist ?? []).map(s => s.product_id));
-  const cards = entry.cards.map(card => {
+  const cards = entry.cards.map((card, i) => {
     const picked = live ? (d.selections.some(s => s.candidate_id === card.candidate_id) || (d.references ?? []).includes(card.candidate_id)) : inTray.has(card.product_id);
     const image = card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : '<span class="c-noimg">사진 없음</span>';
     const badge = card.slot === "novel" ? '<span class="c-new">새로운 스타일</span>' : "";
@@ -382,11 +503,13 @@ function recCards(x, g, entry) {
     const decide = live && !researchUi(g) ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";
     const brand = card.brand ? `<span class="c-card-brand">${esc(card.brand)}</span>` : "";
     const saved = inTray.has(card.product_id);
-    const save = researchUi(g) && x.isOpen() ? button(live?"card-save":"product-save", saved ? "후보함에 담김 · 빼기" : "후보함에 담기",
-      `data-card="${esc(card.candidate_id)}" data-product="${esc(card.product_id)}" class="c-btn ghost c-save" aria-pressed="${saved}" aria-label="${esc(card.title)} ${saved ? '후보함에서 빼기' : '후보함에 담기'}"`, !x.canFeedback()) : "";
+    // 2026-12-11: saving is a heart on the photo, not a wide button under every card
+    const save = researchUi(g) && x.isOpen() ? button(live?"card-save":"product-save", saved ? HEART_ON : HEART_OFF,
+      `data-card="${esc(card.candidate_id)}" data-product="${esc(card.product_id)}" class="c-save c-heart" aria-pressed="${saved}" aria-label="${esc(card.title)} ${saved ? '후보함에서 빼기' : '후보함에 담기'}" title="${saved ? '후보함에서 빼기' : '후보함에 담기'}"`, !x.canFeedback()) : "";
     // B shows no per-card reason under the product (team decision 2026-12-05); the reason stays in state and logs.
     const why = g.condition === "B" ? "" : humanReplyText(card.why);
-    return `<article class="c-card">${pic}${brand}<span class="c-card-title">${esc(card.title)}</span>${why ? `<span class="c-card-match">${esc(why)}</span>` : ""}<span class="c-card-why">${esc(factLine(x, card.facts))}</span>${save}${decide}</article>`;
+    // one line under the photo: why this card (the attribute list lives in the product detail)
+    return `<article class="c-card" style="--i:${i}"><div class="c-card-media">${pic}${save}</div>${brand}<span class="c-card-title" title="${esc(card.title)}">${esc(cleanTitle(card.title))}</span>${why ? `<span class="c-card-match">${esc(why)}</span>` : `<span class="c-card-why">${esc(factLine(x, card.facts))}</span>`}${decide}</article>`;
   }).join("");
   if (!live) return `<div class="c-cards past">${cards}</div>`;
   const count = researchUi(g) ? (d.productReferences ?? []).length : d.selections.length;
@@ -406,10 +529,13 @@ function recCards(x, g, entry) {
   }
   const actions = count
     ? button("similar-go", "선택한 옷들과 비슷하게 더 보기", 'class="c-btn primary" title="채팅창에 선택한 옷들을 기준으로 새 후보를 찾아요. 후보함 저장은 상품별 버튼으로 선택해 주세요."', !x.canFeedback())
-    : `${button("explore", (g.panel_dirty && !g.understanding) ? "바뀐 조건으로 보기" : "같은 방향으로 더 보기", 'class="c-btn ghost"', !x.canFeedback() || Boolean(d.text))}
-       ${button("all-bad-go", "다른 방향으로 보기", 'class="c-btn ghost"', !x.canFeedback())}`;
-  return `<div class="c-cards">${cards}</div><div class="c-next" role="group" aria-label="이번 추천">${actions}</div>`;
+    : `${button("explore", `${(g.panel_dirty && !g.understanding) ? "바뀐 조건으로 보기" : "비슷하게 더 보기"} ${ARROW}`, 'class="c-link-btn"', !x.canFeedback() || Boolean(d.text))}
+       ${button("all-bad-go", "다른 스타일 보기 ↺", 'class="c-link-btn"', !x.canFeedback())}`;
+  return `<div class="c-cards">${cards}</div><div class="c-next c-next-light" role="group" aria-label="이번 추천">${actions}</div>`;
 }
+
+const HEART_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+const HEART_ON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" fill="currentColor"/></svg>';
 
 function factLine(x, facts) {
   return FACT_AXES.filter(a => facts?.[a]?.length).slice(0, 3).map(a => facts[a].map(v => x.valueLabel(a, v)).join("·")).join(" · ");
@@ -491,7 +617,7 @@ function askBubble(x, g, entry) {
   actions.push(button("answer-q", "건너뛰기", 'data-choice="skip" class="c-btn quiet"', off));
   for (const m of (q.switch_to ?? []).filter(m => SWITCH_LABEL[m])) actions.push(button("answer-q", SWITCH_LABEL[m] ?? m, `data-choice="switch" data-mode="${esc(m)}" class="c-btn quiet"`, off));
   return lumi(`<div class="c-ask ${live ? "is-live" : "is-done"}" data-mode="${esc(q.mode)}"><div class="c-ask-head"><p class="c-ask-q">${prompt}</p>${done}</div>${body}
-    ${live ? `${typeForm(x, q.question_id, off)}<div class="c-ask-actions">${actions.join("")}</div>` : ""}</div>`, "LUMI 질문");
+    ${live ? `${typeForm(x, q.question_id, off)}<div class="c-ask-actions c-ask-split"><div class="c-ask-aside">${actions.filter(a => !/c-btn primary/.test(a)).join("")}</div><div class="c-ask-main">${actions.filter(a => /c-btn primary/.test(a)).join("")}</div></div>` : ""}</div>`, "LUMI 질문");
 }
 
 // "직접 입력": every chip question can be answered in the user's own words, right in the card.
@@ -533,10 +659,10 @@ function finalBubble(x, g) {
     </article>`, "결정한 옷");
 }
 
-function thinking(x) {
-  if (x.silentPanel) return "";
+function thinking(x, force = false) {
+  if (x.silentPanel && !force) return "";
   const op = x.state.operation;
-  const waiting = x.pending ? x.busy : x.busy || op === "running" || op === "interpretation_pending" || !x.state.graph;
+  const waiting = force || (x.pending ? x.busy : (x.busy && !x.talkWaiting) || op === "running" || op === "interpretation_pending" || !x.state.graph);
   if (!waiting) return "";
   const label = x.pending || op !== "interpretation_pending" ? "말씀을 읽고 옷을 고르고 있어요" : "말씀을 정리하고 있어요";
   // Skeleton: the shape of the coming answer (a line of text and four cards) shimmers until it is filled in.
@@ -656,52 +782,67 @@ export function intentPlacement(item) {
 function understandingPanel(x, g) {
   const {esc, button} = x;
   const panel = g.understanding;
-  const collapsed = x.understandingCollapsed;
   const off = !x.canFeedback();
-  const selected = panel.items.find(item=>item.key===x.panelDetails || item.key===x.panelEditor);
-  const keyword=item=>(item.chip_label || item.label).replace(/^피하기:\s*/,'');
-  const action = (op, label, item) => button('panel-command', label,
-    `data-panel-op="${op}" data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off);
-  const chip = item => `<li class="c-intent-item c-p ${item.required ? 'fixed' : item.can_confirm ? 'hyp' : 'confirmed'} ${item.polarity==='avoid'?'is-avoid':''} ${selected?.key===item.key?'is-selected':''}"
-      data-intent-key="${esc(item.key)}" data-drag="intent" data-key="${esc(item.key)}" data-from="${intentPlacement(item) || item.group}" draggable="${!off}">
-    ${button('panel-detail',`${item.can_confirm ? '<span class="c-chip-state">추정</span>' : item.group==='unverified' ? '<span class="c-chip-state">미확인</span>' : ''}<span class="c-intent-keyword">${esc(keyword(item))}</span>`,
-      `data-panel-key="${esc(item.key)}" class="c-p-text" aria-pressed="${selected?.key===item.key}" aria-expanded="${selected?.key===item.key}" title="선택해서 근거를 보거나 다른 칸으로 옮기기"`,false)}
-    ${button('panel-command','×',`data-panel-op="remove" data-panel-key="${esc(item.key)}" class="c-p-x" aria-label="${esc(item.label)} 조건 제거"`,off)}</li>`;
-  const zone = placement => {
-    const items=panel.items.filter(item=>intentPlacement(item)===placement.key);
-    const label=`${placement.level} · ${placement.label}`;
-    const canMove=selected && intentPlacement(selected)!==placement.key && !off;
-    return `<section id="c-zone-${placement.key}" class="c-intent-zone c-zone ${canMove?'can-place':''} ${placement.key.endsWith('avoid')?'is-avoid-zone':''}" data-drop="${placement.key}" tabindex="-1" aria-label="${label}">
-      <h4>${button('panel-place',`${placement.label}<span class="c-zone-count">${items.length}</span>`,
-        `data-placement="${placement.key}" class="c-intent-destination" aria-label="${selected?esc(keyword(selected))+' → '+label:label+' · 먼저 칩을 선택하세요'}"`,!canMove)}</h4>
-      <ul class="c-ps">${items.map(chip).join('')}</ul>
-      ${!items.length?`<p class="c-zone-empty">${selected?'이 칸으로 옮기기':'아직 없어요'}</p>`:''}</section>`;
+  const keyword = item => (item.chip_label || item.label).replace(/^피하기:\s*/, '');
+  const order = panel.feature_order ?? [];
+  const rank = f => { const i = order.indexOf(f); return i < 0 ? order.length : i; };
+  const items = panel.items.filter(item => item.feature !== 'Other');
+  const guesses = items.filter(item => item.group === 'guess' && !item.panel_placed
+    && (panel.suggested_keys ?? []).includes(item.key)).slice(0, 1);
+  const stated = items.filter(item => item.group !== 'guess' || item.panel_placed);
+  const editor = item => {
+    if (x.panelEditor !== item.key) return '';
+    const choices = item.choices ?? [];
+    const current = x.panelEditValue ?? (choices.length ? item.values[0] : keyword(item));
+    return `<form data-form="panel-edit" data-panel-key="${esc(item.key)}" class="c-intent-form c-inline-edit">
+      <label for="panel-value">${esc(keyword(item))} 수정</label>
+      ${choices.length ? `<select id="panel-value" name="value" ${off ? 'disabled' : ''}>${choices.map(o =>
+        `<option value="${esc(o.value)}" ${current === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
+        : `<input id="panel-value" name="value" maxlength="400" value="${esc(current)}" required ${off ? 'disabled' : ''}>`}
+      <div class="c-inline-actions"><button type="submit" class="c-btn light" ${off ? 'disabled' : ''}>저장</button>
+        ${button('panel-editor', '취소', `data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off)}</div></form>`;
   };
-  const rows=[0,2].map(start=>`<section class="c-intent-level"><h3>${INTENT_PLACEMENTS[start].level}</h3>
-    <div class="c-intent-pair">${INTENT_PLACEMENTS.slice(start,start+2).map(zone).join('')}</div></section>`).join('');
-  const unchecked=panel.items.filter(item=>!intentPlacement(item));
-  const folded=unchecked.length?`<details class="c-intent-unchecked" ${selected&&!intentPlacement(selected)?'open':''}><summary>추정·미확인 <span>${unchecked.length}</span></summary><ul class="c-ps">${unchecked.map(chip).join('')}</ul>
-      <p class="c-zone-empty">근거를 확인하고 원하는 칸으로 옮길 수 있어요.</p></details>`:'';
-  const details = selected ? `<div class="c-intent-detail" aria-label="선택한 조건의 근거와 수정">
-    <strong>${esc(selected.label)}</strong><span class="c-intent-state">${esc(selected.status)}</span>
-    ${(selected.quotes || (selected.quote ? [selected.quote] : [])).map(quote=>`<blockquote>근거: “${esc(quote)}”</blockquote>`).join('')}
-    ${selected.edit_note ? `<p class="c-intent-state">${esc(selected.edit_note)}</p>`:''}
-    <div class="c-intent-actions">${selected.can_confirm ? action('confirm','맞아요',selected):''}
-      ${button('panel-editor','내용 수정',`data-panel-key="${esc(selected.key)}" class="c-btn quiet"`,off)}
-      ${button('panel-unselect','선택 해제','class="c-btn quiet"',false)}</div>
-    ${x.panelEditor===selected.key ? `<form data-form="panel-edit" data-panel-key="${esc(selected.key)}" class="c-intent-form">
-      <label for="panel-value">${selected.choices.length?'바꿀 속성':'원하는 내용'}</label>
-      ${selected.choices.length ? `<select id="panel-value" name="value">${selected.choices.map(o=>`<option value="${esc(o.value)}" ${selected.values.includes(o.value)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`
-        : `<input id="panel-value" name="value" maxlength="400" value="${esc(keyword(selected))}" required>`}
-      <button type="submit" class="c-btn light" ${off?'disabled':''}>저장</button></form>`:''}</div>`:'';
-  return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && !x.canFeedback())}" aria-labelledby="c-understanding-title">
-    <div class="c-panel-head"><h2 id="c-understanding-title">지금까지 이해한 것</h2>
-    ${button('panel-toggle',collapsed?'펼치기':'접기',`class="c-btn quiet" aria-expanded="${!collapsed}" aria-controls="c-understanding-content"`,false)}</div>
-    <div id="c-understanding-content" ${collapsed?'hidden':''}>
-      <p class="c-intent-help">칩을 누르면 근거를 볼 수 있어요. 끌거나 선택 후 칸 제목을 눌러 옮기세요.</p>
-      <p class="c-intent-selection" role="status">${selected?`<strong>${esc(keyword(selected))}</strong> 선택됨 · 옮길 칸을 골라 주세요.`:'변경한 조건은 다음 대화부터 반영돼요.'}</p>
-      <div class="c-intent-matrix">${rows}</div>${folded}${details}
-    </div></section>`;
+  const value = (item, guess) => {
+    const word = keyword(item), editing = x.panelEditor === item.key;
+    const toggle = button('tile-must', '<span>꼭</span><i aria-hidden="true"></i>',
+      `data-keys="${esc(item.key)}" data-avoid="${item.polarity === 'avoid'}" role="switch" aria-checked="${Boolean(item.required)}"
+       class="c-toggle" aria-label="${esc(word)} 꼭 지키기"`, off);
+    return `<div class="c-condition ${x.freshKeys?.has(item.key) ? 'is-new' : ''}" data-intent-key="${esc(item.key)}">
+      <div class="c-condition-row"><span class="c-val ${item.required ? 'is-must' : ''}" title="${esc(item.label)}">${esc(word)}</span>
+        <span class="c-condition-actions">${toggle}
+          ${button('panel-editor', PEN, `data-panel-key="${esc(item.key)}" class="c-condition-icon" aria-label="${esc(word)} 수정" aria-expanded="${editing}" title="직접 수정"`, off)}
+          ${button('panel-command', '×', `data-panel-key="${esc(item.key)}" data-panel-op="remove" class="c-condition-icon" aria-label="${esc(word)} 삭제" title="삭제"`, off)}
+        </span></div>
+      ${guess ? `<div class="c-condition-note">${button('guess-yes', '맞아요',
+        `data-panel-key="${esc(item.key)}" data-confirm="${Boolean(item.can_confirm)}" data-yes="${item.polarity === 'avoid' ? 'optional_avoid' : 'optional_prefer'}" class="c-guess-confirm"`, off)}</div>`
+        : ''}
+      ${editor(item)}</div>`;
+  };
+  const tiles = (items, avoid = false, guess = false) => {
+    const features = new Map();
+    for (const item of items) {
+      const f = item.feature ?? 'Other';
+      if (!features.has(f)) features.set(f, {label: item.feature_label ?? f, items: []});
+      features.get(f).items.push(item);
+    }
+    return [...features.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) =>
+      `<div class="c-ftile ${avoid ? 'is-avoid' : ''} ${guess ? 'is-guess' : ''}" data-feature="${esc(f)}">
+        <span class="c-ftile-h">${esc(row.label)}${row.items.some(item => item.verification_pending) ? '<span class="c-feature-status">상품 확인 필요</span>' : ''}</span>
+        <div class="c-feature-values">${row.items.map(item => value(item, guess)).join('')}</div></div>`).join('');
+  };
+  const section = (kind, title, items, empty, guess = false) => `<section class="c-preference-group ${items.length ? '' : 'is-empty'}" data-preference="${kind}" aria-label="${title}">
+    <h3>${title}</h3>${items.length ? `<div class="c-ftiles">${tiles(items, kind === 'avoid', guess)}</div>` : `<span class="c-empty-note">${empty}</span>`}</section>`;
+  const pending = Boolean(panel.search_pending);
+  return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && off)}" aria-labelledby="c-understanding-title">
+    <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
+    <div id="c-understanding-content">
+      ${section('prefer', '원하는 것', stated.filter(item => item.polarity !== 'avoid'), '원하는 취향을 알려 주세요.')}
+      ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '아직 없어요')}
+      ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
+    </div>
+    <div class="c-panel-search"><p role="status">${pending ? '바꾼 조건을 새 추천에 반영해요' : '조건을 바꾸면 여기에서 다시 찾을 수 있어요'}</p>
+      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off || !pending || Boolean(x.panelEditor))}</div>
+  </section>`;
 }
 
 function vibeBlock(x, g) {
@@ -738,7 +879,7 @@ function tray(x, g) {
     ${items.length ? `<ul class="c-tray">${shown.map(item => {
       const selected = (x.draft().productReferences ?? []).includes(item.product_id);
       return `<li>${button(researchUi(g) ? "object-reference" : "tray-open", `<span class="c-thumb">${item.image_url ? `<img src="${esc(item.image_url)}" alt="">` : ""}${researchUi(g) ? '<span class="c-check" aria-hidden="true">✓</span>' : ''}</span>
-      <span class="c-tray-title">${esc(item.title)}</span>`, `data-product="${esc(item.product_id)}" data-reference-source="shortlist" class="c-tray-open" ${researchUi(g) ? `aria-pressed="${selected}" aria-label="${esc(item.title)} 대화 대상 ${selected ? '선택 해제' : '선택'}"` : `aria-label="${esc(item.title)} 자세히 보기"`}`, researchUi(g) && !x.canFeedback())}${!researchUi(g) ? button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback()) : ""}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`;
+      <span class="c-tray-title">${esc(cleanTitle(item.title))}</span>`, `data-product="${esc(item.product_id)}" data-reference-source="shortlist" class="c-tray-open" ${researchUi(g) ? `aria-pressed="${selected}" aria-label="${esc(item.title)} 대화 대상 ${selected ? '선택 해제' : '선택'}"` : `aria-label="${esc(item.title)} 자세히 보기"`}`, researchUi(g) && !x.canFeedback())}${!researchUi(g) ? button("tray-decide", "결정", `data-product="${esc(item.product_id)}" class="c-tray-decide" aria-label="${esc(item.title)}로 결정"`, !x.canFeedback()) : ""}${button("adjust", "×", `data-adjust="shortlist_remove" data-key="${esc(item.product_id)}" class="c-u-x" aria-label="${esc(item.title)} 후보함에서 빼기"`, !x.canFeedback())}</li>`;
     }).join("")}</ul>`
       : '<p class="c-hint">상품의 ‘후보함에 담기’를 누르면 여기에 모여요.</p>'}${more}
     ${researchUi(g) && items.length ? '<p class="c-hint">사진을 누르면 채팅 대상으로 선택돼요.</p>' : ''}
