@@ -210,7 +210,7 @@ class Session:
             wait = post["wait_s"] * self.speed
             if elapsed < wait:
                 running = next((s for s in post["follow"] if s.get("operation") == "running"), None)
-                return running or state_of(post["response"]) or final
+                return with_new_words(running or state_of(post["response"]) or final, final)
             if elapsed < wait + REPLY_WAIT_S * self.speed:
                 pending = copy.deepcopy(final)
                 cards = [e for e in pending["graph"].get("chat", []) if e.get("role") == "lumi" and e.get("kind") == "cards"]
@@ -253,6 +253,21 @@ class Session:
         if self.k == 0:
             return self.tape.initial
         return self.tape.posts[self.k - 1]["final"]
+
+
+def with_new_words(working, final):
+    """While LUMI "works", the words just sent already show as a bubble (the recording engine was too fast to catch it)."""
+    chat_now = ((working or {}).get("graph") or {}).get("chat")
+    chat_end = ((final or {}).get("graph") or {}).get("chat")
+    if chat_now is None or not chat_end:
+        return working
+    have = {e.get("id") for e in chat_now}
+    fresh = [e for e in chat_end if e.get("role") == "user" and e.get("id") not in have]
+    if not fresh:
+        return working
+    shown = copy.deepcopy(working)
+    shown["graph"]["chat"] = chat_now + fresh
+    return shown
 
 
 def image_file(image_id: str) -> Path | None:

@@ -44,6 +44,7 @@ API 키·LLM·카탈로그 DB·추가 패키지 없이 Python 3 표준 라이브
 | `images/` | 녹화본에 나오는 상품 사진(29CM 카탈로그, 연구 데모 용도) |
 | `tools/engine_server.py` | 실제 엔진·카탈로그에서 모델만 대본으로 바꾼 서버(키 없음) |
 | `tools/record.py`, `tools/check_mock.py` | 녹화·재생 점검(Python Playwright) |
+| `tools/film_demo.py` | 목업을 사람처럼 조작하며 1920×1080 화면 영상으로 찍기(커서·클릭 표시) |
 
 ## 새 시나리오 녹화
 
