@@ -71,6 +71,7 @@ class Tape:
         entries = data["tape"]
         self.initial = next(state_of(e["response"]) for e in entries if e["method"] == "GET" and state_of(e["response"]))
         self.posts: list[dict] = []
+        self.speed = 1.0
         for index, e in enumerate(entries):
             if e["method"] == "POST":
                 self.posts.append({"index": index, "path": e["path"], "request": e["request"], "status": e["status"],
@@ -128,7 +129,8 @@ class Tape:
             cards = len(entries[-1].get("cards") or []) if entries else 0
             said = ((entries[-1].get("natural") or {}).get("text") or "") if entries else ""
             said = said if len(said) <= 34 else said[:33] + "…"
-            return f"약 {post['wait_s']:g}초 뒤 옷 {cards}벌 + LUMI 한마디 “{said}”"
+            seconds = round(post["wait_s"] * self.speed + REPLY_WAIT_S * self.speed + 0.6)  # + the page's ~0.65 s polling
+            return f"약 {max(seconds, 1)}초 뒤 옷 {cards}벌 + LUMI 한마디 “{said}”"
         if post["talk"]:
             return "LUMI가 말로 답해요"
         if op == "adjust_intent" and action == "panel_edit":
@@ -144,6 +146,7 @@ class Tape:
 class Session:
     def __init__(self, tape: Tape, speed: float) -> None:
         self.tape, self.speed, self.lock = tape, speed, threading.Lock()
+        tape.speed = speed
         self.reset(quiet=True)
 
     def reset(self, quiet: bool = False) -> None:
