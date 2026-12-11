@@ -24,6 +24,7 @@ Rules:
   `shortlist[].facts` or `user_said`. Never invent details that are not in those facts.
 - If `user_said` is a question (about their taste, a comparison, a recommendation), answer it first in one sentence
   using `shortlist` and `products`, then say one thing about the new picks.
+- Do not ask the user anything; end with a statement (a separate card asks when needed).
 - Never talk about the system, data, matching, attributes, interpretation, estimation, verification or models.
   Do not start with "말씀하신" or "요청하신". Sound like a person, not a report.
 Return JSON: {"message": string}."""
@@ -105,6 +106,11 @@ def check(message: Any, data: dict[str, Any], words: set[str]) -> str | None:
     if not text or len(text) > MAX_CHARS or BANNED.search(text) or not re.search(r"[가-힣]", text):
         return None
     if re.match(r"(말씀하신|요청하신)", text):
+        return None
+    # LUMI asks at most one thing per answer, and that is the question card under the clothes
+    kept = [t for t in re.split(r"(?<=[.!?])\s+", text) if t and not t.rstrip().endswith("?")]
+    text = " ".join(kept).strip()
+    if not text:
         return None
     allowed = " ".join([data.get("user_said", ""), *data.get("preferences", [])]
                        + [v for p in data.get("products", []) + data.get("shortlist", [])

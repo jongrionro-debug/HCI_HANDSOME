@@ -901,3 +901,11 @@
 .chat-ui .c-panel-reading { margin: -4px 0 10px; font-size: 12px; color: var(--c-accent, #3b6cf6); }
 .chat-ui .c-panel-reading::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: middle; animation: c-blink 1.2s ease-in-out infinite; }
 @keyframes c-blink { 50% { opacity: .25; } }
+/* 2026-12-11 (8): the question is part of LUMI's answer, one tap answers it, and it can simply be ignored */
+.chat-ui .c-ask-follow { margin-top: -6px; }
+.chat-ui .c-avatar-ghost { visibility: hidden; }
+.chat-ui .c-ask-slim { background: transparent; border: 0; box-shadow: none; padding: 12px 0 0; border-top: 1px solid var(--c-line); border-radius: 0; }
+.chat-ui .c-ask-slim .c-ask-q { font-size: 15px; }
+.chat-ui .c-ask-slim .c-ask-actions { display: flex; justify-content: flex-start; margin-top: 8px; }
+.chat-ui .c-ask-slim.is-done { opacity: .6; }
+.chat-ui .c-ask-slim .c-photo .c-check { display: none; }

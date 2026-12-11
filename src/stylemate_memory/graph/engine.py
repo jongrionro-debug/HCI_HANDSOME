@@ -2017,12 +2017,22 @@ class GraphEngine:
                 return
             intent['notices'].append({'kind':'clarification','text':'다른 조건이 가까우면서 정도를 비교할 수 있는 사진이 충분하지 않아요. 원하시는 범위를 말로 알려 주세요.'})
         preset = intent.pop("agent_ask", None)
+        if free_talk.enabled():
+            # final app: the first screen is just clothes, and LUMI never asks two screens in a row
+            screens = intent["app_screens"] = intent.get("app_screens", 0) + 1
+            if screens == 1 or intent.get("app_asked_screen") == screens - 1:
+                structured.note_screen(intent, len(intent["last_grid"]["cards"]))
+                intent.pop("study_reason", None)
+                intent["show_hint"] = False
+                return
         # A refinement is answered with results first. Old hypotheses wait for a later browsing turn.
         if not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():
             products = self._products(intent)
             intent["ask"] = structured.plan_question(intent, products, self._labels(), preset,
                                                      self._visual_hooks(intent, products).get("visual"),
                                                      focus_current=dialogue.results_first(intent))
+            if intent["ask"] and free_talk.enabled():
+                intent["app_asked_screen"] = intent.get("app_screens", 0)
         intent.pop("study_reason", None)
         intent["show_hint"] = False
         structured.note_screen(intent, len(intent["last_grid"]["cards"]))

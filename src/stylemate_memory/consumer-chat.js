@@ -493,6 +493,9 @@ function rewindControls(x, g, entry, bubbleHtml) {
 // Shop titles carry campaign tags and codes ("[29CM 단독]", "_black", "SW6W…"); show the product name only.
 // Final LUMI: a question card says only the question (no "종류는 옷의 형태를 뜻해요. 용어 대신 사진으로 볼게요.").
 function askLine(prompt) {
+  return askLineFull(prompt).replace(/\s*여러 개 골라도 돼요\.?/, "");
+}
+function askLineFull(prompt) {
   const parts = String(prompt ?? "").split(/(?<=[.?!요])\s+/).filter(Boolean);
   const asked = parts.filter(t => /\?$/.test(t));
   return (asked.length ? asked : parts.slice(-1)).join(" ") + (asked.length && /여러 개/.test(prompt) && !asked.some(t => /여러 개/.test(t)) ? " 여러 개 골라도 돼요." : "");
@@ -586,8 +589,9 @@ function compareCards(x, g, entry) {
 function askBubble(x, g, entry) {
   const { esc, button } = x;
   const live = !entry.answer && g.ask?.question_id === entry.question_id && x.isOpen();
-  const q = live ? g.ask : entry.ask;
+  let q = live ? g.ask : entry.ask;
   if (!q) return "";
+  if (x.app && q.mode !== "relative_adjust" && q.mode !== "reason_chips" && q.multi) q = { ...q, multi: false };  // one tap answers
   if (live) x.syncAsk(q.question_id);
   const off = !live || !x.canFeedback();
   const ans = entry.answer ?? {};
@@ -595,7 +599,7 @@ function askBubble(x, g, entry) {
   const chosen = id => live ? pick.picks.includes(id) : (ans.option_ids ?? []).includes(id);
   const done = entry.answer ? `<span class="c-done-tag">${ans.choice === "closed" ? "지나간 질문" : "답했어요"}</span>` : "";
   const prompt = q.mode === "explain_images" && q.term
-    ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?${q.multi ? " 여러 개 골라도 돼요." : ""}` : esc(x.app ? askLine(q.prompt) : q.prompt);
+    ? `말씀하신 <em>‘${esc(q.term)}’</em>은 어느 쪽에 가까워요?${q.multi && !x.app ? " 여러 개 골라도 돼요." : ""}` : esc(x.app ? askLine(q.prompt) : q.prompt);
   if (q.mode === "propose_compare") {
     return lumi(`<div class="c-propose ${entry.answer ? "is-done" : ""}"><div><strong>${prompt}</strong><span>고르신 기준으로 나란히 보여 드려요.</span></div>
       <div class="c-propose-actions">${q.options.map((o, i) => button("answer-q", esc(o.label), `data-choice="options" data-option="${esc(o.id)}" class="c-btn ${i ? "outline" : "light"}" aria-pressed="${chosen(o.id)}"`, off)).join("")}</div>${done}</div>`, "LUMI 비교 제안");
@@ -640,11 +644,19 @@ function askBubble(x, g, entry) {
     if (q.multi) actions.push(button("ask-submit", "확인", 'class="c-btn primary"', off || !pick.picks.length));
   }
   const allow = q.allow ?? [];
-  if (live) actions.unshift(typeChip(x, q.question_id, off));
+  if (live && !x.app) actions.unshift(typeChip(x, q.question_id, off));
+  if (x.app) {
+    actions.push(button("answer-q", "건너뛰기", 'data-choice="skip" class="c-btn quiet"', off));
+  } else {
   if (allow.includes("neither")) actions.push(button("answer-q", q.layout === "pair" ? "둘 다 아니에요" : "다 별로예요", 'data-choice="neither" class="c-btn quiet"', off));
   if (allow.includes("unsure") && q.mode !== "reason_chips") actions.push(button("answer-q", "모르겠어요", 'data-choice="unsure" class="c-btn quiet"', off));
   actions.push(button("answer-q", "건너뛰기", 'data-choice="skip" class="c-btn quiet"', off));
   for (const m of (q.switch_to ?? []).filter(m => SWITCH_LABEL[m])) actions.push(button("answer-q", SWITCH_LABEL[m] ?? m, `data-choice="switch" data-mode="${esc(m)}" class="c-btn quiet"`, off));
+  }
+  if (x.app) {  // part of LUMI's answer above: no second avatar, a slim strip under the cards
+    return `<section class="c-row lumi c-ask-follow" aria-label="LUMI 질문"><span class="c-avatar c-avatar-ghost" aria-hidden="true"></span><div class="c-col"><div class="c-ask c-ask-slim ${live ? "is-live" : "is-done"}" data-mode="${esc(q.mode)}"><div class="c-ask-head"><p class="c-ask-q">${prompt}</p>${done}</div>${body}
+      ${live ? `<div class="c-ask-actions">${actions.join("")}</div>` : ""}</div></div></section>`;
+  }
   return lumi(`<div class="c-ask ${live ? "is-live" : "is-done"}" data-mode="${esc(q.mode)}"><div class="c-ask-head"><p class="c-ask-q">${prompt}</p>${done}</div>${body}
     ${live ? `${typeForm(x, q.question_id, off)}<div class="c-ask-actions c-ask-split"><div class="c-ask-aside">${actions.filter(a => !/c-btn primary/.test(a)).join("")}</div><div class="c-ask-main">${actions.filter(a => /c-btn primary/.test(a)).join("")}</div></div>` : ""}</div>`, "LUMI 질문");
 }
