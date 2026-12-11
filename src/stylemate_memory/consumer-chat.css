@@ -377,6 +377,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-ui *, .chat-ui *::before { animation: none !important; transition: none !important; }
+  /* no hover lift either: a button that jumps 2px under a still pointer flickers between hover and not */
+  .chat-ui button:hover:not(:disabled), .chat-ui button:active:not(:disabled) { transform: none !important; }
 }
 
 /* next-step row under the cards: three choices, one line */
