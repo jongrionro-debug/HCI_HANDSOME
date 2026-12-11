@@ -89,6 +89,8 @@ function topBar(x, g) {
 }
 
 // ===== Final LUMI app (LUMI_APP=on, 2026-12-11) =====
+// How long LUMI has been working, ticking each second (consumer.js updates [data-since]).
+const elapsed = x => x.waitSince ? `<span class="c-elapsed" data-since="${x.waitSince}">${Math.max(0, Math.round((Date.now() - x.waitSince) / 1000))}초</span>` : "";
 // No study chrome: the opening screen is the logo and one input; the conversation screen keeps only the logo
 // (tap = new conversation). Garment and gender are read from the first words, and only what is missing is asked.
 const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 때 입을 니트", "데이트룩은 어떻게 입을까?"];
@@ -110,7 +112,7 @@ function appBar(x, g) {
 export function lumiHome(x) {
   const { esc, button } = x;
   const text = x.home.text;
-  return `<div class="chat-ui c-home">
+  return `<div class="chat-ui c-home${x.homeIntro ? " c-intro" : ""}">
     <main class="c-home-main" id="workspace" tabindex="-1">${x.statusMarkup()}
       <div class="c-home-center">
         <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo.png" alt="LUMI" width="260" height="98"></h1>
@@ -130,7 +132,7 @@ export function lumiHome(x) {
 
 function talkLumi(x, m, live) {
   const { esc, button } = x;
-  if (m.pending) return lumi('<div class="c-assistant c-writing"><span class="c-dots" aria-label="LUMI가 답을 쓰고 있어요"><i></i><i></i><i></i></span></div>');
+  if (m.pending) return lumi(`<div class="c-assistant c-writing"><span class="c-dots" aria-label="LUMI가 답을 쓰고 있어요"><i></i><i></i><i></i></span>${elapsed(x)}</div>`);
   const go = m.suggest && live ? `<div class="c-next c-next-light">${button("talk-suggest", `‘${esc(m.suggest)}’ 보러 가기 ${ICON_MORE}`,
     `data-text="${esc(m.suggest)}" class="c-link-btn"`, x.busy)}</div>` : "";
   return lumi(`<div class="c-assistant"><p class="c-say">${esc(m.text)}</p></div>${go}`);
@@ -158,7 +160,7 @@ export function lumiPre(x) {
       <div class="c-status-slot">${x.statusMarkup()}</div>
       <form data-form="pre" class="c-composer" aria-label="메시지 보내기">
         <label for="pre-text" class="visually-hidden">메시지</label>
-        <textarea id="pre-text" rows="1" maxlength="1000" placeholder="더 궁금한 걸 물어보거나 찾는 옷을 말씀해 주세요" ${x.busy ? "disabled" : ""}>${x.esc(pre.text)}</textarea>
+        <textarea id="pre-text" rows="1" maxlength="1000" placeholder="LUMI에게 메시지 보내기">${x.esc(pre.text)}</textarea>
         <button type="submit" class="c-send" aria-label="보내기" ${x.busy || !pre.text.trim() ? "disabled" : ""}>${SEND_ICON}</button></form>
     </main></div></div>`;
 }
@@ -323,7 +325,8 @@ function bubble(x, g, entry) {
   presentation.natural = entry.natural ?? null;  // final LUMI: the stylist sentence written after the cards
   const notices = presentation.natural || presentation.summary || presentation.sections.length ? assistantReply(x, presentation) : '';
   const text = '';
-  const empty = entry.empty ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "현재 조건에서 새로 볼 수 있는 옷이 없어요. 원하는 조건을 바꾸거나 후보함을 열어 보세요."}</p>
+  const empty = entry.empty && x.app ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "넘긴 옷을 빼니 더 보여 드릴 옷이 없어요." : "이 조건에 맞는 옷은 다 보여 드렸어요. 조금 다르게 말씀해 주시면 다시 찾아볼게요."}</p></div>`
+    : entry.empty ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "별로라고 하신 옷을 빼니 남은 옷이 없어요." : "현재 조건에서 새로 볼 수 있는 옷이 없어요. 원하는 조건을 바꾸거나 후보함을 열어 보세요."}</p>
     ${entry.empty === "hidden_empty" && liveSet(x, g, entry) ? x.button("adjust", "숨긴 옷 다시 보기", 'data-adjust="unhide" class="c-btn ghost"', !x.canFeedback()) : ""}</div>` : "";
   // An image question takes the place of the cards only while it is open: skipped or answered, the live set shows again.
   // One thing to answer per screen: while a question is open its cards wait; skipped or answered, they show again.
@@ -430,6 +433,11 @@ export function replyPresentation(entry) {
 const sentence = text => { const t = String(text).replace(/^[^:：]{1,10}[:：]\s*/, '').trim(); return !t ? '' : /[.!?요다]$/.test(t) ? t : t + '.'; };
 function assistantReply(x, reply) {
   const {esc} = x;
+  if (x.app) {  // final LUMI: only the stylist's own sentence; no system report, no "못 찾았어요", no evidence fold
+    if (reply.natural?.pending) return `<div class="c-assistant c-writing"><span class="c-dots" aria-label="LUMI가 답을 쓰고 있어요"><i></i><i></i><i></i></span>${elapsed(x)}</div>`;
+    const said = humanReplyText(reply.natural?.text);
+    return said ? `<div class="c-assistant"><p class="c-reply-summary">${esc(said)}</p></div>` : '';
+  }
   const section = title => reply.sections.find(s => s.title === title)?.items ?? [];
   const applied = section('반영한 내용').map(sentence).filter(Boolean);
   const basis = section('비교 기준');
@@ -668,7 +676,7 @@ function thinking(x, force = false) {
   const label = x.pending || op !== "interpretation_pending" ? "말씀을 읽고 옷을 고르고 있어요" : "말씀을 정리하고 있어요";
   // Skeleton: the shape of the coming answer (a line of text and four cards) shimmers until it is filled in.
   return `<div class="c-row lumi c-thinking" role="status" aria-live="polite"><span class="c-avatar" aria-hidden="true">${STAR}</span>
-    <div class="c-col c-skeleton" aria-hidden="true"><span class="c-sk-line w70"></span><span class="c-sk-line w45"></span>
+    <div class="c-col c-skeleton" aria-hidden="true">${x.app ? `<span class="c-wait">${x.pending || op !== "interpretation_pending" ? "옷을 고르는 중" : "말씀을 정리하는 중"} ${elapsed(x)}</span>` : ""}<span class="c-sk-line w70"></span><span class="c-sk-line w45"></span>
       <div class="c-sk-cards"><span></span><span></span><span></span><span></span></div></div><span class="visually-hidden">${label}</span></div>`;
 }
 
@@ -677,7 +685,7 @@ function composer(x, g) {
   const d = x.draft();
   const ask = g.ask;
   const hint = d.productReferences?.length ? `선택한 ${d.productReferences.length}벌에 대해 말씀해 주세요. 예: 좀 더 캐주얼하게`
-    : ask && IMAGE_MODES.includes(ask.mode) ? "사진 대신 말로 답해도 돼요" : ask?.mode === "relative_adjust" ? "이것보다 어떻게 바꿀까요?" : "편하게 말씀해 주세요. 예: 소매가 너무 길지 않았으면 해요";
+    : ask && IMAGE_MODES.includes(ask.mode) ? "사진 대신 말로 답해도 돼요" : ask?.mode === "relative_adjust" ? "이것보다 어떻게 바꿀까요?" : x.app ? "LUMI에게 메시지 보내기" : "편하게 말씀해 주세요. 예: 소매가 너무 길지 않았으면 해요";
   return `<form data-form="feedback" id="feedback-form" class="c-composer" aria-label="메시지 보내기">
     ${(d.productReferences??[]).length?`<div class="c-reference-bar" aria-label="선택한 상품으로 요청"><span class="c-reference-label" role="status">대화 대상 <strong>${d.productReferences.length}벌</strong></span>${d.productReferences.map(id=>{
       const card=[...x.state.cards,...(g.shortlist??[]),...(g.chat??[]).flatMap(e=>e.cards??[])].find(c=>c.product_id===id);
@@ -688,7 +696,7 @@ function composer(x, g) {
       return card ? `<span class="c-reference-item">${card.image_url ? `<img src="${esc(card.image_url)}" alt="${esc(card.title)}">` : ""}${x.button("reference-remove", "×", `data-card="${esc(id)}" aria-label="${esc(card.title)} 기준에서 제외"`, !x.canFeedback())}</span>` : "";
     }).join("")}</div>` : ""}
     <label for="free-text" class="visually-hidden">메시지</label>
-    <textarea id="free-text" rows="1" maxlength="4000" placeholder="${esc(hint)}" ${x.canFeedback() || x.silentPanel ? "" : "disabled"}>${esc(d.text)}</textarea>
+    <textarea id="free-text" rows="1" maxlength="4000" placeholder="${esc(hint)}" ${x.canFeedback() || x.silentPanel || (x.app && x.isOpen()) ? "" : "disabled"}>${esc(d.text)}</textarea>
     <button type="submit" class="c-send" data-submit="grid" aria-label="보내기" ${x.canSubmit(d) ? "" : "disabled"}>${SEND_ICON}</button></form>`;
 }
 

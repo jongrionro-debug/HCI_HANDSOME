@@ -697,7 +697,7 @@
 .chat-ui .c-tab { min-height: 40px; border-radius: 14px; font-size: 14px; font-weight: 600; color: var(--c-muted); display: flex; align-items: center; justify-content: center; gap: 8px; transition: background .2s, color .2s, box-shadow .2s; }
 .chat-ui .c-tab:hover { color: var(--c-ink); }
 .chat-ui .c-tab[aria-selected="true"] { background: var(--c-surface); color: var(--c-ink); box-shadow: 0 2px 8px -3px rgba(11,21,48,.25); }
-.chat-ui .c-tabpane { padding: 18px; animation: c-in .3s var(--c-ease) both; }
+.chat-ui .c-tabpane { padding: 18px; }
 .chat-ui .c-tabpane .c-panel { padding: 0; border: 0; background: none; box-shadow: none; }
 .chat-ui .c-tabpane .c-panel-head h2 { font-size: 15px; }
 .chat-ui .c-empty-note { margin: 4px 0; font-size: 13px; line-height: 1.6; color: var(--c-muted); }
@@ -825,7 +825,7 @@
 .chat-ui .c-home-main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px 20px 12vh; outline: none; }
 .chat-ui .c-home-center { width: min(680px, 100%); display: flex; flex-direction: column; align-items: center; gap: 18px; }
 .chat-ui .c-home-brand { margin: 0; }
-.chat-ui .c-home-logo { width: clamp(260px, 40vw, 400px); height: auto; animation: c-home-logo 1s var(--c-ease) both; }
+.chat-ui .c-home-logo { width: clamp(420px, 66vw, 800px); height: auto; animation: c-home-logo 1s var(--c-ease) both; }
 .chat-ui .c-home-line { font-size: 17px; color: var(--c-muted); letter-spacing: -.01em; animation: c-home-up .8s .15s var(--c-ease) both; }
 .chat-ui .c-home-composer { width: 100%; margin-top: 10px; border-radius: 24px; box-shadow: 0 1px 0 #fff inset, 0 18px 40px -24px rgba(11,21,48,.45); animation: c-home-up .8s .25s var(--c-ease) both; }
 .chat-ui .c-home-composer textarea { font-size: 16px; }
@@ -880,3 +880,18 @@
 .chat-ui.c-home .c-home-ex { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .14); color: #c6d2ee; }
 .chat-ui.c-home .c-home-ex:hover:not(:disabled) { background: rgba(255, 255, 255, .12); color: #fff; border-color: rgba(255, 255, 255, .28); }
 .chat-ui.c-home :focus-visible { outline-color: #8fb3ff; }
+
+/* 2026-12-11 (4) */
+/* the opening screen animates in once (.c-intro); a redraw (picking 여성/남성) does not replay it */
+.chat-ui.c-home:not(.c-intro) .c-home-logo, .chat-ui.c-home:not(.c-intro) .c-home-line, .chat-ui.c-home:not(.c-intro) .c-home-composer,
+.chat-ui.c-home:not(.c-intro) .c-home-examples, .chat-ui.c-home:not(.c-intro) .c-home-who { animation: none; }
+.chat-ui .c-home-logo { max-width: 92vw; }
+/* a short busy moment must not grey the whole page: disabled styling waits a beat */
+.chat-ui.c-app button:disabled, .chat-ui.c-pre button:disabled, .chat-ui.c-home button:disabled { transition: opacity .15s ease .35s; }
+/* waiting: what LUMI is doing and for how long */
+.chat-ui .c-wait { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; color: var(--c-muted); }
+.chat-ui .c-elapsed { font-size: 12px; color: var(--c-faint); font-variant-numeric: tabular-nums; }
+.chat-ui .c-writing { display: flex; align-items: center; gap: 8px; }
+/* 후보함: the list scrolls; "후보함 보기" stays at the bottom however many are in it */
+.chat-ui .c-side-understanding > .c-tabpane[data-tab="t"] { overflow-y: auto; }
+.chat-ui .c-tabpane[data-tab="t"] > .c-panel > .c-btn.c-wide { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -10px 16px -6px #fff, inset 0 1px 0 rgba(255,255,255,.22); }

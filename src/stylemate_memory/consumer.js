@@ -75,7 +75,14 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let pre = null;       // {messages, text, garment, gender, base, ask, starting}: words before a request exists
   let preLog = null;    // {requestId, messages, hide}: those words, kept above the conversation they started
   let talkWaiting = null;  // a question sent to LUMI inside a conversation, waiting for the answer
-  let arriving = false;    // the first drawing of a conversation: the panel slides in once
+  let arriving = false;
+  let waitSince = null;    // when LUMI started working on the current answer (shown as seconds)
+  let homeIntro = true;    // the opening screen animates in once, not on every redraw
+  let homeIntroTimer = null;
+  setInterval(() => {  // tick the "N초" counters without redrawing the page
+    if (!waitSince) return;
+    root.querySelectorAll?.(".c-elapsed[data-since]").forEach(el => { el.textContent = `${Math.max(0, Math.round((Date.now() - Number(el.dataset.since)) / 1000))}초`; });
+  }, 1000);    // the first drawing of a conversation: the panel slides in once
   let drawerOpen = false;
   let shortlistOpen = false;
   let sideTab = "u";  // the side panel's tab: "u" 이해한 것, "t" 후보함
@@ -597,7 +604,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelEditValue, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, arriving,
+      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, arriving, waitSince, homeIntro,
       preLog: preLog && preLog.requestId === state?.request?.id ? preLog.messages : null,
       preHide: preLog && preLog.requestId === state?.request?.id ? preLog.hide : null, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
@@ -618,6 +625,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function render() {
     if (disposed) return;
+    const working = busy || ["running", "interpretation_pending"].includes(state?.operation) || Boolean(talkWaiting)
+      || (state?.graph?.chat ?? []).some(e => e.natural?.pending) || Boolean(pre?.starting) || Boolean(pre?.messages?.some(m => m.pending));
+    waitSince = working ? (waitSince ?? Date.now()) : null;
+    if (homeIntro && !homeIntroTimer && app() && chatStartShown()) homeIntroTimer = setTimeout(() => { homeIntro = false; }, 1400);
     notePanelChanges();
     cancelDrag();
     if (state && (chatPreShown() || chatPendingShown() || chatStartShown() || chatShown())) {
@@ -920,7 +931,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
         break;
-      case "home": pre = null; home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home": homeIntro = true; clearTimeout(homeIntroTimer); homeIntroTimer = null; pre = null; home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
       case "home-gender": home.gender = b.dataset.gender; storeGender(home.gender); render(); root.querySelector("#home-text")?.focus(); break;
       case "home-example": home.text = b.dataset.text; await homeSubmit(); break;
       case "scope-garment": if (pre) { pre.garment = b.dataset.garment; await maybeStart(); } break;
