@@ -1,7 +1,8 @@
 /** Consumer UI for the local HTTP service and the separate E1 practice fixture.
  * Both adapters use the same state(request_id) / command(command) contract.
  */
-import { chatPending, chatScreen, chatStart, chatWrap, trayDetail, INTENT_PLACEMENTS } from "./consumer-chat.js";
+import { chatPending, chatScreen, chatStart, chatWrap, lumiHome, lumiPre, trayDetail, INTENT_PLACEMENTS } from "./consumer-chat.js";
+import { createCharacter } from "./consumer-character.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
@@ -32,7 +33,9 @@ const questionLabel = text => /unconfirmed_hypothesis|\[q\d+\]|"(?:garment_type|
   ? "확인 중인 해석이 이번 요청에 맞나요? 글로 보완하거나 건너뛸 수 있어요."
   : text;
 
-export function mountConsumer(root, adapter, { fixture = false, scenarios = {} } = {}) {
+export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, openHome = false } = {}) {
+  const character = createCharacter(root);
+  let characterSavePending = null;  // accepted async saves react only after the existing state poll completes
   let state = null;
   let busy = false;
   let panel = null;
@@ -69,10 +72,28 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return ["B", "L1", "L2"].includes(value) ? value : null;
   })();
   let chatPendingStart = null;  // {gender, garment, text}: chat opened, request not started until the occasion is sent
+  // Final LUMI app (state.lumi_app): opening screen → a short talk before the request → the conversation.
+  const app = () => Boolean(state?.lumi_app);
+  const home = { text: "", gender: "" };
+  let pre = null;       // {messages, text, garment, gender, base, ask, starting}: words before a request exists
+  let preLog = null;    // {requestId, messages, hide}: those words, kept above the conversation they started
+  let talkWaiting = null;  // a question sent to LUMI inside a conversation, waiting for the answer
+  let arriving = false;
+  let waitSince = null;    // when LUMI started working on the current answer (shown as seconds)
+  let homeIntro = true;    // the opening screen animates in once, not on every redraw
+  let homeIntroTimer = null;
+  setInterval(() => {  // tick the "N초" counters without redrawing the page
+    if (!waitSince) return;
+    root.querySelectorAll?.(".c-elapsed[data-since]").forEach(el => { el.textContent = `${Math.max(0, Math.round((Date.now() - Number(el.dataset.since)) / 1000))}초`; });
+  }, 1000);    // the first drawing of a conversation: the panel slides in once
   let drawerOpen = false;
   let shortlistOpen = false;
+  let sideTab = "u";  // the side panel's tab: "u" 이해한 것, "t" 후보함
   let understandingCollapsed = false;
+  let panelSeen = null, freshKeys = new Set(), freshTimer = null;
+  let popTarget = null, trayCountSeen = null;  // the photo just picked pops once; the tray badge bumps when it grows  // chips that just appeared in the panel flash once
   let panelEditor = null;
+  let panelEditValue = null;
   let panelDetails = null;
   const studyUi = () => Boolean(state?.graph?.study_ui || state?.graph?.panel === false);
   let chatLength = 0;
@@ -80,6 +101,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let silentPanel = false;
   let trayOpen = null;  // shortlist item shown large
   let wrapOpen = false;  // chat [마치기] sheet
+  // Final app: what the user does while LUMI is still working waits here and goes out, in order, once it is free.
+  let queue = [];  // [{action} | {text}]
+  let localSaves = new Map();  // product_id -> saved?: the heart and 후보함 change at once, the server catches up
+  let autoRetry = { ref: null, count: 0, pending: false };  // "다시 읽기" happens by itself (up to 3 times) instead of a banner
+  const appBusy = () => busy || state?.operation === "running" || Boolean(talkWaiting);
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
   let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
   let askTyping = null;  // {key, text}: the "직접 입력" field open in a question card
@@ -89,6 +115,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const storedGender = () => { try { return localStorage.getItem("lumi.gender") ?? ""; } catch { return ""; } };
   const storeGender = value => { try { localStorage.setItem("lumi.gender", value); } catch { /* per-viewer convenience only */ } };
   startGender = storedGender();
+  home.gender = ["women", "men"].includes(startGender) ? startGender : "";
   const summaryChoices = new Map();
   const profileChoices = new Map();
   const drafts = new Map();
@@ -113,12 +140,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const comparison = () => ({ round: uniqueRef("round"), set: uniqueRef("candidate_set") });
   const isOpen = () => state?.request?.status === "open";
   const disabled = () => busy || Boolean(uncertain) || state?.operation === "running";
-  const canFeedback = () => isOpen() && !disabled() && state.operation !== "interpretation_pending";
+  const canFeedback = () => isOpen() && (app() ? !uncertain : !disabled()) && state.operation !== "interpretation_pending";
   // ADR 0013 graph engine: 8-card multi-select grid with product-level "별로".
   const graphMode = () => Boolean(state?.graph) && isOpen();
   const chatMode = () => state?.ui === "chat" && state?.engine === "graph";
   const chatPendingShown = () => chatMode() && Boolean(chatPendingStart) && panel !== "preferences";
-  const chatStartShown = () => chatMode() && !chatPendingShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
+  const chatPreShown = () => chatMode() && app() && Boolean(pre);
+  const chatStartShown = () => chatMode() && !chatPendingShown() && !chatPreShown() && panel !== "preferences" && ((panel === "start" && startMode === "shopping") || (!panel && !state.request));
   const chatShown = () => chatMode() && !panel && state.request?.mode === "shopping";
   const isKept = id => state?.graph?.slots?.[id] === "kept";
   const keptIds = () => Object.keys(state?.graph?.slots ?? {}).filter(isKept);
@@ -207,6 +235,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return `<div id="operation-status" class="status" data-tone="${tone}" role="status" aria-live="polite" aria-atomic="true">${esc(text)}${controls.trim() ? `<div class="actions">${controls}</div>` : ""}</div>`;
   }
   function graphStatusMarkup() {
+    if (app() && state.operation === "interpretation_pending" && state.error && autoRetry.count < 3 && !uncertain) return "";
     let text = notice;
     let tone = "";
     if (state.operation === "interpretation_pending") { text = "읽고 있어요…"; tone = "pending"; }
@@ -582,15 +611,40 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function chatCtx() {
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
-      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelEditValue, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, trayAll: () => trayAll,
+      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, queued: queue, arriving, waitSince, homeIntro,
+      preLog: preLog && preLog.requestId === state?.request?.id ? preLog.messages : null,
+      preHide: preLog && preLog.requestId === state?.request?.id ? preLog.hide : null, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
+  }
+  function notePanelChanges() {
+    const items = state?.graph?.understanding?.items;
+    if (!items) { panelSeen = null; return; }
+    const keys = new Set(items.map(i => i.key));
+    if (panelSeen) {
+      const added = [...keys].filter(k => !panelSeen.has(k));
+      if (added.length) {
+        freshKeys = new Set(added);
+        clearTimeout(freshTimer);
+        freshTimer = setTimeout(() => { freshKeys = new Set(); }, 1800);
+      }
+    }
+    panelSeen = keys;
   }
   function render() {
     if (disposed) return;
+    const working = busy || ["running", "interpretation_pending"].includes(state?.operation) || Boolean(talkWaiting)
+      || (state?.graph?.chat ?? []).some(e => e.natural?.pending) || Boolean(pre?.starting) || Boolean(pre?.messages?.some(m => m.pending));
+    if (characterSavePending) {
+      if (characterSavePending !== requestId() || localError || uncertain || state?.error) characterSavePending = null;
+      else if (!working) { character.saved(); characterSavePending = null; }
+    }
+    waitSince = working ? (waitSince ?? Date.now()) : null;
+    if (homeIntro && !homeIntroTimer && app() && chatStartShown()) homeIntroTimer = setTimeout(() => { homeIntro = false; }, 1400);
+    notePanelChanges();
     cancelDrag();
-    if (state && (chatPendingShown() || chatStartShown() || chatShown())) {
+    if (state && (chatPreShown() || chatPendingShown() || chatStartShown() || chatShown())) {
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusId = focused?.id;
       const focusData = focused ? { ...focused.dataset } : {};
@@ -598,7 +652,15 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (chatStartShown()) startMode = "shopping";
       // The thread and the side panel scroll on their own: keep both positions across a redraw.
       const kept = { thread: root.querySelector(".c-thread")?.scrollTop, side: root.querySelector(".c-side")?.scrollTop, shortlist: root.querySelector(".c-shortlist-side")?.scrollTop, library: root.querySelector(".c-library")?.scrollTop };
-      root.innerHTML = chatPendingShown() ? chatPending(chatCtx()) : chatStartShown() ? chatStart(chatCtx()) : chatScreen(chatCtx());
+      root.innerHTML = chatPreShown() ? lumiPre(chatCtx()) : chatPendingShown() ? chatPending(chatCtx())
+        : chatStartShown() ? (app() ? lumiHome(chatCtx()) : chatStart(chatCtx())) : chatScreen(chatCtx());
+      character.sync({
+        enabled: app() && (studyCondition ?? state.graph?.condition ?? state.study_condition ?? "L2") === "L2",
+        working: !silentPanel && working, saving: silentPanel && busy,
+        error: Boolean(localError || uncertain || state.error || state.operation === "no_results" || (!working && state.graph?.chat?.at(-1)?.empty)),
+        graph: state.graph, request: requestId(), closed: state.request?.status === "closed",
+        preAsk: Boolean(pre?.ask), preCount: pre?.messages.length ?? 0,
+      });
       const target = focusId ? document.getElementById(focusId) : focused?.dataset.action
         ? [...root.querySelectorAll("button[data-action]")].find(b => !b.disabled && Object.entries(focusData).every(([k, v]) => b.dataset[k] === v)) : null;
       if (target && !target.disabled) {
@@ -613,6 +675,15 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (shortlist && kept.shortlist != null) shortlist.scrollTop = kept.shortlist;
       const library = root.querySelector(".c-library");
       if (library && kept.library != null) library.scrollTop = kept.library;
+      if (popTarget) {
+        const id = CSS.escape(popTarget);
+        root.querySelectorAll(`.c-card-img[aria-pressed="true"][data-card="${id}"], .c-card-img[aria-pressed="true"][data-product="${id}"], .c-save[aria-pressed="true"][data-product="${id}"]`)
+          .forEach(el => el.classList.add("just-on"));
+        popTarget = null;
+      }
+      const trayCount = state.graph?.shortlist?.length ?? 0;
+      if (trayCountSeen != null && trayCount > trayCountSeen) root.querySelectorAll(".c-badge, .c-library-head h2 span").forEach(el => el.classList.add("c-bump"));
+      trayCountSeen = trayCount;
       if (pendingEdit && chatShown() && canFeedback() && state.graph?.set_id && state.graph.set_id !== pendingEdit.after) {
         const d = draft(); d.text = pendingEdit.text; d.version += 1;
         pendingEdit = null;
@@ -690,6 +761,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (next.graph && next.operation === "running" && !next.cards.length) ghostCards = state?.cards?.length ? state.cards : ghostCards;
     else ghostCards = null;
     state = next;
+    patchQueued(); patchSaves(); maybeAutoRetry();
     if (!busy && state.operation !== "running") silentPanel = false;
     if (previousRequest !== requestId()) { understandingCollapsed = false; shortlistOpen = false; drawerOpen = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
     if (state.graph) {
@@ -739,20 +811,89 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const same = quiet && lastPollSignature === signature(next) && !localError;
       updateState(next); localError = null;
       if (!same) render();  // a poll with nothing new must not redraw (images and bubbles would flicker)
-      schedulePoll();
+      schedulePoll(); setTimeout(drain, 0);
     } catch {
       if (disposed || sequence !== readSequence || marker !== generation) return;
       localError = { local: true, message: "화면을 불러오지 못했어요. 작성한 내용은 그대로예요. 최신 화면 확인을 다시 눌러주세요." };
       render();
     }
   }
+  // A panel change made while LUMI works shows at once; the server gets it when LUMI is free.
+  function patchQueued() {
+    const items = state?.graph?.understanding?.items;
+    if (!items) return;
+    for (const { action: a } of queue) {
+      if (a?.op !== "adjust_intent" || a.action !== "panel_edit") continue;
+      const i = items.findIndex(x => x.key === a.key || (x.member_keys ?? []).includes(a.key));
+      if (i < 0) continue;
+      const item = items[i], op = a.edit?.operation;
+      if (op === "remove") { items.splice(i, 1); continue; }
+      if (op === "place") { item.required = a.edit.value.startsWith("required"); item.polarity = a.edit.value.endsWith("avoid") ? "avoid" : "prefer"; }
+      if ((op === "place" || op === "confirm") && item.group === "guess") item.group = "stated";
+      item.queued = true;
+    }
+    if (queue.some(q => q.action?.action === "panel_edit")) state.graph.understanding.search_pending = true;
+  }
+  function saveChanges(a) {
+    if (!a) return null;
+    if (a.op === "product_action" && ["save", "unsave"].includes(a.operation)) return a.product_ids.map(id => [id, a.operation === "save"]);
+    if (a.op === "grid_feedback" && a.mode === "save") return a.selections.map(sel => [findCard(sel.candidate_id)?.product_id, true]).filter(([id]) => id);
+    if (a.op === "adjust_intent" && a.action === "shortlist_remove") return [[a.key, false]];
+    return null;
+  }
+  function findCard(id) {
+    for (const e of state?.graph?.chat ?? []) for (const c of e.cards ?? []) if (c.candidate_id === id || c.product_id === id) return c;
+    return (state?.cards ?? []).find(c => c.candidate_id === id || c.product_id === id) ?? null;
+  }
+  function patchSaves() {
+    const g = state?.graph;
+    if (!g || !localSaves.size) return;
+    const settled = !busy && state.operation !== "running" && !queue.some(q => saveChanges(q.action));
+    for (const [id, on] of [...localSaves]) {
+      const has = (g.shortlist ?? []).some(p => p.product_id === id);
+      if (has === on || settled) { if (settled) localSaves.delete(id); continue; }
+      if (!on) g.shortlist = g.shortlist.filter(p => p.product_id !== id);
+      else {
+        const c = findCard(id) ?? {};
+        g.shortlist = [...(g.shortlist ?? []), { product_id: id, target_id: c.target_id, title: c.title, brand: c.brand,
+          image_url: c.image_url, url: c.url, price_krw: c.price_krw }];
+      }
+    }
+  }
+  function maybeAutoRetry() {
+    if (!app() || state?.operation !== "interpretation_pending" || !state.error) return;
+    const ref = uniqueRef("feedback");
+    if (!ref) return;
+    if (autoRetry.ref !== ref.id) autoRetry = { ref: ref.id, count: 0, pending: false };
+    if (autoRetry.pending || autoRetry.count >= 3) return;
+    autoRetry.count += 1; autoRetry.pending = true;
+    setTimeout(async () => {
+      try { if (state?.operation === "interpretation_pending") await send({ op: "retry_extraction", feedback_ref: ref }); }
+      finally { autoRetry.pending = false; }
+    }, 400);
+  }
+  async function drain() {
+    if (disposed || !queue.length || appBusy() || uncertain || !isOpen()) { if (!isOpen()) queue = []; return; }
+    const item = queue.shift();
+    if (item.text !== undefined) {
+      const d = draft(); const kept = d.text; d.text = item.text; d.version += 1;
+      await submitFeedback({ talk: true });
+      if (kept && !d.text) { d.text = kept; d.version += 1; render(); }
+    } else await send(item.action);
+  }
   function schedulePoll() {
     clearTimeout(pollTimer);
-    if (!disposed && (["running", "interpretation_pending"].includes(state?.operation) || state?.graph?.summary?.profile?.status === "running") && !state.error && !localError) {
+    const replyPending = (state?.graph?.chat ?? []).some(e => e.natural?.pending);  // LUMI's sentence follows the cards
+    if (!disposed && (["running", "interpretation_pending"].includes(state?.operation) || replyPending || state?.graph?.summary?.profile?.status === "running") && !state.error && !localError) {
       pollTimer = setTimeout(() => { if (!busy) refresh(requestId(), true); else schedulePoll(); }, 650);
     }
   }
   async function send(action, { command = null, submitted = null } = {}) {
+    if (app() && !command && action && isOpen() && action.op !== "start_request" && (busy || (state?.operation === "running" && action.op !== "end_request"))) {
+      queue.push({ action: clone(action) });
+      for (const [id, on] of saveChanges(action) ?? []) localSaves.set(id, on);
+      patchQueued(); patchSaves(); panelEditor = null; panelEditValue = null; render(); return { outcome: "queued" };
+    }
     if (busy || (uncertain && !command)) return null;
     const id = requestId();
     const previousFocus = root.contains(document.activeElement) ? document.activeElement?.id : null;
@@ -762,8 +903,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       expected: action.op === "start_request" ? null : clone(state.expected), action: clone(action),
     };
     readSequence += 1;
-    silentPanel = outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action);
-    busy = true; localError = null; notice = ""; clearTimeout(pollTimer); render();
+    silentPanel = (outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action))
+      || (app() && Boolean(saveChanges(outgoing.action)));  // storing in 후보함 shows no "옷을 고르는 중"
+    if (app()) for (const [id, on] of saveChanges(outgoing.action) ?? []) localSaves.set(id, on);
+    busy = true; localError = null; notice = ""; clearTimeout(pollTimer); patchSaves(); render();
     try {
       const result = await adapter.command(clone(outgoing));
       if (disposed) return null;
@@ -771,6 +914,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       updateState(result.state);
       if (result.outcome === "rejected") localError = result.error ?? result.state.error ?? { code: "invalid_input" };
       else {
+        if (!result.state.error &&
+            (saveChanges(outgoing.action) || (outgoing.action.op === "adjust_intent" && outgoing.action.action === "panel_edit"))) {
+          characterSavePending = outgoing.request_id;
+        }
+        if (outgoing.action.op === 'adjust_intent' && outgoing.action.action === 'panel_edit') {
+          panelEditor = null; panelEditValue = null;  // a removed/replaced chip must not leave an invisible editor open
+        }
         notice = (state?.graph && state.request?.mode === "shopping") || chatMode() ? "" : fixture ? "화면 연습에 반영했어요. 실제 저장이나 처리는 하지 않았어요." : result.outcome === "accepted" ? "입력을 접수했어요. 해석 완료와 내용 확인은 별도예요." : "변경 내용을 반영했어요.";
         if (["grid_feedback", "submit_feedback"].includes(outgoing.action.op)) composerOpen = false;
         if (outgoing.action.op === "start_request") {
@@ -792,7 +942,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     } finally {
       busy = false;
       if (state?.operation !== "running") silentPanel = false;
-      render(); schedulePoll();
+      render(); schedulePoll(); setTimeout(drain, 0);
       if (document.activeElement === document.body) {
         const target = previousFocus ? document.getElementById(previousFocus) : root.querySelector(".review input, .review button, #free-text, #workspace");
         target?.focus({ preventScroll: true });
@@ -859,6 +1009,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   async function onClick(event) {
     const b = event.target.closest("button[data-action]");
+    if (b && ["select", "object-reference", "card-save", "product-save"].includes(b.dataset.action)) popTarget = b.dataset.card || b.dataset.product || null;
     if (!b || b.disabled) return;
     if (!state) { if (b.dataset.action === "refresh") await refresh(null); return; }
     const d = draft();
@@ -874,6 +1025,15 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.reaction = d.hypothesis.decision === "choose" ? "selected" : d.hypothesis.decision === "neither" ? "none" : "unsure";
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
+        break;
+      case "home": goHome(); await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home-gender": home.gender = b.dataset.gender; storeGender(home.gender); render(); root.querySelector("#home-text")?.focus(); break;
+      case "home-example": home.text = b.dataset.text; await homeSubmit(); break;
+      case "scope-garment": if (pre) { pre.garment = b.dataset.garment; await maybeStart(); } break;
+      case "scope-gender": if (pre) { pre.gender = b.dataset.gender === "any" ? "" : b.dataset.gender; storeGender(pre.gender); await maybeStart(); } break;
+      case "talk-suggest":
+        if (pre) { pre.messages.push({ role: "user", text: b.dataset.text }); await routePre(b.dataset.text, false); }
+        else if (canFeedback()) { const d = draft(); d.text = b.dataset.text; d.version += 1; render(); await submitFeedback({ talk: false }); }
         break;
       case "new": chatPendingStart = null; panel = "start"; startMode = "shopping"; part = null; render(); focusMain(); break;
       case "preferences": panel = "preferences"; part = null; render(); focusMain(); break;
@@ -995,14 +1155,36 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "gender": startGender = b.dataset.gender; storeGender(startGender); render(); break;
       case "garment": startGarment = b.dataset.garment; render(); break;
-      case "drawer": drawerOpen = !drawerOpen; shortlistOpen = false; render(); break;
-      case "shortlist-drawer": shortlistOpen = !shortlistOpen; drawerOpen = false; render(); break;
+      case "drawer": drawerOpen = !(drawerOpen && sideTab === "u"); sideTab = "u"; shortlistOpen = false; render(); break;
+      case "shortlist-drawer": drawerOpen = !(drawerOpen && sideTab === "t"); sideTab = "t"; shortlistOpen = false; render(); break;
+      case "side-tab": sideTab = b.dataset.tab === "t" ? "t" : "u"; render(); root.querySelector(`[data-action="side-tab"][data-tab="${sideTab}"]`)?.focus({ preventScroll: true }); break;
       case "panels-close": drawerOpen = false; shortlistOpen = false; render(); break;
       case "panel-toggle": understandingCollapsed = !understandingCollapsed; render(); break;
       case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
       case "panel-unselect": panelDetails=null;panelEditor=null;render();break;
       case "panel-place": if(panelDetails) await placePanelItem(panelDetails,b.dataset.placement);break;
-      case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
+      case "tile-must": {  // each chip has its own 꼭 switch; a grouped meaning moves atomically
+        const on = b.getAttribute("aria-checked") === "false", avoid = b.dataset.avoid === "true";
+        const placement = `${on ? "required" : "optional"}_${avoid ? "avoid" : "prefer"}`;
+        for (const key of b.dataset.keys.split(" ").filter(Boolean)) {
+          const item = state.graph?.understanding?.items?.find(i => i.key === key);
+          if (!item || Boolean(item.required) === on) continue;
+          const r = await placePanelItem(key, placement);
+          if (r?.outcome !== "queued") await settle();  // a queued change already shows; nothing to wait for
+        }
+        break;
+      }
+      case "guess-yes":
+        if (b.dataset.confirm === "true") await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:'confirm',value:null}});
+        else await placePanelItem(b.dataset.panelKey, b.dataset.yes);
+        break;
+      case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditValue = null; render(); root.querySelector('#panel-value')?.focus(); break;
+      case "panel-search":
+        if (canFeedback()) {
+          if (panelEditor && !await savePanelEdit(root.querySelector('[data-form="panel-edit"]'))) break;
+          await send({op:'explore'});
+        }
+        break;
       case "panel-command":
         await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
         break;
@@ -1012,8 +1194,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "wrap-cancel": wrapOpen = false; render(); break;
       case "wrap-end": {  // ADR 0024: closes the conversation, nothing is saved
+        queue = [];
         const result = await send({ op: "end_request" });
-        if (result && result.outcome !== "rejected") { wrapOpen = false; render(); focusMain(); }
+        if (result && result.outcome !== "rejected") {
+          wrapOpen = false;
+          if (app()) { goHome(); await transition(render); root.querySelector("#home-text")?.focus(); }
+          else { render(); focusMain(); }
+        }
         break;
       }
       case "rewind-back": rewindDraft = { id: b.dataset.entry, mode: "back", text: "" }; render(); root.querySelector('[data-action="rewind-go"]')?.focus(); break;
@@ -1155,6 +1342,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function onInput(event) {
     const t = event.target;
+    if (t.id === "panel-value") panelEditValue = t.value;
     if (t.id === "free-text") {
       const d = draft(); d.text = t.value; d.version += 1;
       root.querySelectorAll('[data-form="feedback"] button.primary, [data-submit="grid"]').forEach(submit => { submit.disabled = !canSubmit(d); });
@@ -1172,6 +1360,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       if (sendButton) sendButton.disabled = !canFeedback() || !t.value.trim();
     }
     if (t.id === "initial-text") initialText[startMode] = t.value;
+    if (t.id === "home-text" || (t.id === "pre-text" && pre)) {
+      if (t.id === "home-text") home.text = t.value; else pre.text = t.value;
+      const sendButton = t.closest("form")?.querySelector(".c-send");
+      if (sendButton) sendButton.disabled = busy || !t.value.trim();
+    }
     if (t.id === "start-text" && chatPendingStart) {
       chatPendingStart.text = t.value;
       const sendButton = root.querySelector('[data-form="chat-start"] .c-send');
@@ -1198,7 +1391,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     const form = event.target.closest("form[data-form]");
     if (!form) return;
     event.preventDefault();
-    if (busy || uncertain) return;
+    if ((busy && !(app() && form.dataset.form === "feedback")) || uncertain) return;
     if (form.dataset.form === "start" && chatMode() && startMode === "shopping") {
       // Phase 3: gender and garment only; the request starts with the user's first words (the occasion).
       chatPendingStart = { gender: startGender, garment: form.querySelector("#target").value, text: "" };
@@ -1223,11 +1416,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       return;
     }
     if (form.dataset.form === 'panel-edit' && canFeedback()) {
-      const value=form.querySelector('[name="value"]').value.trim();
-      if (value) {
-        const key=form.dataset.panelKey; panelEditor=null;
-        await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
-      }
+      await savePanelEdit(form);
       return;
     }
     if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
@@ -1246,12 +1435,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           ...(studyCondition ? { condition: studyCondition } : {}) } : {}) });
       if (result && result.outcome !== "rejected") focusMain();
     }
-    if (form.dataset.form === "feedback" && canFeedback()) {
-      const action = feedbackAction();
-      if (!action || (action.op === "grid_feedback" && !canSubmit(draft())) || (action.op === "submit_feedback" && !action.text && !action.selections.length && action.reaction === "text_only")) return;
-      // A skipped question sends no text; preserve any separately drafted text.
-      const version = draft().reaction === "question_skipped" && draft().text ? -1 : draft().version;
-      await send(action, { submitted: { version } });
+    if (form.dataset.form === "home") { await homeSubmit(); return; }
+    if (form.dataset.form === "pre" && pre?.text.trim()) {
+      const text = pre.text.trim(); pre.text = ""; pre.messages.push({ role: "user", text });
+      const sc = scopeOf(text); pre.garment = sc.garment ?? pre.garment; pre.gender = sc.gender ?? pre.gender;
+      await routePre(text, true); return;
     }
     if (form.dataset.form === "edit" && editing?.text.trim()) await prepare(editing.id, "replace", editing.text);
     if (form.dataset.form === "part" && part) {
@@ -1266,6 +1454,105 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         part_ref: { image_id: part.imageId, image_version: part.imageVersion, region_id: null, box: clone(box) } });
       d.reaction = "selected"; d.version += 1; part = null; render(); root.querySelector("#free-text")?.focus();
     }
+    if (form.dataset.form === "feedback" && canFeedback()) { await submitFeedback({ talk: true }); return; }
+  }
+  function goHome() {
+    homeIntro = true; clearTimeout(homeIntroTimer); homeIntroTimer = null; pre = null; queue = []; wrapOpen = false;
+    home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping";
+  }
+  async function submitFeedback({ talk }) {
+    {
+      if (talk && app() && adapter.talk) {
+        // A question that changes nothing ("주말 카페엔 뭘 입지?") gets an answer without new cards; an open
+        // question card stays open for later.
+        const d = draft(), text = (d.text ?? "").trim();
+        if (text && appBusy() && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+          queue.push({ text }); d.text = ""; d.version += 1; render(); scrollThreadEnd(); return;
+        }
+        if (text && isQuestion(text) && !directSearch(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+          talkWaiting = text; d.text = ""; d.version += 1; render(); scrollThreadEnd();
+          let r = null;
+          try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
+          talkWaiting = null;
+          if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); setTimeout(drain, 0); return; }
+          d.text = text; d.version += 1;  // a change of what to look for: the usual turn
+        }
+      }
+      const action = feedbackAction();
+      if (!action || (action.op === "grid_feedback" && !canSubmit(draft())) || (action.op === "submit_feedback" && !action.text && !action.selections.length && action.reaction === "text_only")) return;
+      // A skipped question sends no text; preserve any separately drafted text.
+      const version = draft().reaction === "question_skipped" && draft().text ? -1 : draft().version;
+      await send(action, { submitted: { version } });
+    }
+  }
+  // ---- final LUMI app: opening screen and the talk before a request (2026-12-11) ----
+  const GARMENT_WORDS = { Outer: /코트|재킷|자켓|패딩|점퍼|아우터|블레이저|무스탕|트렌치|야상|바람막이|플리스|후리스|베스트|조끼/,
+    Top: /니트|셔츠|블라우스|티셔츠|맨투맨|후드티|후디|스웨터|카디건|가디건|상의|탑|나시|슬리브리스/,
+    Bottom: /바지|팬츠|슬랙스|청바지|데님\s*팬츠|하의|쇼츠|반바지|조거|레깅스/, Skirt: /스커트|치마/ };
+  const WOMEN = /여성|여자(?!\s*친구)|우먼/, MEN = /남성|남자(?!\s*친구)|맨즈/;
+  const QUESTION = /\?|뭐야|뭘|뭐가|뭐\s*입|무엇|어때|어떨까|어떻게|어울리|추천해|알려\s*줘|무슨|궁금|왜|좋을까|할까|인가요|나요(?![가-힣])|까요(?![가-힣])|고민/;
+  const isQuestion = text => QUESTION.test(text);
+  function scopeOf(text) {
+    const found = Object.entries(GARMENT_WORDS).filter(([, re]) => re.test(text)).map(([g]) => g);
+    const w = WOMEN.test(text), m = MEN.test(text);
+    return { garment: found.length === 1 ? found[0] : null, gender: w && !m ? "women" : m && !w ? "men" : null };
+  }
+  function directSearch(text) {
+    return Boolean(scopeOf(text).garment && /추천\s*해|보여\s*(?:줘|주세요)|찾아\s*(?:줘|주세요)/.test(text)
+      && !/코디|스타일링|신발|가방|설명|차이|비교|분석|이유|관리|세탁|수선|방법/.test(text));
+  }
+  const knownGender = () => { try { return localStorage.getItem("lumi.gender"); } catch { return null; } };  // null: never chosen
+  const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  function transition(update) {
+    // The logo and the input glide from the opening screen into the conversation (View Transitions where available).
+    if (!document.startViewTransition || reducedMotion()) { update(); return Promise.resolve(); }
+    return document.startViewTransition(update).finished.catch(() => {});
+  }
+  function scrollThreadEnd() { const t = root.querySelector(".c-thread"); if (t) t.scrollTop = t.scrollHeight; }
+  async function homeSubmit() {
+    const text = home.text.trim();
+    if (!text || busy || !home.gender) return;
+    const sc = scopeOf(text);
+    pre = { messages: [{ role: "user", text }], text: "", garment: sc.garment, gender: home.gender || sc.gender, base: text, ask: false, starting: false };
+    home.text = "";
+    await transition(render);
+    await routePre(text, true);
+  }
+  async function routePre(text, ask) {
+    if (!pre) return;
+    if (ask && isQuestion(text) && !directSearch(text) && adapter.talk) {
+      pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
+      const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
+      let r = null;
+      try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); } catch { r = null; }
+      if (!pre) return;
+      pre.messages = pre.messages.filter(m => !m.pending);
+      if (r) { pre.garment = pre.garment ?? r.garment; if (pre.gender == null && r.gender) pre.gender = r.gender; }
+      if (!r) { pre.messages.push({ role: "lumi", text: "잠깐 답을 못 했어요. 찾는 옷을 말씀해 주시면 바로 골라 볼게요." }); render(); return; }
+      if (r.route === "talk") { pre.messages.push({ role: "lumi", text: r.message, suggest: r.suggest }); render(); scrollThreadEnd(); return; }
+    }
+    const sc = scopeOf(text);
+    pre.garment = sc.garment ?? pre.garment;
+    // what starts the search: the user's recent words (a question and its follow-up read together)
+    pre.base = pre.messages.filter(m => m.role === "user").slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+    await maybeStart();
+  }
+  async function maybeStart() {
+    if (!pre) return;
+    if (!pre.garment || pre.gender == null) {
+      pre.asked = pre.messages.some(m => m.role === "lumi" && m.text) ? "이 느낌으로 골라 볼게요. 하나만 알려 주세요." : null;
+      pre.ask = true; render(); scrollThreadEnd(); return;
+    }
+    const p = pre;
+    p.ask = false; p.starting = true; render(); scrollThreadEnd();
+    const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
+      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base, gender: p.gender || null, situation: null });
+    if (result && result.outcome !== "rejected" && state.request) {
+      preLog = { requestId: state.request.id, messages: p.messages.filter(m => !m.pending && m.text), hide: p.base };
+      pre = null; panel = null; arriving = true; chatLength = 0;
+      await transition(render);
+      setTimeout(() => { arriving = false; }, 1500);
+    } else if (pre) { p.starting = false; p.ask = true; render(); }
   }
   let drag = null;
   function point(event, stage) {
@@ -1309,6 +1596,11 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         event.preventDefault(); (event.shiftKey ? nodes.at(-1) : nodes[0]).focus();
       }
     }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && ["home-text", "pre-text"].includes(event.target.id)) {
+      event.preventDefault();
+      if (event.target.value.trim()) event.target.closest("form")?.requestSubmit();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.target.id === "start-text" && chatPendingShown()) {
       event.preventDefault();
       if (chatPendingStart.text.trim()) root.querySelector('[data-form="chat-start"]')?.requestSubmit();
@@ -1323,17 +1615,32 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
     if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); root.querySelector('[data-action="tray-view"]')?.focus(); return; }
     if (event.key === "Escape" && shortlistOpen) { shortlistOpen = false; render(); root.querySelector('[data-action="shortlist-drawer"]')?.focus(); return; }
-    if (event.key === "Escape" && panelDetails) { panelDetails=null;panelEditor=null;render();return; }
+    if (event.key === "Escape" && panelEditor) { panelEditor=null;panelEditValue=null;render();return; }
+    if (event.key === "Escape" && panelDetails) { panelDetails=null;render();return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); root.querySelector('[data-action="drawer"]')?.focus(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
   }
+  async function savePanelEdit(form) {
+    if (!form || !form.reportValidity()) return false;
+    const value = form.querySelector('[name="value"]').value.trim();
+    if (!value) return false;
+    const result = await send({op:'adjust_intent',action:'panel_edit',key:form.dataset.panelKey,feature:null,edit:{operation:'replace',value}});
+    if (!result || result.outcome === 'rejected') return false;
+    await settle();
+    return canFeedback();
+  }
+  async function settle() {  // wait for a panel change to land before the next one
+    for (let i = 0; i < 40 && ["running", "interpretation_pending"].includes(state?.operation); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await refresh(requestId(), true);
+    }
+  }
   async function placePanelItem(key, placement) {
     if(!canFeedback() || !INTENT_PLACEMENTS.some(p=>p.key===placement))return;
     panelDetails=null;panelEditor=null;
-    await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
-    root.querySelector(`[data-drop="${placement}"]`)?.focus({preventScroll:true});
+    return send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
   }
   // Structured chips move atomically between direction/importance cells; legacy panel actions remain separate.
   const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },
@@ -1376,8 +1683,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   Object.entries(listeners).forEach(([name, handler]) => root.addEventListener(name, handler));
   window.addEventListener("blur", cancelDrag);
   render();
-  const ready = refresh(null);
-  return { ready, refresh, destroy() { disposed = true; cancelDrag(); clearTimeout(pollTimer); window.removeEventListener("blur", cancelDrag); Object.entries(listeners).forEach(([name, handler]) => root.removeEventListener(name, handler)); } };
+  const ready = refresh(null).then(() => {
+    if (openHome && app() && state?.request) { panel = "start"; startMode = "shopping"; home.gender = home.gender || knownGender() || ""; render(); }
+  });
+  return { ready, refresh, destroy() { disposed = true; character.destroy(); cancelDrag(); clearTimeout(pollTimer); window.removeEventListener("blur", cancelDrag); Object.entries(listeners).forEach(([name, handler]) => root.removeEventListener(name, handler)); } };
 }
 
 const root = typeof document === "undefined" ? null : document.querySelector('#consumer-app[data-adapter="fixture"]');

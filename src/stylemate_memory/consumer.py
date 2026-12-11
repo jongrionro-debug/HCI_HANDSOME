@@ -24,8 +24,12 @@ ASSETS = {
     "/consumer-http.js": ("consumer-http.js", "text/javascript; charset=utf-8"),
     # Phase 3 chat screen (STYLEMATE_UI=chat) and its locally bundled Pretendard (SIL OFL 1.1, no web-font request)
     "/consumer-chat.js": ("consumer-chat.js", "text/javascript; charset=utf-8"),
+    "/consumer-character.js": ("consumer-character.js", "text/javascript; charset=utf-8"),
+    **{f"/brand/lumi-character-{expression}.png": (f"brand/lumi-character-{expression}.png", "image/png")
+       for expression in ("neutral", "smile")},
     "/consumer-chat.css": ("consumer-chat.css", "text/css; charset=utf-8"),
     "/brand/lumi-logo.png": ("brand/lumi-logo.png", "image/png"),  # team logo (LUMI 로고.png, resized)
+    "/brand/lumi-logo-1600.png": ("brand/lumi-logo-1600.png", "image/png"),  # same logo, sharp on the large start screen
     **{f"/fonts/Pretendard-{w}.subset.woff2": (f"fonts/Pretendard-{w}.subset.woff2", "font/woff2")
        for w in ("Regular", "Medium", "SemiBold", "Bold")},
 }
@@ -123,7 +127,7 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
             if not self._allowed():
                 self._fail(403, "invalid_input")
                 return
-            if self.path != "/api/command":
+            if self.path not in ("/api/command", "/api/talk"):
                 self._fail(404, "not_found")
                 return
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
@@ -140,6 +144,12 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 data = self.rfile.read(length)
                 if len(data) != length:
                     raise ValueError
+                if self.path == "/api/talk":
+                    try:
+                        self._send(200, service.talk(_decode(data)))
+                    except StyleMateError as exc:
+                        self._send(503 if exc.code == "provider_unavailable" else 400, {"error": _error(exc)})
+                    return
                 result = service.command(_decode(data))
                 status = 400 if result["outcome"] == "rejected" else 202 if result["outcome"] == "accepted" else 200
                 if result["error"] and result["error"]["code"] in ("version_conflict", "stale_context", "idempotency_conflict"):

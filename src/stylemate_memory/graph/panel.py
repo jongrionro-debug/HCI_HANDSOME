@@ -4,6 +4,8 @@ Only the panel treatment exposes this view and accepts its commands. Viewing and
 the shared core state; the next user input uses it. Old saved drafts are retained across the upgrade.
 """
 from __future__ import annotations
+
+import os
 from copy import deepcopy
 import re
 from typing import Any
@@ -35,6 +37,19 @@ def _items(intent):
         for item in prefs.active(state, bucket, scope=_scope(intent)):
             result['state:' + item['id']] = (bucket, item)
     for row in dialogue.active_requirements(intent):
+        # Navigation is not a clothing preference. Keep its ledger/evidence without showing a taste chip.
+        # A residual that names a real clothing quality stays visible, even when it has no PI mapping.
+        dimension = str(row.get('dimension') or '').strip().casefold().replace('-', '_')
+        if (row.get('polarity') == 'explore'
+                or dimension in ('exploration', 'navigation', 'pagination', 'more_results', 'similar_items',
+                                 'search_request', 'recommendation_request', 'additional_request', 'conversation')):
+            continue
+        if dimension.startswith('unresolved:') and not re.search(
+                r'소매|기장|단추|지퍼|주머니|안감|비침|통기|착용감|신축|보풀|목선|넥라인|핏|색상|색감|톤|소재|원단|패턴|로고|두께|털|광택',
+                row.get('quote') or row.get('summary') or ''):
+            continue
+        if row.get('summary', '').strip(' “”.') in ('추가 요구', '추가 요청'):
+            continue
         # Mapped state items already explain the request; keep unsupported/physical clauses separately.
         if row.get('status') in ('pending', 'unverified', 'partial', 'catalog', 'noted', 'retained'):
             result['request:' + row['id']] = ('requirements', row)
@@ -335,6 +350,7 @@ def _save(intent, changes, registry):
     for _, item in _items(intent).values():
         item['panel_pending'] = False
     if changes:
+        intent['panel_search_pending'] = True
         from . import study
         study.log(intent, {'event':'panel_saved', 'changes':deepcopy(changes), 'count':len(changes),
                            'interaction':'silent_next_turn'})
@@ -394,7 +410,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
     return {'feeling':'원하는 분위기', 'visual':'외형 조건'}.get(item.get('kind'), {
         'sleeve_length':'소매 길이', 'body_length':'몸판 기장', 'fabric_opacity':'비침 조건',
         'fabric_structure':'원단 조건', 'neckline':'목 형태', 'reference_mood':'선택한 옷의 분위기',
-    }.get(item.get('dimension'), '추가 요구'))
+    }.get(item.get('dimension'), label.strip(' “”.')))
 
 
 def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
@@ -537,6 +553,8 @@ def _groups(intent, registry):
                                              {'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
                                              not r['required'], rows.index(r)))
         item = {k:v for k,v in primary.items() if k != '_meaning'}
+        item['feature'] = _feature(primary, raw[primary['key']][1], primary['_meaning'])
+        item['feature_label'] = _feature_label(item['feature'], dictionary)
         item['member_keys'] = [primary['key']] + [r['key'] for r in members if r['key'] != primary['key']]
         item['required'] = any(r['required'] for r in members)
         item['panel_placed'] = any(r['panel_placed'] for r in members)
@@ -564,13 +582,157 @@ def _groups(intent, registry):
     return [row for _,row in sorted(result,key=lambda r:r[0])]
 
 
+# Every visible chip names a clothing feature. Other is an internal classification fallback filtered out by
+# view(); it is never an extra-requirement box. Presentation never changes a preference or confirms a guess.
+FEATURE_ORDER = ('Type', 'Style', 'Color', 'Tone', 'Fit', 'Length', 'Fabric', 'Texture', 'Pattern', 'Detail', 'Weight',
+                 'Brand', 'Look', 'Other')
+FEATURE_LABELS = {'Style': '스타일·분위기', 'Look': '외형', 'Other': '그 밖의 요구'}
+FAMILY_FEATURES = {'body_length': 'Length', 'sleeve_length': 'Length', 'tone': 'Tone', 'surface': 'Texture',
+                   'fur_amount': 'Texture', 'fur_look': 'Texture', 'mood_blend': 'Style', 'ornamentation': 'Detail'}
+DIMENSION_FEATURES = {'sleeve_length': 'Length', 'body_length': 'Length', 'fabric_opacity': 'Fabric',
+                      'fabric_structure': 'Fabric', 'neckline': 'Detail', 'reference_mood': 'Style',
+                      'logo_size': 'Detail', 'button_size': 'Detail', 'button_visibility': 'Detail',
+                      'comfort': 'Look', 'breathability': 'Fabric', 'stretch': 'Fabric'}
+
+
+def _feature(row, item, meaning):
+    if row['kind'] == 'pi' and row.get('axis') in FEATURE_ORDER:
+        return row['axis']
+    semantic = meaning.get('semantic')
+    if semantic and isinstance(semantic.get('key'), tuple) and semantic['key'][0] in FAMILY_FEATURES:
+        return FAMILY_FEATURES[semantic['key'][0]]
+    if meaning.get('concept') and meaning['concept'][0] in FEATURE_ORDER:
+        return meaning['concept'][0]
+    dimension = str(item.get('dimension') or '').strip().casefold().replace('-', '_')
+    if dimension in DIMENSION_FEATURES:
+        return DIMENSION_FEATURES[dimension]
+    titled = dimension[:1].upper() + dimension[1:]
+    if titled in FEATURE_ORDER[:12]:
+        return titled
+    if row['kind'] == 'feeling':
+        return 'Style'
+    if row['kind'] == 'visual':
+        return 'Look'
+    if dimension.startswith('unresolved:'):
+        text = item.get('quote') or item.get('summary') or ''
+        for feature, words in (('Length', r'소매|기장'), ('Detail', r'단추|지퍼|주머니|목선|넥라인|로고'),
+                               ('Fabric', r'안감|비침|통기|신축|소재|원단'), ('Texture', r'보풀|털|광택'),
+                               ('Fit', r'핏'), ('Color', r'색상|색감'), ('Tone', r'톤'), ('Weight', r'두께')):
+            if re.search(words, text):
+                return feature
+    return 'Other'
+
+
+def _feature_label(feature, dictionary):
+    if feature in FEATURE_LABELS:
+        return FEATURE_LABELS[feature]
+    return re.sub(r'\s*\(.*?\)', '', dictionary.get(feature, {}).get('label_ko') or feature)
+
+
 def _find_group(intent, key, registry):
     if not isinstance(key, str):
         return None
-    return next((g for g in _groups(intent, registry) if key in g['member_keys']), None)
+    groups = _groups(intent, registry)
+    if _app():  # an edit reaches what the shopper saw merged into this row (_tidy)
+        groups = _tidy(groups) + [g for g in groups if g.get('axis') is None and g.get('group') == 'unverified']
+    return next((g for g in groups if key in g['member_keys']), None)
+
+
+def _app() -> bool:
+    return os.environ.get('LUMI_APP', 'off').strip().casefold() == 'on'
+
+
+AXIS_NOUNS = ('톤', '핏', '기장', '소매', '두께', '색감', '무늬', '소재', '디테일')
+
+
+def _words(text: str) -> str:
+    return re.sub(r'^피하기:\s*|\s*(피하기|빼고|싫어요?)$', '', str(text or '')).strip()
+
+
+_LEAD = re.compile(r'^(?:좀\s*더|조금\s*더|약간|살짝|너무|훨씬|더|좀)\s+')
+_TAIL = re.compile(r'\s*(?:(?:한|인|스러운|스런|해\s*보이는)\s*)?(?:느낌|분위기|스타일|무드|감성|룩|옷)(?:을|를|이|가)?(?:\s*원함|\s*원해요?)?$'
+                   r'|(?:했으면|하였으면|였으면|이었으면|했으면\s*좋겠어요?|하면\s*좋겠어요?|했으면\s*해요?|해\s*보이게|하게|해요?)$')
+
+
+def _word_form(text: str) -> str:
+    """A chip reads as a word, not the user's sentence: "좀 더 섹시한 느낌" / "섹시했으면" -> "섹시"."""
+    word = str(text or '').strip()
+    for _ in range(3):
+        shorter = _TAIL.sub('', _LEAD.sub('', word)).strip()
+        if len(shorter) < 2 or shorter == word:
+            break
+        word = shorter
+    return word
+
+
+def _same_words(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same feature and labels that start the same way (5+ letters, spaces ignored). One sentence can hold two
+    needs ("목까지 올라오고 단추도"), so a shared quote alone is not enough."""
+    if a.get('feature') != b.get('feature'):
+        return False
+    x, y = (re.sub(r"\s+", "", r.get('label') or '') for r in (a, b))
+    n = 0
+    while n < min(len(x), len(y)) and x[n] == y[n]:
+        n += 1
+    return n >= 5
+
+
+def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Final LUMI panel (2026-12-11): what reads as noise to a shopper is folded away, never lost.
+    - a raw sentence the system could not read yet ("좀 더 색감 있는걸로", unverified) is not shown;
+    - a free-text item that only repeats a dictionary item of the same direction ("니트" under "스웨터·니트",
+      "칙칙한 톤" beside "어두운 톤") is merged into it, so removing the one removes both."""
+    shown, folded = [], []
+    for row in rows:
+        if row.get('axis') is None and row.get('group') == 'unverified':
+            continue
+        shown.append(row)
+    keep = []
+    for row in shown:
+        if row.get('axis') is not None or row.get('group') == 'guess':
+            keep.append(row)
+            continue
+        words = _word_form(_words(row.get('chip_label') or row.get('label')))
+        same = [r for r in shown if r is not row and r.get('axis') is not None and r['polarity'] == row['polarity']]
+        host = next((r for r in same if words and words in _words(r.get('chip_label') or r.get('label'))), None)
+        host = host or next((r for r in same for noun in AXIS_NOUNS
+                             if noun in words and noun in _words(r.get('chip_label') or r.get('label'))), None)
+        # two free readings of the same words ("목 끝까지 올라온 넥" / "목 끝까지 올라오는 넥라인") are one row
+        host = host or next((r for r in keep if r.get('axis') is None and r.get('group') != 'guess'
+                             and r['polarity'] == row['polarity']
+                             and (_words(r.get('chip_label')) == words or _same_words(r, row))), None)
+        if host is None:
+            row['chip_label'] = ('피하기: ' if row['polarity'] == 'avoid' else '') + words if words else row.get('chip_label')
+            keep.append(row)
+        else:
+            host['required'] = bool(host.get('required') or row.get('required'))
+            host['member_keys'] = list(dict.fromkeys([*host.get('member_keys', [host['key']]), *row.get('member_keys', [row['key']])]))
+            host.setdefault('quotes', [])
+            for quote in row.get('quotes') or []:
+                if quote not in host['quotes']:
+                    host['quotes'].append(quote)
+    return keep
 
 
 def view(intent: dict[str, Any], registry) -> dict[str, Any]:
-    rows = _groups(preview(intent, registry), registry)
-    return {'version': conditions.DESIGN_VERSION, 'items': rows, 'dirty': False,
-            'draft_count': 0, 'interaction':'silent_next_turn'}
+    rows = [r for r in _groups(preview(intent, registry), registry) if r['feature'] != 'Other']
+    # The panel is not another questionnaire. Context-derived guesses and competing readings of one axis
+    # stay internal. Offer at most one concrete reading grounded in the user's words/photos, and do not repeat
+    # the same axis that the conversation is already asking about. No hypothesis is implicitly confirmed.
+    guesses = [r for r in rows if r['group'] == 'guess' and not r.get('panel_placed')]
+    counts = {}
+    for row in guesses:
+        pair = (row.get('target_id'), row['feature'])
+        counts[pair] = counts.get(pair, 0) + 1
+    ask = intent.get('ask') or {}
+    useful = [r for r in guesses if r.get('source') != 'situation' and r.get('quote')
+              and counts[(r.get('target_id'), r['feature'])] == 1
+              and not (ask.get('axis') == r.get('axis') and ask.get('target_id') == r.get('target_id'))]
+    priorities = {'common_pi': 0, 'siglip_style': 1, 'text': 2, 'siglip_feeling': 3}
+    useful.sort(key=lambda r: priorities.get(r.get('source'), 4))
+    if _app():
+        rows = _tidy(rows)
+    return {'version': conditions.DESIGN_VERSION, 'items': rows, 'feature_order': list(FEATURE_ORDER), 'dirty': False,
+            'draft_count': 0, 'interaction':'silent_next_turn',
+            'suggested_keys': [r['key'] for r in useful[:1]],
+            'search_pending': bool(intent.get('panel_search_pending'))}

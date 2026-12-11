@@ -41,10 +41,16 @@ from . import panel as understanding
 from . import structured
 from . import study
 from . import vibe
+from . import talk as free_talk
+from . import when
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
 from .hypotheses import (HYPOTHESIS_INSTRUCTIONS, NON_HYPOTHESIS_AXES, build_hypothesis_payload, hypothesis_schema,
                          refresh_selection, validate_hypotheses)
 from .labels import value_label
+
+WHEN_RULE = ("`when` (final app only) = today in Korea and the dates/seasons the user's time words point to, counted "
+             "by code. If the user names a time (\"다음주\", \"3월 초\") and no season, add a situation key=season with "
+             "value = that hint's season, raw = quote = the time words.")
 from .parse import PARSE_INSTRUCTIONS, build_payload, parse_schema_v2, to_v1_extraction, validate_parse_v2
 
 
@@ -91,6 +97,13 @@ class GraphEngine:
             # Chat rewind (ADR 0023 결정 10): the intent as it was just before each user input, erased with the request.
             self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_snapshots (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
                                "payload_json TEXT NOT NULL, PRIMARY KEY (request_id, entry_id))")
+            # Final LUMI natural replies (graph/reply.py): the sentence written after a turn, per chat entry.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_replies (request_id TEXT NOT NULL, entry_id TEXT NOT NULL, "
+                               "status TEXT NOT NULL, text TEXT, PRIMARY KEY (request_id, entry_id))")
+            # Final LUMI free talk: a question answered without new cards, shown after the entry it followed.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS lumi_talk (request_id TEXT NOT NULL, seq INTEGER NOT NULL, "
+                               "after_id TEXT, role TEXT NOT NULL, text TEXT NOT NULL, suggest TEXT, "
+                               "PRIMARY KEY (request_id, seq))")
             self._conn.commit()
         g = StateGraph(GraphState)
         for name in ("parse_turn", "update_intent", "propose_hypotheses", "ask_clarify", "retrieve",
@@ -122,6 +135,14 @@ class GraphEngine:
     @vision.setter
     def vision(self, value: Any) -> None:
         self._vision = value
+
+    def _ranker(self, intent: dict[str, Any]) -> Any:
+        """The vision index that picks representative photos for questions, or None (B, L1, or no text encoder)."""
+        try:
+            v = self.vision_for(intent)
+        except Exception:
+            return None
+        return v if v is not None and getattr(v, "_encode", None) is not None else None
 
     def vision_for(self, intent: dict[str, Any]) -> Any:
         """SigLIP vectors for this request, or None when its condition must not load or call them."""
@@ -169,6 +190,8 @@ class GraphEngine:
         self.put_summary(request_id, None)
         with self._summary_lock, self.saver.lock:
             self._conn.execute("DELETE FROM lumi_snapshots WHERE request_id=?", (request_id,))
+            self._conn.execute("DELETE FROM lumi_replies WHERE request_id=?", (request_id,))
+            self._conn.execute("DELETE FROM lumi_talk WHERE request_id=?", (request_id,))
             self._conn.commit()
 
     def _put_snapshot(self, request_id: str, entry_id: str, intent: dict[str, Any]) -> None:
@@ -197,6 +220,34 @@ class GraphEngine:
         with self._summary_lock, self.saver.lock:
             row = self._conn.execute("SELECT payload_json FROM lumi_summaries WHERE request_id=?", (request_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def replies(self, request_id: str) -> dict[str, dict[str, Any]]:
+        if request_id in self._forgotten:
+            return {}
+        with self._summary_lock, self.saver.lock:
+            rows = self._conn.execute("SELECT entry_id, status, text FROM lumi_replies WHERE request_id=?", (request_id,)).fetchall()
+        return {entry: {"status": status, "text": text} for entry, status, text in rows}
+
+    def put_reply(self, request_id: str, entry_id: str, status: str, text: str | None = None) -> None:
+        with self._summary_lock, self.saver.lock:
+            self._conn.execute("INSERT OR REPLACE INTO lumi_replies VALUES (?,?,?,?)", (request_id, entry_id, status, text))
+            self._conn.commit()
+
+    def talks(self, request_id: str) -> list[dict[str, Any]]:
+        if request_id in self._forgotten:
+            return []
+        with self._summary_lock, self.saver.lock:
+            rows = self._conn.execute("SELECT seq, after_id, role, text, suggest FROM lumi_talk WHERE request_id=? ORDER BY seq",
+                                      (request_id,)).fetchall()
+        return [{"seq": seq, "after_id": after, "role": role, "text": text, "suggest": suggest} for seq, after, role, text, suggest in rows]
+
+    def put_talk(self, request_id: str, after_id: str | None, pairs: list[tuple[str, str, str | None]]) -> None:
+        with self._summary_lock, self.saver.lock:
+            seq = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM lumi_talk WHERE request_id=?", (request_id,)).fetchone()[0]
+            for role, text, suggest in pairs:
+                seq += 1
+                self._conn.execute("INSERT INTO lumi_talk VALUES (?,?,?,?,?,?)", (request_id, seq, after_id, role, text, suggest))
+            self._conn.commit()
 
     def put_summary(self, request_id: str, payload: dict[str, Any] | None) -> None:
         with self._summary_lock, self.saver.lock:
@@ -606,6 +657,7 @@ class GraphEngine:
             pool = grid_plan.eligible(self._products(intent), target, intent, scope)[0]
             candidate = {"id": f"{target}:{question['axis']}", "target_id": target, "axis": question["axis"], "kind": "switch",
                          "values": [o["value"] for o in question["options"] if "value" in o]}
+            questions.RANKER.set(self._ranker(intent))
             modes, built = questions.allowed(candidate, pool, self._labels())
             if answer["switch_to"] in built:
                 questions.log(intent, {"turn": intent["turn"], "event": "switch", "question_id": question["question_id"],
@@ -921,6 +973,10 @@ class GraphEngine:
                     evidence = payload["current_evidence"] = ag.evidence_spans(payload)
                     payload["readings"] = structured.readings(intent)
                     payload["dialogue"] = dialogue.payload(intent, self._products(intent))
+                if free_talk.enabled():
+                    # the fixed instructions stay as they are; the rule travels with the dates
+                    payload["when"] = dict(when.view(" ".join(x["content"] for x in payload["sources"] if x["kind"] == "user_text")),
+                                           rule=WHEN_RULE)
                 raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
                                  ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
@@ -981,6 +1037,8 @@ class GraphEngine:
         self._replace_named(intent, parsed["wishes"], impression_keys)
         parsed["aliases"] = aliases
         it.merge_parse(intent, parsed, turn_tag)
+        if free_talk.enabled():  # final app: "다음주" counted from today becomes the season to dress for
+            when.add_season(intent, sources, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
         if study:
@@ -1923,6 +1981,8 @@ class GraphEngine:
         elif (questions.loop_enabled() and it.asks(intent) and intent["event"].get("type") == "answer" and not intent.get("ask")
               and intent.get("requeue") and intent["last_grid"] and not structured.on(intent)):
             self._plan_question(intent)  # "모르겠어요" re-asks the axis in an image mode right away
+        if plan and not plan.get('compare') and not plan.get('replay'):
+            intent['panel_search_pending'] = False  # the saved edits have now been used for an actual search
         return {"intent": intent}
 
     @staticmethod
@@ -1957,12 +2017,22 @@ class GraphEngine:
                 return
             intent['notices'].append({'kind':'clarification','text':'다른 조건이 가까우면서 정도를 비교할 수 있는 사진이 충분하지 않아요. 원하시는 범위를 말로 알려 주세요.'})
         preset = intent.pop("agent_ask", None)
+        if free_talk.enabled():
+            # final app: the first screen is just clothes, and LUMI never asks two screens in a row
+            screens = intent["app_screens"] = intent.get("app_screens", 0) + 1
+            if screens == 1 or intent.get("app_asked_screen") == screens - 1:
+                structured.note_screen(intent, len(intent["last_grid"]["cards"]))
+                intent.pop("study_reason", None)
+                intent["show_hint"] = False
+                return
         # A refinement is answered with results first. Old hypotheses wait for a later browsing turn.
         if not (intent.get("chat_in") or {}).get("similar") and questions.loop_enabled():
             products = self._products(intent)
             intent["ask"] = structured.plan_question(intent, products, self._labels(), preset,
                                                      self._visual_hooks(intent, products).get("visual"),
                                                      focus_current=dialogue.results_first(intent))
+            if intent["ask"] and free_talk.enabled():
+                intent["app_asked_screen"] = intent.get("app_screens", 0)
         intent.pop("study_reason", None)
         intent["show_hint"] = False
         structured.note_screen(intent, len(intent["last_grid"]["cards"]))
@@ -1982,6 +2052,7 @@ class GraphEngine:
             # (questions.choose returns early otherwise). A text turn already used its one agent call.
             def chooser(instructions: str, payload: dict[str, Any], schema: dict[str, Any]) -> Any:
                 return self._call(intent, "choose", instructions, payload, schema)
+        questions.RANKER.set(self._ranker(intent))
         intent["ask"] = questions.plan(intent, pools, fixed, self._labels(), products, scope, chooser, self._scales(), preset)
         if intent["ask"] and intent["ask"]["mode"] == "reason_chips":
             intent["reason_prompt"] = None  # one question per screen: the shared-value chips replace the F4 banner
