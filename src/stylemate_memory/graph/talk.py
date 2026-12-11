@@ -14,6 +14,7 @@ from typing import Any
 
 from ..errors import StyleMateError
 from . import reply as natural_reply
+from . import when
 
 GARMENTS = {
     "Outer": r"코트|재킷|자켓|패딩|점퍼|아우터|블레이저|무스탕|트렌치|야상|바람막이|플리스|후리스|베스트|조끼",
@@ -39,6 +40,8 @@ Decide `route`:
 clearly said them; otherwise null.
 Never talk about the system, data, models, matching, attributes or 'PI'. Do not start with "말씀하신" or
 "요청하신". No lists, no emoji.
+`when`: today in Korea and the dates/seasons the user's time words point to. Advice for a time ("다음주",
+"3월") fits THAT season in Korea (warmth, layering, fabric weight); never quote weather numbers.
 Return JSON: {"route": string, "message": string, "suggest": string, "garment": string|null, "gender": string|null}."""
 
 SCHEMA = {
@@ -166,15 +169,19 @@ def handle(service: Any, body: Any) -> dict[str, Any]:
     said_before = _conversation(intent, talks) if request_id is not None else [{"who": h["who"], "text": h["text"][:300]} for h in history]
     data = {"user_said": text[:600], "conversation": said_before,
             "scope": {"garment": GARMENT_KO.get(known["garment"] or ""), "gender": GENDER_KO.get(known["gender"] or "")},
-            "preferences": prefs[:12], "shown": shown, "shortlist": shortlist}
+            "preferences": prefs[:12], "shown": shown, "shortlist": shortlist, "when": when.view(text)}
     future = service._models.submit(service.gateway.complete, INSTRUCTIONS, data, SCHEMA)
     try:
         raw = future.result(timeout=90) or {}
     except Exception as exc:
         raise StyleMateError("provider_unavailable") from exc
     plain = scope(text)
+    message = check(raw.get("message"))
+    if message and (shown or shortlist) and not natural_reply.named_ok(
+            message, shown + shortlist, natural_reply.vocabulary(service.registry)):
+        message = None  # it gave a named product a colour or fit that product does not have
     result = {"route": "search" if raw.get("route") == "search" else "talk",
-              "message": check(raw.get("message")), "suggest": _clean_suggest(raw.get("suggest")),
+              "message": message, "suggest": _clean_suggest(raw.get("suggest")),
               "garment": known["garment"] or plain["garment"] or (raw.get("garment") if raw.get("garment") in GARMENT_KO else None),
               "gender": known["gender"] or plain["gender"] or (raw.get("gender") if raw.get("gender") in GENDER_KO else None)}
     if result["route"] == "talk" and not result["message"]:

@@ -26,4 +26,5 @@ export function createHttpAdapter() {
 }
 
 const root = typeof document === 'undefined' ? null : document.querySelector('#consumer-app[data-adapter="http"]');
-if (root) mountConsumer(root, createHttpAdapter());
+// A visit or a reload opens on the start screen (the final app); the study keeps resuming its open request.
+if (root) mountConsumer(root, createHttpAdapter(), { openHome: true });

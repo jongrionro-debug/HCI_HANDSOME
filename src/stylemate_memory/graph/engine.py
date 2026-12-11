@@ -41,10 +41,16 @@ from . import panel as understanding
 from . import structured
 from . import study
 from . import vibe
+from . import talk as free_talk
+from . import when
 from .clarify import CLARIFY_INSTRUCTIONS, clarify_payload, clarify_schema, validate_clarify
 from .hypotheses import (HYPOTHESIS_INSTRUCTIONS, NON_HYPOTHESIS_AXES, build_hypothesis_payload, hypothesis_schema,
                          refresh_selection, validate_hypotheses)
 from .labels import value_label
+
+WHEN_RULE = ("`when` (final app only) = today in Korea and the dates/seasons the user's time words point to, counted "
+             "by code. If the user names a time (\"다음주\", \"3월 초\") and no season, add a situation key=season with "
+             "value = that hint's season, raw = quote = the time words.")
 from .parse import PARSE_INSTRUCTIONS, build_payload, parse_schema_v2, to_v1_extraction, validate_parse_v2
 
 
@@ -967,6 +973,10 @@ class GraphEngine:
                     evidence = payload["current_evidence"] = ag.evidence_spans(payload)
                     payload["readings"] = structured.readings(intent)
                     payload["dialogue"] = dialogue.payload(intent, self._products(intent))
+                if free_talk.enabled():
+                    # the fixed instructions stay as they are; the rule travels with the dates
+                    payload["when"] = dict(when.view(" ".join(x["content"] for x in payload["sources"] if x["kind"] == "user_text")),
+                                           rule=WHEN_RULE)
                 raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
                                  ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
@@ -1027,6 +1037,8 @@ class GraphEngine:
         self._replace_named(intent, parsed["wishes"], impression_keys)
         parsed["aliases"] = aliases
         it.merge_parse(intent, parsed, turn_tag)
+        if free_talk.enabled():  # final app: "다음주" counted from today becomes the season to dress for
+            when.add_season(intent, sources, turn_tag)
         intent["warnings"] = (intent["warnings"] + warnings)[-50:]
         kept = {w["key"] for w in kept_wishes}
         if study:

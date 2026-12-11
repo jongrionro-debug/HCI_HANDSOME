@@ -113,4 +113,28 @@ def check(message: Any, data: dict[str, Any], words: set[str]) -> str | None:
     for word in words:
         if word in text and word not in allowed:
             return None  # a colour, fit or style no shown product (or the user) has
+    if not named_ok(text, data.get("products", []) + data.get("shortlist", []), words):
+        return None
     return text
+
+
+def named_ok(text: str, products: list[dict[str, Any]], words: set[str]) -> bool:
+    """A product named by its brand may only be given its own facts: "르바의 차콜 코트" fails when that 르바 coat
+    is cream, even if another shown product is charcoal. The claim runs from the brand to the next brand, comma or
+    sentence end."""
+    own: dict[str, str] = {}
+    for p in products:
+        brand = (p.get("brand") or "").strip()
+        if len(brand) >= 2:
+            facts = " ".join(v for vals in (p.get("facts") or {}).values() for v in vals)
+            own[brand] = " ".join(filter(None, [own.get(brand), facts, p.get("title") or ""]))
+    if not own:
+        return True
+    hits = sorted((m.start(), m.end(), b) for b in own for m in re.finditer(re.escape(b), text))
+    for i, (start, end, brand) in enumerate(hits):
+        stop = hits[i + 1][0] if i + 1 < len(hits) else len(text)
+        cut = re.search(r"[.!?,]", text[end:stop])
+        claim = text[end:end + cut.start()] if cut else text[end:stop]
+        if any(w in claim and w not in own[brand] for w in words):
+            return False
+    return True

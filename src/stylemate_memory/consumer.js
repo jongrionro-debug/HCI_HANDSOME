@@ -32,7 +32,7 @@ const questionLabel = text => /unconfirmed_hypothesis|\[q\d+\]|"(?:garment_type|
   ? "확인 중인 해석이 이번 요청에 맞나요? 글로 보완하거나 건너뛸 수 있어요."
   : text;
 
-export function mountConsumer(root, adapter, { fixture = false, scenarios = {} } = {}) {
+export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, openHome = false } = {}) {
   let state = null;
   let busy = false;
   let panel = null;
@@ -98,6 +98,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let silentPanel = false;
   let trayOpen = null;  // shortlist item shown large
   let wrapOpen = false;  // chat [마치기] sheet
+  // Final app: what the user does while LUMI is still working waits here and goes out, in order, once it is free.
+  let queue = [];  // [{action} | {text}]
+  const appBusy = () => busy || state?.operation === "running" || Boolean(talkWaiting);
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
   let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
   let askTyping = null;  // {key, text}: the "직접 입력" field open in a question card
@@ -132,7 +135,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   const comparison = () => ({ round: uniqueRef("round"), set: uniqueRef("candidate_set") });
   const isOpen = () => state?.request?.status === "open";
   const disabled = () => busy || Boolean(uncertain) || state?.operation === "running";
-  const canFeedback = () => isOpen() && !disabled() && state.operation !== "interpretation_pending";
+  const canFeedback = () => isOpen() && (app() ? !uncertain : !disabled()) && state.operation !== "interpretation_pending";
   // ADR 0013 graph engine: 8-card multi-select grid with product-level "별로".
   const graphMode = () => Boolean(state?.graph) && isOpen();
   const chatMode = () => state?.ui === "chat" && state?.engine === "graph";
@@ -604,7 +607,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
       startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelEditValue, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
-      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, arriving, waitSince, homeIntro,
+      pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, queued: queue, arriving, waitSince, homeIntro,
       preLog: preLog && preLog.requestId === state?.request?.id ? preLog.messages : null,
       preHide: preLog && preLog.requestId === state?.request?.id ? preLog.hide : null, hypAxis: () => hypAxis, askTyping: () => askTyping, rewindDraft: () => rewindDraft, sideTab: () => sideTab, trayAll: () => trayAll,
       overlays: () => `${wrapOpen && isOpen() ? chatWrap(chatCtx()) : ""}${wrapMarkup()}${trayOpen && !finalPreview ? trayDetail(chatCtx()) : ""}` };
@@ -790,12 +793,21 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       const same = quiet && lastPollSignature === signature(next) && !localError;
       updateState(next); localError = null;
       if (!same) render();  // a poll with nothing new must not redraw (images and bubbles would flicker)
-      schedulePoll();
+      schedulePoll(); setTimeout(drain, 0);
     } catch {
       if (disposed || sequence !== readSequence || marker !== generation) return;
       localError = { local: true, message: "화면을 불러오지 못했어요. 작성한 내용은 그대로예요. 최신 화면 확인을 다시 눌러주세요." };
       render();
     }
+  }
+  async function drain() {
+    if (disposed || !queue.length || appBusy() || uncertain || !isOpen()) { if (!isOpen()) queue = []; return; }
+    const item = queue.shift();
+    if (item.text !== undefined) {
+      const d = draft(); const kept = d.text; d.text = item.text; d.version += 1;
+      await submitFeedback({ talk: true });
+      if (kept && !d.text) { d.text = kept; d.version += 1; render(); }
+    } else await send(item.action);
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
@@ -805,6 +817,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     }
   }
   async function send(action, { command = null, submitted = null } = {}) {
+    if (app() && !command && action && isOpen() && action.op !== "start_request" && (busy || (state?.operation === "running" && action.op !== "end_request"))) {
+      queue.push({ action: clone(action) }); render(); return { outcome: "queued" };
+    }
     if (busy || (uncertain && !command)) return null;
     const id = requestId();
     const previousFocus = root.contains(document.activeElement) ? document.activeElement?.id : null;
@@ -847,7 +862,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     } finally {
       busy = false;
       if (state?.operation !== "running") silentPanel = false;
-      render(); schedulePoll();
+      render(); schedulePoll(); setTimeout(drain, 0);
       if (document.activeElement === document.body) {
         const target = previousFocus ? document.getElementById(previousFocus) : root.querySelector(".review input, .review button, #free-text, #workspace");
         target?.focus({ preventScroll: true });
@@ -931,7 +946,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
           d.version += 1; render(); root.querySelector("#free-text")?.focus();
         }
         break;
-      case "home": homeIntro = true; clearTimeout(homeIntroTimer); homeIntroTimer = null; pre = null; home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping"; await transition(render); root.querySelector("#home-text")?.focus(); break;
+      case "home": goHome(); await transition(render); root.querySelector("#home-text")?.focus(); break;
       case "home-gender": home.gender = b.dataset.gender; storeGender(home.gender); render(); root.querySelector("#home-text")?.focus(); break;
       case "home-example": home.text = b.dataset.text; await homeSubmit(); break;
       case "scope-garment": if (pre) { pre.garment = b.dataset.garment; await maybeStart(); } break;
@@ -1098,8 +1113,13 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "wrap-cancel": wrapOpen = false; render(); break;
       case "wrap-end": {  // ADR 0024: closes the conversation, nothing is saved
+        queue = [];
         const result = await send({ op: "end_request" });
-        if (result && result.outcome !== "rejected") { wrapOpen = false; render(); focusMain(); }
+        if (result && result.outcome !== "rejected") {
+          wrapOpen = false;
+          if (app()) { goHome(); await transition(render); root.querySelector("#home-text")?.focus(); }
+          else { render(); focusMain(); }
+        }
         break;
       }
       case "rewind-back": rewindDraft = { id: b.dataset.entry, mode: "back", text: "" }; render(); root.querySelector('[data-action="rewind-go"]')?.focus(); break;
@@ -1290,7 +1310,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     const form = event.target.closest("form[data-form]");
     if (!form) return;
     event.preventDefault();
-    if (busy || uncertain) return;
+    if ((busy && !(app() && form.dataset.form === "feedback")) || uncertain) return;
     if (form.dataset.form === "start" && chatMode() && startMode === "shopping") {
       // Phase 3: gender and garment only; the request starts with the user's first words (the occasion).
       chatPendingStart = { gender: startGender, garment: form.querySelector("#target").value, text: "" };
@@ -1355,18 +1375,25 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     }
     if (form.dataset.form === "feedback" && canFeedback()) { await submitFeedback({ talk: true }); return; }
   }
+  function goHome() {
+    homeIntro = true; clearTimeout(homeIntroTimer); homeIntroTimer = null; pre = null; queue = []; wrapOpen = false;
+    home.text = ""; home.gender = knownGender() || ""; drawerOpen = false; panel = "start"; startMode = "shopping";
+  }
   async function submitFeedback({ talk }) {
     {
       if (talk && app() && adapter.talk) {
         // A question that changes nothing ("주말 카페엔 뭘 입지?") gets an answer without new cards; an open
         // question card stays open for later.
         const d = draft(), text = (d.text ?? "").trim();
+        if (text && appBusy() && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+          queue.push({ text }); d.text = ""; d.version += 1; render(); scrollThreadEnd(); return;
+        }
         if (text && isQuestion(text) && !directSearch(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
-          talkWaiting = text; d.text = ""; d.version += 1; busy = true; render(); scrollThreadEnd();
+          talkWaiting = text; d.text = ""; d.version += 1; render(); scrollThreadEnd();
           let r = null;
           try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
-          busy = false; talkWaiting = null;
-          if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); return; }
+          talkWaiting = null;
+          if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); setTimeout(drain, 0); return; }
           d.text = text; d.version += 1;  // a change of what to look for: the usual turn
         }
       }
@@ -1575,7 +1602,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   Object.entries(listeners).forEach(([name, handler]) => root.addEventListener(name, handler));
   window.addEventListener("blur", cancelDrag);
   render();
-  const ready = refresh(null);
+  const ready = refresh(null).then(() => {
+    if (openHome && app() && state?.request) { panel = "start"; startMode = "shopping"; home.gender = home.gender || knownGender() || ""; render(); }
+  });
   return { ready, refresh, destroy() { disposed = true; cancelDrag(); clearTimeout(pollTimer); window.removeEventListener("blur", cancelDrag); Object.entries(listeners).forEach(([name, handler]) => root.removeEventListener(name, handler)); } };
 }
 

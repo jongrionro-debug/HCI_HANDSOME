@@ -29,6 +29,25 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(reply.check("가" * 200, DATA, self.words))
         self.assertIsNone(reply.check(None, DATA, self.words))
 
+    def test_a_named_product_only_gets_its_own_colour(self):
+        data = {"user_said": "코트 보여줘", "preferences": [], "shortlist": [],
+                "products": [{"brand": "르바", "title": "울 롱 코트", "facts": {"Color": ["화이트"]}},
+                             {"brand": "마뗑킴", "title": "울 코트", "facts": {"Color": ["차콜"]}}]}
+        self.assertIsNone(reply.check("르바의 차콜 울 롱 코트가 단정해요.", data, self.words))
+        self.assertEqual(reply.check("르바의 화이트 코트와 마뗑킴의 차콜 코트를 골랐어요.", data, self.words),
+                         "르바의 화이트 코트와 마뗑킴의 차콜 코트를 골랐어요.")
+
+
+class WhenTests(unittest.TestCase):
+    def test_time_words_count_from_today_into_a_korean_season(self):
+        from datetime import date
+        from stylemate_memory.graph import when
+        today = date(2026, 12, 11)
+        self.assertEqual(when.hints("다음주 데이트", today), [{"quote": "다음주", "date": "2026-12-18", "season": "겨울"}])
+        self.assertEqual(when.hints("3월 초 졸업식", today)[0]["season"], "봄")
+        self.assertEqual(when.hints("두 달 뒤 여행", today)[0]["date"], "2027-02-11")
+        self.assertEqual(when.hints("6월에 입을 셔츠", today)[0]["season"], "여름")
+
 
 class TalkRoutingTests(unittest.TestCase):
     def test_explicit_search_skips_the_classifier_but_advice_keeps_it(self):

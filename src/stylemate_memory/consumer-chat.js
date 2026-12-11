@@ -97,6 +97,16 @@ const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 �
 const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "하의"], ["Skirt", "스커트"]];
 const SCOPE_GENDERS = [["women", "여성"], ["men", "남성"], ["any", "상관없어요"]];
 
+// What the user did while LUMI was still working: their words show at once and go out when LUMI is free.
+function queuedNote(x) {
+  const items = x.queued ?? [];
+  if (!items.length) return "";
+  const words = items.filter(q => q.text !== undefined).map(q => talkUser(x, q.text)).join("");
+  const changes = items.filter(q => q.text === undefined).length;
+  return `${words}<p class="c-queued" role="status">${changes ? `바꾼 내용 ${changes}개와 ` : ""}${words ? "이 메시지는" : ""} 지금 하던 일이 끝나면 바로 이어서 할게요.</p>`
+    .replace("개와  지금", "개는 지금");
+}
+
 function appBar(x, g) {
   const { button } = x;
   const count = (g?.shortlist ?? []).length;
@@ -106,6 +116,7 @@ function appBar(x, g) {
     <nav class="c-top-right" aria-label="패널">
       ${live && g.understanding ? button("drawer", "이해한 것", `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen && x.sideTab() === "u"}" aria-controls="c-side"`, false) : ""}
       ${live ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
+      ${g && x.isOpen() ? button("end", "대화 마치기", 'class="c-btn ghost c-end-btn"', false) : ""}
     </nav></header>`;
 }
 
@@ -194,7 +205,7 @@ export function chatWrap(x) {
   return `<div class="sheet-backdrop"><section class="sheet c-wrap" role="dialog" aria-modal="true" aria-labelledby="c-wrap-title">
     <h2 id="c-wrap-title">이번 대화 정리</h2>${recap(x, g)}
     <p class="c-hint">마치면 이 대화는 닫혀요. 내용은 저장하지 않고, 다음 대화는 처음부터 시작해요.</p>
-    <div class="c-wrap-actions">${button("wrap-cancel", "계속 보기", 'class="c-btn ghost"', false)}${button("wrap-end", "마치기", 'class="c-btn primary"', x.busy)}</div></section></div>`;
+    <div class="c-wrap-actions">${button("wrap-cancel", "계속 보기", 'class="c-btn ghost"', false)}${button("wrap-end", x.app ? "대화 마치기" : "마치기", 'class="c-btn primary"', x.busy)}</div></section></div>`;
 }
 
 function recap(x, g) {
@@ -266,7 +277,7 @@ export function chatScreen(x) {
   return `<div class="chat-ui c-workspace${app ? " c-app" : ""}${x.arriving ? " c-arrive" : ""}">${app ? appBar(x, g) : topBar(x, g)}
     <div class="c-body">
       <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
-        ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}
+        ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}${app ? queuedNote(x) : ""}
         <div class="c-status-slot">${x.statusMarkup()}</div>
         ${composer(x, g)}
       </main>
