@@ -72,6 +72,13 @@ def is_question(text: str) -> bool:
     return bool(QUESTION.search(text))
 
 
+def direct_search(text: str) -> bool:
+    """An explicit single-garment search needs no stylist/classifier model round trip."""
+    return bool(scope(text)['garment']
+                and re.search(r'추천\s*해|보여\s*(?:줘|주세요)|찾아\s*(?:줘|주세요)', text)
+                and not re.search(r'코디|스타일링|신발|가방|설명|차이|비교|분석|이유|관리|세탁|수선|방법', text))
+
+
 def check(message: Any) -> str | None:
     if not isinstance(message, str):
         return None
@@ -128,6 +135,11 @@ def handle(service: Any, body: Any) -> dict[str, Any]:
         targets = intent.get("targets") or []
         known["garment"] = known["garment"] or (targets[0].get("garment_type") if targets else None)
         known["gender"] = known["gender"] or intent.get("gender")
+    if direct_search(text):
+        plain = scope(text)
+        return {"route": "search", "message": "", "suggest": "",
+                "garment": known['garment'] or plain['garment'], "gender": known['gender'] or plain['gender']}
+    if request_id is not None:
         talks = service._graph.talks(request_id)
         entry, _ = natural_reply.latest_cards_entry(intent)
 

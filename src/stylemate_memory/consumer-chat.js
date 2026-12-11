@@ -284,7 +284,7 @@ function sidePanel(x, g) {
       ${button("side-tab", "이해한 것", `data-tab="u" role="tab" aria-selected="${tab === "u"}" class="c-tab"`, false)}
       ${button("side-tab", `후보함 <span class="c-badge">${count}</span>`, `data-tab="t" role="tab" aria-selected="${tab === "t"}" class="c-tab"`, false)}</div>` : "";
   const body = tab === "t" ? tray(x, g) : g.understanding ? understandingPanel(x, g) : understood(x, g);
-  return `<div class="c-side-card">${tabs}<div class="c-tabpane" role="tabpanel" data-tab="${tab}">${body}</div></div>`;
+  return `<div class="c-side-card ${tab === 'u' && g.understanding ? 'c-side-understanding' : ''}">${tabs}<div class="c-tabpane" role="tabpanel" data-tab="${tab}">${body}</div></div>`;
 }
 
 // New bubbles slide in once; a re-render of the same conversation never replays the animation.
@@ -433,8 +433,9 @@ function assistantReply(x, reply) {
   const applied = section('반영한 내용').map(sentence).filter(Boolean);
   const basis = section('비교 기준');
   const reasons = section('고른 이유');
-  if (reply.natural?.pending) return `<div class="c-assistant c-writing" aria-live="polite"><p class="c-reply-summary"><span class="c-dots" aria-label="LUMI가 쓰는 중"><i></i><i></i><i></i></span></p></div>`;
-  const opening = reply.natural?.text || [reply.summary, ...applied].filter(Boolean).join(' ');
+  // Cards and the checked result sentence are already ready; do not hide them behind a second writing wait.
+  const opening = reply.natural?.text || [reply.summary, ...applied].filter(Boolean).join(' ')
+    || (reply.natural?.pending ? '이런 옷은 어떠세요? 마음에 드는 옷을 골라 주세요.' : '');
   const more = [...reasons.map(r => `고른 이유 · ${r}`), ...reply.details];
   return `<div class="c-assistant">
     ${opening ? `<p class="c-reply-summary">${esc(opening)}</p>`:''}
@@ -785,8 +786,10 @@ function understandingPanel(x, g) {
   const keyword = item => (item.chip_label || item.label).replace(/^피하기:\s*/, '');
   const order = panel.feature_order ?? [];
   const rank = f => { const i = order.indexOf(f); return i < 0 ? order.length : i; };
-  const guesses = panel.items.filter(item => item.group === 'guess' && !item.panel_placed);
-  const stated = panel.items.filter(item => !guesses.includes(item));
+  const items = panel.items.filter(item => item.feature !== 'Other');
+  const guesses = items.filter(item => item.group === 'guess' && !item.panel_placed
+    && (panel.suggested_keys ?? []).includes(item.key)).slice(0, 1);
+  const stated = items.filter(item => item.group !== 'guess' || item.panel_placed);
   const editor = item => {
     if (x.panelEditor !== item.key) return '';
     const choices = item.choices ?? [];
@@ -810,7 +813,7 @@ function understandingPanel(x, g) {
           ${button('panel-editor', PEN, `data-panel-key="${esc(item.key)}" class="c-condition-icon" aria-label="${esc(word)} 수정" aria-expanded="${editing}" title="직접 수정"`, off)}
           ${button('panel-command', '×', `data-panel-key="${esc(item.key)}" data-panel-op="remove" class="c-condition-icon" aria-label="${esc(word)} 삭제" title="삭제"`, off)}
         </span></div>
-      ${guess ? `<div class="c-condition-note"><span>이런 취향일까요?</span>${button('guess-yes', '맞아요',
+      ${guess ? `<div class="c-condition-note">${button('guess-yes', '맞아요',
         `data-panel-key="${esc(item.key)}" data-confirm="${Boolean(item.can_confirm)}" data-yes="${item.polarity === 'avoid' ? 'optional_avoid' : 'optional_prefer'}" class="c-guess-confirm"`, off)}</div>`
         : ''}
       ${editor(item)}</div>`;
@@ -827,18 +830,18 @@ function understandingPanel(x, g) {
         <span class="c-ftile-h">${esc(row.label)}${row.items.some(item => item.verification_pending) ? '<span class="c-feature-status">상품 확인 필요</span>' : ''}</span>
         <div class="c-feature-values">${row.items.map(item => value(item, guess)).join('')}</div></div>`).join('');
   };
-  const section = (kind, title, items, empty, guess = false) => `<section class="c-preference-group" data-preference="${kind}" aria-label="${title}">
-    <h3>${title}</h3><div class="c-ftiles">${items.length ? tiles(items, kind === 'avoid', guess) : `<p class="c-empty-note">${empty}</p>`}</div></section>`;
+  const section = (kind, title, items, empty, guess = false) => `<section class="c-preference-group ${items.length ? '' : 'is-empty'}" data-preference="${kind}" aria-label="${title}">
+    <h3>${title}</h3>${items.length ? `<div class="c-ftiles">${tiles(items, kind === 'avoid', guess)}</div>` : `<span class="c-empty-note">${empty}</span>`}</section>`;
   const pending = Boolean(panel.search_pending);
   return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && off)}" aria-labelledby="c-understanding-title">
     <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
     <div id="c-understanding-content">
       ${section('prefer', '원하는 것', stated.filter(item => item.polarity !== 'avoid'), '원하는 취향을 알려 주세요.')}
-      ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '피하고 싶은 조건은 아직 없어요.')}
+      ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '아직 없어요')}
       ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
     </div>
-    ${pending ? `<div class="c-panel-search"><p role="status">바꾼 조건으로 다시 찾아볼까요?</p>
-      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off || Boolean(x.panelEditor))}</div>` : ''}
+    <div class="c-panel-search"><p role="status">${pending ? '바꾼 조건을 새 추천에 반영해요' : '조건을 바꾸면 여기에서 다시 찾을 수 있어요'}</p>
+      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off || !pending || Boolean(x.panelEditor))}</div>
   </section>`;
 }
 

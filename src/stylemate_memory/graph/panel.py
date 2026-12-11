@@ -580,15 +580,17 @@ def _groups(intent, registry):
     return [row for _,row in sorted(result,key=lambda r:r[0])]
 
 
-# Panel rows (2026-12-11): every chip sits on one feature row, in this fixed order. A chip that names no
-# dictionary feature goes to 외형 (visual) or 그 밖의 요구. Presentation only: nothing here changes a preference.
+# Every visible chip names a clothing feature. Other is an internal classification fallback filtered out by
+# view(); it is never an extra-requirement box. Presentation never changes a preference or confirms a guess.
 FEATURE_ORDER = ('Type', 'Style', 'Color', 'Tone', 'Fit', 'Length', 'Fabric', 'Texture', 'Pattern', 'Detail', 'Weight',
                  'Brand', 'Look', 'Other')
 FEATURE_LABELS = {'Style': '스타일·분위기', 'Look': '외형', 'Other': '그 밖의 요구'}
 FAMILY_FEATURES = {'body_length': 'Length', 'sleeve_length': 'Length', 'tone': 'Tone', 'surface': 'Texture',
                    'fur_amount': 'Texture', 'fur_look': 'Texture', 'mood_blend': 'Style', 'ornamentation': 'Detail'}
 DIMENSION_FEATURES = {'sleeve_length': 'Length', 'body_length': 'Length', 'fabric_opacity': 'Fabric',
-                      'fabric_structure': 'Fabric', 'neckline': 'Detail', 'reference_mood': 'Style'}
+                      'fabric_structure': 'Fabric', 'neckline': 'Detail', 'reference_mood': 'Style',
+                      'logo_size': 'Detail', 'button_size': 'Detail', 'button_visibility': 'Detail',
+                      'comfort': 'Look', 'breathability': 'Fabric', 'stretch': 'Fabric'}
 
 
 def _feature(row, item, meaning):
@@ -609,6 +611,13 @@ def _feature(row, item, meaning):
         return 'Style'
     if row['kind'] == 'visual':
         return 'Look'
+    if dimension.startswith('unresolved:'):
+        text = item.get('quote') or item.get('summary') or ''
+        for feature, words in (('Length', r'소매|기장'), ('Detail', r'단추|지퍼|주머니|목선|넥라인|로고'),
+                               ('Fabric', r'안감|비침|통기|신축|소재|원단'), ('Texture', r'보풀|털|광택'),
+                               ('Fit', r'핏'), ('Color', r'색상|색감'), ('Tone', r'톤'), ('Weight', r'두께')):
+            if re.search(words, text):
+                return feature
     return 'Other'
 
 
@@ -625,7 +634,22 @@ def _find_group(intent, key, registry):
 
 
 def view(intent: dict[str, Any], registry) -> dict[str, Any]:
-    rows = _groups(preview(intent, registry), registry)
+    rows = [r for r in _groups(preview(intent, registry), registry) if r['feature'] != 'Other']
+    # The panel is not another questionnaire. Context-derived guesses and competing readings of one axis
+    # stay internal. Offer at most one concrete reading grounded in the user's words/photos, and do not repeat
+    # the same axis that the conversation is already asking about. No hypothesis is implicitly confirmed.
+    guesses = [r for r in rows if r['group'] == 'guess' and not r.get('panel_placed')]
+    counts = {}
+    for row in guesses:
+        pair = (row.get('target_id'), row['feature'])
+        counts[pair] = counts.get(pair, 0) + 1
+    ask = intent.get('ask') or {}
+    useful = [r for r in guesses if r.get('source') != 'situation' and r.get('quote')
+              and counts[(r.get('target_id'), r['feature'])] == 1
+              and not (ask.get('axis') == r.get('axis') and ask.get('target_id') == r.get('target_id'))]
+    priorities = {'common_pi': 0, 'siglip_style': 1, 'text': 2, 'siglip_feeling': 3}
+    useful.sort(key=lambda r: priorities.get(r.get('source'), 4))
     return {'version': conditions.DESIGN_VERSION, 'items': rows, 'feature_order': list(FEATURE_ORDER), 'dirty': False,
             'draft_count': 0, 'interaction':'silent_next_turn',
+            'suggested_keys': [r['key'] for r in useful[:1]],
             'search_pending': bool(intent.get('panel_search_pending'))}

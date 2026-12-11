@@ -397,7 +397,26 @@ class UnifiedChipTests(unittest.TestCase):
         self.intent['requirements']=[{'id':f'req-{n}','active':True,'target_id':'top','dimension':'other',
             'quote':text,'summary':text,'status':'pending','verification':'conversation','polarity':'prefer'}
             for n,text in enumerate(['오늘 만날 사람에게 좋은 인상을 주고 싶어요','집에 가지고 있는 옷과 같이 입고 싶어요'])]
-        self.assertEqual(len(self.rows()),2)
+        before=deepcopy(self.intent)
+        self.assertEqual(len(panel._groups(self.intent,self.registry)),2)  # retain distinct context/evidence internally
+        self.assertEqual(self.rows(),[])  # context is not an editable clothing quality
+        self.assertEqual(self.intent,before)
+
+    def test_panel_offers_one_grounded_guess_and_skips_context_and_competing_alternatives(self):
+        for value in ('Dark','Medium','Light'):
+            prefs.suppose(self.intent['preferences'],target_id='top',axis='Tone',values=[value],
+                          source='situation',quote='면접',turn=2)
+        hid=prefs.suppose(self.intent['preferences'],target_id='top',axis='Fit',values=['Slim'],
+                          source='text',quote='깔끔한 실루엣',turn=2)
+        before=deepcopy(self.intent)
+        self.assertEqual(panel.view(self.intent,self.registry)['suggested_keys'],['state:'+hid])
+        self.assertEqual(self.intent,before)
+        self.intent['ask']={'axis':'Fit','target_id':'top'}
+        self.assertEqual(panel.view(self.intent,self.registry)['suggested_keys'],[])
+        self.intent['ask']=None
+        prefs.suppose(self.intent['preferences'],target_id='top',axis='Fit',values=['Regular'],
+                      source='text',quote='깔끔한 실루엣',turn=2)
+        self.assertEqual(panel.view(self.intent,self.registry)['suggested_keys'],[])
 
     def test_appearance_unknown_is_preserved_in_a_single_visual_request_chip(self):
         prefs.say_feeling(self.intent['preferences'],target_id='top',text='작은 로고',quote='작은 로고',

@@ -1352,7 +1352,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         // A question that changes nothing ("주말 카페엔 뭘 입지?") gets an answer without new cards; an open
         // question card stays open for later.
         const d = draft(), text = (d.text ?? "").trim();
-        if (text && isQuestion(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+        if (text && isQuestion(text) && !directSearch(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
           talkWaiting = text; d.text = ""; d.version += 1; busy = true; render(); scrollThreadEnd();
           let r = null;
           try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
@@ -1380,6 +1380,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     const w = WOMEN.test(text), m = MEN.test(text);
     return { garment: found.length === 1 ? found[0] : null, gender: w && !m ? "women" : m && !w ? "men" : null };
   }
+  function directSearch(text) {
+    return Boolean(scopeOf(text).garment && /추천\s*해|보여\s*(?:줘|주세요)|찾아\s*(?:줘|주세요)/.test(text)
+      && !/코디|스타일링|신발|가방|설명|차이|비교|분석|이유|관리|세탁|수선|방법/.test(text));
+  }
   const knownGender = () => { try { return localStorage.getItem("lumi.gender"); } catch { return null; } };  // null: never chosen
   const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   function transition(update) {
@@ -1399,7 +1403,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   async function routePre(text, ask) {
     if (!pre) return;
-    if (ask && isQuestion(text) && adapter.talk) {
+    if (ask && isQuestion(text) && !directSearch(text) && adapter.talk) {
       pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
       const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
       let r = null;

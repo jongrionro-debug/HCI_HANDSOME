@@ -151,7 +151,8 @@ class GraphBridge:
             key = f"{raw}:{version}:{sorted((t['target_id'], t['garment_type']) for t in self._targets)}"
             if key in self._cache:
                 return self._cache[key]
-            records = catalog.export_records()
+            garments = {t['garment_type'] for t in self._targets}
+            records = [r for r in catalog.export_records() if r['garment_type'] in garments]
             ids = [r["product_id"] for r in records]
             images = [i["image_id"] for r in records for i in r["images"][:1] if i["kind"] == "local"]
             # current_versions accepts at most 256 IDs per call; real catalogs are larger (ADR 0014).

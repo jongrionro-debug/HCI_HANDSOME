@@ -3,7 +3,7 @@ import os
 import time
 import unittest
 
-from stylemate_memory.graph import reply
+from stylemate_memory.graph import reply, talk
 from stylemate_memory.graph.engine import graph_available
 from stylemate_memory.registry import load_registry
 from tests.test_agent import AgentGateway, AgentHarness
@@ -28,6 +28,23 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(reply.check("말씀하신 니트로 골라 봤어요.", DATA, self.words))
         self.assertIsNone(reply.check("가" * 200, DATA, self.words))
         self.assertIsNone(reply.check(None, DATA, self.words))
+
+
+class TalkRoutingTests(unittest.TestCase):
+    def test_explicit_search_skips_the_classifier_but_advice_keeps_it(self):
+        for text in ('여성 니트 추천해줘','면접에 어울리는 재킷 추천해 주세요','이런 스커트 보여줘'):
+            self.assertTrue(talk.direct_search(text),text)
+        for text in ('니트 코디 추천해줘','니트와 어울리는 바지 추천해줘','니트 관리 방법 알려줘','뭐 입을까?'):
+            self.assertFalse(talk.direct_search(text),text)
+
+    def test_search_route_does_not_submit_a_model_job_or_modify_a_conversation(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        service=SimpleNamespace(_graph=object(),_models=Mock())
+        with patch.dict(os.environ,{'LUMI_APP':'on'}):
+            result=talk.handle(service,{'request_id':None,'text':'여성 니트 추천해줘'})
+        self.assertEqual((result['route'],result['garment'],result['gender']),('search','Top','women'))
+        service._models.submit.assert_not_called()
 
 
 class ReplyGateway(AgentGateway):

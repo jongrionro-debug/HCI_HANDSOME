@@ -23,6 +23,7 @@ try {
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const classifierCalls=[];page.on('request',r=>{if(new URL(r.url()).pathname==='/api/talk')classifierCalls.push(r.url());});
   let requestId;
   const state=async()=>{
     if(!requestId) {
@@ -40,16 +41,19 @@ try {
   const say=async(text)=>{await page.fill('#free-text',text);await page.press('#free-text','Enter');await settle();};
   await page.goto(url);
   await page.click('[data-action="home-gender"][data-gender="women"]');
-  await page.fill('#home-text','니트 캐주얼하게');await page.press('#home-text','Enter');await settle();
+  await page.fill('#home-text','니트 캐주얼하게 추천해줘');await page.press('#home-text','Enter');await settle();
   for(let i=0;i<8 && await page.locator('.c-ask.is-live').count();i++){
     await page.locator('.c-ask.is-live [data-choice="skip"]').click();await settle();
   }
   assert.equal((await state()).lumi_app,true);
   assert.equal((await state()).graph.condition,'L2','final LUMI defaults to L2 without a separate condition setting');
   assert.ok((await state()).graph.understanding);
+  assert.equal(classifierCalls.length,0,'an explicit opening search does not wait for the talk classifier');
   const panel=page.locator('.c-understanding');
   const condition=word=>panel.locator('.c-condition').filter({has:page.locator('.c-val',{hasText:word})}).first();
   assert.equal(await panel.locator('.c-intent-detail, [data-action="panel-detail"]').count(),0);
+  assert.equal(await panel.locator('[data-action="panel-search"]').isVisible(),true,'search button is present before editing');
+  assert.equal(await panel.locator('[data-action="panel-search"]').isDisabled(),true);
   await say('선택한 옷과 비슷한 옷을 더 보여줘');
   assert.ok(!/추가 요구|선택한 옷과 비슷한 옷을 더 보여줘/.test(await panel.innerText()),'navigation is not a clothing preference');
   const before=await state();
@@ -70,6 +74,8 @@ try {
   const searched=await state();
   assert.notEqual(searched.graph.set_id,before.graph.set_id);
   assert.equal(searched.graph.understanding.search_pending,false);
+  assert.equal(await panel.locator('[data-action="panel-search"]').isVisible(),true);
+  assert.equal(await panel.locator('[data-action="panel-search"]').isDisabled(),true);
   assert.ok(searched.graph.chat.find(e=>e.set_id===searched.graph.set_id).cards.every(c=>c.facts.Style.includes('Minimal')));
   assert.equal(await page.inputValue('#free-text'),'작성 중인 대화','applying panel changes preserves the composer draft');
   await page.fill('#free-text','');
@@ -97,8 +103,34 @@ try {
   assert.equal(await panel.isVisible(),true,'cancel keeps the panel open');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   await page.screenshot({path:join(captures,'mobile.png'),fullPage:true});
+  // A crowded state reproduces a long panel without creating fake preferences in the real HTTP/SQLite session.
+  const stress=await browser.newPage({viewport:{width:390,height:700},reducedMotion:'reduce'});
+  await stress.goto(url);
+  const stressState=structuredClone(searched);
+  const template=stressState.graph.understanding.items.find(i=>i.group!=='guess');
+  stressState.graph.understanding.items=Array.from({length:24},(_,i)=>({...template,key:'dense-'+i,chip_label:'취향 '+i}));
+  stressState.graph.understanding.items.push({...template,key:'other',feature:'Other',feature_label:'그 밖의 요구',chip_label:'좋은 인상을 주고 싶어요'});
+  stressState.graph.understanding.search_pending=true;
+  await stress.evaluate(async data=>{
+    const {mountConsumer}=await import('/consumer.js');
+    const root=document.createElement('div');document.body.replaceChildren(root);
+    const view=mountConsumer(root,{state:async()=>structuredClone(data),command:async()=>{throw Error('display-only fixture');}});
+    await view.ready;
+  },stressState);
+  const footer=stress.locator('.c-panel-search');
+  await stress.click('[data-action="drawer"]');
+  assert.ok(!(await stress.locator('.c-understanding').innerText()).includes('그 밖의 요구'));
+  assert.ok(await stress.locator('.c-understanding .is-guess .c-condition').count()<=1);
+  const footerBox=await footer.boundingBox();
+  assert.ok(footerBox.y>=0 && footerBox.y+footerBox.height<=700,'button remains on screen with a long panel');
+  const heights=await stress.locator('.c-condition-row').evaluateAll(els=>els.map(e=>e.getBoundingClientRect().height));
+  assert.ok(heights.every(h=>h<=40),'conditions use compact rows');
+  await stress.locator('#c-understanding-content').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  assert.ok(Math.abs((await footer.boundingBox()).y-footerBox.y)<1,'only the conditions scroll, not the action button');
+  await stress.screenshot({path:join(captures,'mobile-long-panel.png'),fullPage:true});
+  await stress.close();
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ok:true,captures,checks:['final-app','navigation-filter','direct-edit-delete','no-auto-repick','explicit-search','draft-preserved','equal-width','mobile-keyboard']}));
+  console.log(JSON.stringify({ok:true,captures,checks:['final-app','search-fast-path','navigation-filter','direct-edit-delete','no-auto-repick','explicit-search','draft-preserved','compact-rows','fixed-action','mobile-keyboard']}));
 } finally {
   await browser?.close();
   backend.stdin.write(JSON.stringify({op:'close'})+'\n');backend.stdin.end();
