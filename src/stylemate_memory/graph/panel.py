@@ -649,6 +649,18 @@ def _words(text: str) -> str:
     return re.sub(r'^피하기:\s*|\s*(피하기|빼고|싫어요?)$', '', str(text or '')).strip()
 
 
+def _same_words(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same feature and labels that start the same way (5+ letters, spaces ignored). One sentence can hold two
+    needs ("목까지 올라오고 단추도"), so a shared quote alone is not enough."""
+    if a.get('feature') != b.get('feature'):
+        return False
+    x, y = (re.sub(r"\s+", "", r.get('label') or '') for r in (a, b))
+    n = 0
+    while n < min(len(x), len(y)) and x[n] == y[n]:
+        n += 1
+    return n >= 5
+
+
 def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Final LUMI panel (2026-12-11): what reads as noise to a shopper is folded away, never lost.
     - a raw sentence the system could not read yet ("좀 더 색감 있는걸로", unverified) is not shown;
@@ -669,10 +681,14 @@ def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         host = next((r for r in same if words and words in _words(r.get('chip_label') or r.get('label'))), None)
         host = host or next((r for r in same for noun in AXIS_NOUNS
                              if noun in words and noun in _words(r.get('chip_label') or r.get('label'))), None)
+        # two free readings of the same words ("목 끝까지 올라온 넥" / "목 끝까지 올라오는 넥라인") are one row
+        host = host or next((r for r in keep if r.get('axis') is None and r.get('group') != 'guess'
+                             and r['polarity'] == row['polarity'] and _same_words(r, row)), None)
         if host is None:
             row['chip_label'] = ('피하기: ' if row['polarity'] == 'avoid' else '') + words if words else row.get('chip_label')
             keep.append(row)
         else:
+            host['required'] = bool(host.get('required') or row.get('required'))
             host['member_keys'] = list(dict.fromkeys([*host.get('member_keys', [host['key']]), *row.get('member_keys', [row['key']])]))
             host.setdefault('quotes', [])
             for quote in row.get('quotes') or []:

@@ -744,6 +744,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     if (next.graph && next.operation === "running" && !next.cards.length) ghostCards = state?.cards?.length ? state.cards : ghostCards;
     else ghostCards = null;
     state = next;
+    patchQueued();
     if (!busy && state.operation !== "running") silentPanel = false;
     if (previousRequest !== requestId()) { understandingCollapsed = false; shortlistOpen = false; drawerOpen = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
     if (state.graph) {
@@ -800,6 +801,22 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       render();
     }
   }
+  // A panel change made while LUMI works shows at once; the server gets it when LUMI is free.
+  function patchQueued() {
+    const items = state?.graph?.understanding?.items;
+    if (!items) return;
+    for (const { action: a } of queue) {
+      if (a?.op !== "adjust_intent" || a.action !== "panel_edit") continue;
+      const i = items.findIndex(x => x.key === a.key || (x.member_keys ?? []).includes(a.key));
+      if (i < 0) continue;
+      const item = items[i], op = a.edit?.operation;
+      if (op === "remove") { items.splice(i, 1); continue; }
+      if (op === "place") { item.required = a.edit.value.startsWith("required"); item.polarity = a.edit.value.endsWith("avoid") ? "avoid" : "prefer"; }
+      if ((op === "place" || op === "confirm") && item.group === "guess") item.group = "stated";
+      item.queued = true;
+    }
+    if (queue.some(q => q.action?.action === "panel_edit")) state.graph.understanding.search_pending = true;
+  }
   async function drain() {
     if (disposed || !queue.length || appBusy() || uncertain || !isOpen()) { if (!isOpen()) queue = []; return; }
     const item = queue.shift();
@@ -818,7 +835,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   }
   async function send(action, { command = null, submitted = null } = {}) {
     if (app() && !command && action && isOpen() && action.op !== "start_request" && (busy || (state?.operation === "running" && action.op !== "end_request"))) {
-      queue.push({ action: clone(action) }); render(); return { outcome: "queued" };
+      queue.push({ action: clone(action) }); patchQueued(); panelEditor = null; panelEditValue = null; render(); return { outcome: "queued" };
     }
     if (busy || (uncertain && !command)) return null;
     const id = requestId();
@@ -1089,7 +1106,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
         for (const key of b.dataset.keys.split(" ").filter(Boolean)) {
           const item = state.graph?.understanding?.items?.find(i => i.key === key);
           if (!item || Boolean(item.required) === on) continue;
-          await placePanelItem(key, placement); await settle();
+          const r = await placePanelItem(key, placement);
+          if (r?.outcome !== "queued") await settle();  // a queued change already shows; nothing to wait for
         }
         break;
       }
@@ -1559,7 +1577,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   async function placePanelItem(key, placement) {
     if(!canFeedback() || !INTENT_PLACEMENTS.some(p=>p.key===placement))return;
     panelDetails=null;panelEditor=null;
-    await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
+    return send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
   }
   // Structured chips move atomically between direction/importance cells; legacy panel actions remain separate.
   const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },

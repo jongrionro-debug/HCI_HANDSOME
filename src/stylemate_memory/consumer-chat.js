@@ -867,6 +867,7 @@ function understandingPanel(x, g) {
     <div id="c-understanding-content">
       ${(() => { const who = { women: '여성', men: '남성' }[g.gender]; const what = x.garmentLabel(g.garment ?? x.state.request?.targets?.[0]?.garment_type ?? '');
         return who || what ? `<p class="c-scope-line">${esc([who, what].filter(Boolean).join(' · '))}</p>` : ''; })()}
+      ${x.app && x.state.operation === "running" ? '<p class="c-panel-reading" role="status">방금 하신 말을 읽고 있어요. 곧 여기에 더해져요.</p>' : ""}
       ${section('prefer', '원하는 것', stated.filter(item => item.polarity !== 'avoid'), '원하는 취향을 알려 주세요.')}
       ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '아직 없어요')}
       ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
