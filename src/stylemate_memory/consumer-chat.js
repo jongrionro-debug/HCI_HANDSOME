@@ -526,7 +526,7 @@ function recCards(x, g, entry) {
     const image = card.image_url ? `<img src="${esc(card.image_url)}" alt="" loading="lazy">` : '<span class="c-noimg">사진 없음</span>';
     const badge = card.slot === "novel" ? '<span class="c-new">새로운 스타일</span>' : "";
     const frame = `${image}${badge}<span class="c-check" aria-hidden="true">✓</span>`;
-    const pic = x.app ? `<div class="c-card-img is-static">${image}${badge}</div>` : researchUi(g) && x.isOpen() ? referencePhoto(x, card, badge, entry.id) : live
+    const pic = x.app && !x.isOpen() ? `<div class="c-card-img is-static">${image}${badge}</div>` : researchUi(g) && x.isOpen() ? referencePhoto(x, card, badge, entry.id) : live
       ? `<button type="button" class="c-card-img" data-action="select" data-card="${esc(card.candidate_id)}" aria-pressed="${picked}" aria-label="${esc(card.title)} ${picked ? "선택 해제" : "선택"}" ${x.canFeedback() ? "" : "disabled"}>${frame}</button>`
       : `<div class="c-card-img is-static" data-picked="${picked}">${frame}</div>`;
     const decide = live && !researchUi(g) ? button("preview-final", "이걸로 결정할게요", `data-card="${esc(card.candidate_id)}" class="c-decide"`, !x.canFeedback()) : "";

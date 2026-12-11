@@ -895,3 +895,6 @@
 .chat-ui .c-composer { align-items: center; }
 .chat-ui .c-queued { margin: 4px 0 0; align-self: flex-end; font-size: 12px; color: var(--c-muted); }
 .chat-ui .c-home-pill[aria-pressed="true"]:hover:not(:disabled) { background: var(--c-ink); color: #fff; }
+/* 2026-12-11 (7): tapping a photo picks it to talk about; the circle shows only on hover or when picked */
+.chat-ui.c-app .c-card-img:not([aria-pressed="true"]) > .c-check { opacity: 0; transition: opacity .15s ease; }
+.chat-ui.c-app .c-card-img:hover:not(:disabled) > .c-check, .chat-ui.c-app .c-card-img:focus-visible > .c-check { opacity: 1; }
