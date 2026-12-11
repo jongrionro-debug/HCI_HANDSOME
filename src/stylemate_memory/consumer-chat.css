@@ -740,7 +740,7 @@
 .chat-ui .c-inline-edit { padding-top: 8px; border-top: 1px solid var(--c-line); }
 .chat-ui .c-panel-search { flex: 0 0 auto; display: grid; gap: 6px; padding-top: 10px; margin-top: 12px; border-top: 1px solid var(--c-line); background: var(--c-surface); }
 .chat-ui .c-panel-search p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--c-muted); }
-.chat-ui .c-side-understanding .c-panel-search .c-btn.c-wide { margin-top: 0; min-height: 38px; }
+.chat-ui .c-side-understanding .c-panel-search .c-btn.c-wide { margin-top: 0; min-height: 38px; transform: none; }
 .chat-ui .c-toggle[aria-checked="mixed"] i { background: #8f9bb3; }
 .chat-ui .c-toggle[aria-checked="mixed"] i::after { transform: translateX(5.5px); }
 .chat-ui .c-val.is-selected { background: var(--c-accent-soft); color: var(--c-accent-ink); }

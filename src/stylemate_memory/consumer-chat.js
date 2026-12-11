@@ -348,7 +348,8 @@ function compactValues(text) {
 function humanReplyText(value) {
   return String(value || '').split(/\s+\/\s+/).filter(part=>
     !(/[‘'“][^’'”]*(?:반질|번들|광택|윤기|소매|단추)[^’'”]*[’'”].*(?:미니멀|캐주얼|빈티지).*해석/.test(part)))
-    .map(part=>part.replace(/패널에서 지정하신/g,'고르신').replace(/수정 요청을 (.*?)으로 해석/g,'원하신 $1')
+    .map(part=>part.replace(/\s*[—–-]?\s*원하신 정도까지 맞추지는 못했어요[.!]?/g,'')
+      .replace(/패널에서 지정하신/g,'고르신').replace(/수정 요청을 (.*?)으로 해석/g,'원하신 $1')
       .replace(/‘[^’]+’ 표현을 (.*?)로 해석\s*·?\s*추정/g,'$1')
       .replace(/^(.*?) 느낌도 어울릴 것 같아 참고했어요\s*(?:\(추정\))?\s*$/,'$1')
       .replace(/^선택하신 옷에서 (.*?) 취향을 추정\s*$/,'$1')
@@ -362,7 +363,7 @@ function humanReplyText(value) {
 export function replyPresentation(entry) {
   const groups = new Map();
   const add = (title, text) => {
-    if (!text?.trim()) return;
+    if (!text?.trim() || text.includes('원하신 정도까지 맞추지는 못했어요')) return;
     if (!groups.has(title)) groups.set(title, []);
     if (!groups.get(title).includes(text.trim())) groups.get(title).push(text.trim());
   };
@@ -434,7 +435,7 @@ function assistantReply(x, reply) {
   const basis = section('비교 기준');
   const reasons = section('고른 이유');
   // Cards and the checked result sentence are already ready; do not hide them behind a second writing wait.
-  const opening = reply.natural?.text || [reply.summary, ...applied].filter(Boolean).join(' ')
+  const opening = humanReplyText(reply.natural?.text) || [reply.summary, ...applied].filter(Boolean).join(' ')
     || (reply.natural?.pending ? '이런 옷은 어떠세요? 마음에 드는 옷을 골라 주세요.' : '');
   const more = [...reasons.map(r => `고른 이유 · ${r}`), ...reply.details];
   return `<div class="c-assistant">
@@ -840,8 +841,8 @@ function understandingPanel(x, g) {
       ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '아직 없어요')}
       ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
     </div>
-    <div class="c-panel-search"><p role="status">${pending ? '바꾼 조건을 새 추천에 반영해요' : '조건을 바꾸면 여기에서 다시 찾을 수 있어요'}</p>
-      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off || !pending || Boolean(x.panelEditor))}</div>
+    <div class="c-panel-search"><p role="status">${pending ? '바꾼 조건을 새 추천에 반영해요' : '지금 조건으로 다른 옷을 찾아봐요'}</p>
+      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off)}</div>
   </section>`;
 }
 

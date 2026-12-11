@@ -23,6 +23,7 @@ try {
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const commands=[];page.on('request',r=>{if(new URL(r.url()).pathname==='/api/command')commands.push(r.postDataJSON().action.op);});
   const classifierCalls=[];page.on('request',r=>{if(new URL(r.url()).pathname==='/api/talk')classifierCalls.push(r.url());});
   let requestId;
   const state=async()=>{
@@ -53,7 +54,11 @@ try {
   const condition=word=>panel.locator('.c-condition').filter({has:page.locator('.c-val',{hasText:word})}).first();
   assert.equal(await panel.locator('.c-intent-detail, [data-action="panel-detail"]').count(),0);
   assert.equal(await panel.locator('[data-action="panel-search"]').isVisible(),true,'search button is present before editing');
-  assert.equal(await panel.locator('[data-action="panel-search"]').isDisabled(),true);
+  assert.equal(await panel.locator('[data-action="panel-search"]').isEnabled(),true);
+  const unchanged=await state();
+  await panel.locator('[data-action="panel-search"]').click();await settle();
+  assert.notEqual((await state()).graph.set_id,unchanged.graph.set_id,'search works without any panel edit');
+  assert.deepEqual((await state()).graph.understanding.items,unchanged.graph.understanding.items);
   await say('선택한 옷과 비슷한 옷을 더 보여줘');
   assert.ok(!/추가 요구|선택한 옷과 비슷한 옷을 더 보여줘/.test(await panel.innerText()),'navigation is not a clothing preference');
   const before=await state();
@@ -75,7 +80,7 @@ try {
   assert.notEqual(searched.graph.set_id,before.graph.set_id);
   assert.equal(searched.graph.understanding.search_pending,false);
   assert.equal(await panel.locator('[data-action="panel-search"]').isVisible(),true);
-  assert.equal(await panel.locator('[data-action="panel-search"]').isDisabled(),true);
+  assert.equal(await panel.locator('[data-action="panel-search"]').isEnabled(),true);
   assert.ok(searched.graph.chat.find(e=>e.set_id===searched.graph.set_id).cards.every(c=>c.facts.Style.includes('Minimal')));
   assert.equal(await page.inputValue('#free-text'),'작성 중인 대화','applying panel changes preserves the composer draft');
   await page.fill('#free-text','');
@@ -103,10 +108,20 @@ try {
   assert.equal(await panel.isVisible(),true,'cancel keeps the panel open');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   await page.screenshot({path:join(captures,'mobile.png'),fullPage:true});
+  await condition(/^미니멀$/).locator('[data-action="panel-editor"]').click();
+  await page.selectOption('#panel-value','Casual');
+  const commandStart=commands.length;
+  assert.equal(await panel.locator('[data-action="panel-search"]').isEnabled(),true,'editing does not disable search');
+  await panel.locator('[data-action="panel-search"]').click();await settle();
+  assert.deepEqual(commands.slice(commandStart),['adjust_intent','explore'],'search saves an open editor before retrieving');
+  assert.deepEqual((await state()).graph.understanding.items.find(i=>i.axis==='Style').values,['Casual']);
+  assert.equal(await panel.locator('.c-inline-edit').count(),0);
   // A crowded state reproduces a long panel without creating fake preferences in the real HTTP/SQLite session.
   const stress=await browser.newPage({viewport:{width:390,height:700},reducedMotion:'reduce'});
   await stress.goto(url);
   const stressState=structuredClone(searched);
+  const oldReply=stressState.graph.chat.find(e=>e.cards?.length);
+  if(oldReply)oldReply.natural={text:'다시 골랐어요 — 원하신 정도까지 맞추지는 못했어요'};
   const template=stressState.graph.understanding.items.find(i=>i.group!=='guess');
   stressState.graph.understanding.items=Array.from({length:24},(_,i)=>({...template,key:'dense-'+i,chip_label:'취향 '+i}));
   stressState.graph.understanding.items.push({...template,key:'other',feature:'Other',feature_label:'그 밖의 요구',chip_label:'좋은 인상을 주고 싶어요'});
@@ -119,6 +134,7 @@ try {
   },stressState);
   const footer=stress.locator('.c-panel-search');
   await stress.click('[data-action="drawer"]');
+  assert.ok(!(await stress.locator('.c-thread').innerText()).includes('원하신 정도까지 맞추지는 못했어요'),'old natural replies omit the removed sentence too');
   assert.ok(!(await stress.locator('.c-understanding').innerText()).includes('그 밖의 요구'));
   assert.ok(await stress.locator('.c-understanding .is-guess .c-condition').count()<=1);
   const footerBox=await footer.boundingBox();

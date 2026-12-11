@@ -1073,7 +1073,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         break;
       case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditValue = null; render(); root.querySelector('#panel-value')?.focus(); break;
       case "panel-search":
-        if (!panelEditor && state.graph?.understanding?.search_pending) await send({op:'explore'});
+        if (canFeedback()) {
+          if (panelEditor && !await savePanelEdit(root.querySelector('[data-form="panel-edit"]'))) break;
+          await send({op:'explore'});
+        }
         break;
       case "panel-command":
         await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
@@ -1301,12 +1304,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       return;
     }
     if (form.dataset.form === 'panel-edit' && canFeedback()) {
-      const value=form.querySelector('[name="value"]').value.trim();
-      if (value) {
-        const key=form.dataset.panelKey;
-        const result = await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
-        if (result && result.outcome !== 'rejected') { panelEditor=null; panelEditValue=null; render(); }
-      }
+      await savePanelEdit(form);
       return;
     }
     if (form.dataset.form === "chat-start" && chatPendingStart?.text.trim()) {
@@ -1504,6 +1502,15 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
+  }
+  async function savePanelEdit(form) {
+    if (!form || !form.reportValidity()) return false;
+    const value = form.querySelector('[name="value"]').value.trim();
+    if (!value) return false;
+    const result = await send({op:'adjust_intent',action:'panel_edit',key:form.dataset.panelKey,feature:null,edit:{operation:'replace',value}});
+    if (!result || result.outcome === 'rejected') return false;
+    await settle();
+    return canFeedback();
   }
   async function settle() {  // wait for a panel change to land before the next one
     for (let i = 0; i < 40 && ["running", "interpretation_pending"].includes(state?.operation); i += 1) {

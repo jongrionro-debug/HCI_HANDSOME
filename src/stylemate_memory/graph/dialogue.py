@@ -484,7 +484,7 @@ def reply_outline(intent, cards, requirements, changes):
             if status=='visual_estimate' and not row.get('visual_matches'):
                 add('고른 이유',title + ' — 원하신 모습과 꼭 맞는 후보는 아직 찾기 어려웠어요')
         elif status in ('unverified','partial','pending'):
-            add('반영한 내용',title + ' — 원하신 정도까지 맞추지는 못했어요')
+            continue  # Retain verification in state; do not repeat an unmet-condition disclaimer in the reply.
         elif status == 'exploring':
             add('반영한 내용','꼭 지킬 조건은 유지하며 다른 디자인을 찾아봤어요')
     if intent.get('refinement'):
