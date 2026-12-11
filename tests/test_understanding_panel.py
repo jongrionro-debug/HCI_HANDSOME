@@ -532,3 +532,22 @@ class ChipMeaningTests(unittest.TestCase):
         self.feeling('단정함과 복실함의 경계')
         self.feeling('단정함과 복실함의 경계지만 털은 없게')
         self.assertEqual(len(self.rows()),4)
+
+
+class AppChipWordTests(unittest.TestCase):
+    """Final app panel: a free chip reads as a word, and the same word from two readings is one row."""
+
+    def test_sentences_become_one_word_chip(self):
+        from stylemate_memory.graph import panel
+        rows = [dict(key='a', group='stated', label='좀 더 섹시한 느낌을 원함', chip_label='섹시했으면', axis=None,
+                     polarity='prefer', required=False, feature='Style', quotes=['섹시했으면']),
+                dict(key='b', group='stated', label='좀 더 섹시한 느낌', chip_label='좀 더 섹시한 느낌', axis=None,
+                     polarity='prefer', required=False, feature='Look', quotes=['좀 더 섹시했으면 좋겠어']),
+                dict(key='c', group='stated', label='목 끝까지 올라온 넥', chip_label='목 끝까지 올라온 넥', axis=None,
+                     polarity='prefer', required=False, feature='Look', quotes=['목이 끝까지 올라왔으면']),
+                dict(key='d', group='stated', label='목 끝까지 올라오는 넥라인', chip_label='목 끝까지 올라오는 넥라인', axis=None,
+                     polarity='prefer', required=True, feature='Look', quotes=['목이 끝까지 올라왔으면'])]
+        kept = panel._tidy(rows)
+        self.assertEqual([(r['chip_label'], r.get('member_keys')) for r in kept],
+                         [('섹시', ['a', 'b']), ('목 끝까지 올라온 넥', ['c', 'd'])])
+        self.assertTrue(kept[1]['required'])

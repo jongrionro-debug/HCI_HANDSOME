@@ -100,6 +100,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   let wrapOpen = false;  // chat [마치기] sheet
   // Final app: what the user does while LUMI is still working waits here and goes out, in order, once it is free.
   let queue = [];  // [{action} | {text}]
+  let localSaves = new Map();  // product_id -> saved?: the heart and 후보함 change at once, the server catches up
+  let autoRetry = { ref: null, count: 0, pending: false };  // "다시 읽기" happens by itself (up to 3 times) instead of a banner
   const appBusy = () => busy || state?.operation === "running" || Boolean(talkWaiting);
   let pendingEdit = null;  // {text, after}: corrected words waiting for the rewind turn to finish
   let rewindDraft = null;  // {id, mode: "back"|"edit", text}: a user bubble being taken back
@@ -230,6 +232,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     return `<div id="operation-status" class="status" data-tone="${tone}" role="status" aria-live="polite" aria-atomic="true">${esc(text)}${controls.trim() ? `<div class="actions">${controls}</div>` : ""}</div>`;
   }
   function graphStatusMarkup() {
+    if (app() && state.operation === "interpretation_pending" && state.error && autoRetry.count < 3 && !uncertain) return "";
     let text = notice;
     let tone = "";
     if (state.operation === "interpretation_pending") { text = "읽고 있어요…"; tone = "pending"; }
@@ -744,7 +747,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     if (next.graph && next.operation === "running" && !next.cards.length) ghostCards = state?.cards?.length ? state.cards : ghostCards;
     else ghostCards = null;
     state = next;
-    patchQueued();
+    patchQueued(); patchSaves(); maybeAutoRetry();
     if (!busy && state.operation !== "running") silentPanel = false;
     if (previousRequest !== requestId()) { understandingCollapsed = false; shortlistOpen = false; drawerOpen = false; panelEditor = null; panelDetails = null; generation += 1; part = null; editing = null; finalPreview = null; composerOpen = false; ghostCards = null; }
     if (state.graph) {
@@ -817,6 +820,44 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     }
     if (queue.some(q => q.action?.action === "panel_edit")) state.graph.understanding.search_pending = true;
   }
+  function saveChanges(a) {
+    if (!a) return null;
+    if (a.op === "product_action" && ["save", "unsave"].includes(a.operation)) return a.product_ids.map(id => [id, a.operation === "save"]);
+    if (a.op === "grid_feedback" && a.mode === "save") return a.selections.map(sel => [findCard(sel.candidate_id)?.product_id, true]).filter(([id]) => id);
+    if (a.op === "adjust_intent" && a.action === "shortlist_remove") return [[a.key, false]];
+    return null;
+  }
+  function findCard(id) {
+    for (const e of state?.graph?.chat ?? []) for (const c of e.cards ?? []) if (c.candidate_id === id || c.product_id === id) return c;
+    return (state?.cards ?? []).find(c => c.candidate_id === id || c.product_id === id) ?? null;
+  }
+  function patchSaves() {
+    const g = state?.graph;
+    if (!g || !localSaves.size) return;
+    const settled = !busy && state.operation !== "running" && !queue.some(q => saveChanges(q.action));
+    for (const [id, on] of [...localSaves]) {
+      const has = (g.shortlist ?? []).some(p => p.product_id === id);
+      if (has === on || settled) { if (settled) localSaves.delete(id); continue; }
+      if (!on) g.shortlist = g.shortlist.filter(p => p.product_id !== id);
+      else {
+        const c = findCard(id) ?? {};
+        g.shortlist = [...(g.shortlist ?? []), { product_id: id, target_id: c.target_id, title: c.title, brand: c.brand,
+          image_url: c.image_url, url: c.url, price_krw: c.price_krw }];
+      }
+    }
+  }
+  function maybeAutoRetry() {
+    if (!app() || state?.operation !== "interpretation_pending" || !state.error) return;
+    const ref = uniqueRef("feedback");
+    if (!ref) return;
+    if (autoRetry.ref !== ref.id) autoRetry = { ref: ref.id, count: 0, pending: false };
+    if (autoRetry.pending || autoRetry.count >= 3) return;
+    autoRetry.count += 1; autoRetry.pending = true;
+    setTimeout(async () => {
+      try { if (state?.operation === "interpretation_pending") await send({ op: "retry_extraction", feedback_ref: ref }); }
+      finally { autoRetry.pending = false; }
+    }, 400);
+  }
   async function drain() {
     if (disposed || !queue.length || appBusy() || uncertain || !isOpen()) { if (!isOpen()) queue = []; return; }
     const item = queue.shift();
@@ -835,7 +876,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   }
   async function send(action, { command = null, submitted = null } = {}) {
     if (app() && !command && action && isOpen() && action.op !== "start_request" && (busy || (state?.operation === "running" && action.op !== "end_request"))) {
-      queue.push({ action: clone(action) }); patchQueued(); panelEditor = null; panelEditValue = null; render(); return { outcome: "queued" };
+      queue.push({ action: clone(action) });
+      for (const [id, on] of saveChanges(action) ?? []) localSaves.set(id, on);
+      patchQueued(); patchSaves(); panelEditor = null; panelEditValue = null; render(); return { outcome: "queued" };
     }
     if (busy || (uncertain && !command)) return null;
     const id = requestId();
@@ -846,8 +889,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       expected: action.op === "start_request" ? null : clone(state.expected), action: clone(action),
     };
     readSequence += 1;
-    silentPanel = outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action);
-    busy = true; localError = null; notice = ""; clearTimeout(pollTimer); render();
+    silentPanel = (outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action))
+      || (app() && Boolean(saveChanges(outgoing.action)));  // storing in 후보함 shows no "옷을 고르는 중"
+    if (app()) for (const [id, on] of saveChanges(outgoing.action) ?? []) localSaves.set(id, on);
+    busy = true; localError = null; notice = ""; clearTimeout(pollTimer); patchSaves(); render();
     try {
       const result = await adapter.command(clone(outgoing));
       if (disposed) return null;

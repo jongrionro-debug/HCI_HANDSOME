@@ -649,6 +649,22 @@ def _words(text: str) -> str:
     return re.sub(r'^피하기:\s*|\s*(피하기|빼고|싫어요?)$', '', str(text or '')).strip()
 
 
+_LEAD = re.compile(r'^(?:좀\s*더|조금\s*더|약간|살짝|너무|훨씬|더|좀)\s+')
+_TAIL = re.compile(r'\s*(?:(?:한|인|스러운|스런|해\s*보이는)\s*)?(?:느낌|분위기|스타일|무드|감성|룩|옷)(?:을|를|이|가)?(?:\s*원함|\s*원해요?)?$'
+                   r'|(?:했으면|하였으면|였으면|이었으면|했으면\s*좋겠어요?|하면\s*좋겠어요?|했으면\s*해요?|해\s*보이게|하게|해요?)$')
+
+
+def _word_form(text: str) -> str:
+    """A chip reads as a word, not the user's sentence: "좀 더 섹시한 느낌" / "섹시했으면" -> "섹시"."""
+    word = str(text or '').strip()
+    for _ in range(3):
+        shorter = _TAIL.sub('', _LEAD.sub('', word)).strip()
+        if len(shorter) < 2 or shorter == word:
+            break
+        word = shorter
+    return word
+
+
 def _same_words(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """Same feature and labels that start the same way (5+ letters, spaces ignored). One sentence can hold two
     needs ("목까지 올라오고 단추도"), so a shared quote alone is not enough."""
@@ -676,14 +692,15 @@ def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if row.get('axis') is not None or row.get('group') == 'guess':
             keep.append(row)
             continue
-        words = _words(row.get('chip_label') or row.get('label'))
+        words = _word_form(_words(row.get('chip_label') or row.get('label')))
         same = [r for r in shown if r is not row and r.get('axis') is not None and r['polarity'] == row['polarity']]
         host = next((r for r in same if words and words in _words(r.get('chip_label') or r.get('label'))), None)
         host = host or next((r for r in same for noun in AXIS_NOUNS
                              if noun in words and noun in _words(r.get('chip_label') or r.get('label'))), None)
         # two free readings of the same words ("목 끝까지 올라온 넥" / "목 끝까지 올라오는 넥라인") are one row
         host = host or next((r for r in keep if r.get('axis') is None and r.get('group') != 'guess'
-                             and r['polarity'] == row['polarity'] and _same_words(r, row)), None)
+                             and r['polarity'] == row['polarity']
+                             and (_words(r.get('chip_label')) == words or _same_words(r, row))), None)
         if host is None:
             row['chip_label'] = ('피하기: ' if row['polarity'] == 'avoid' else '') + words if words else row.get('chip_label')
             keep.append(row)
