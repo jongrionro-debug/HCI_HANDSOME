@@ -147,10 +147,13 @@ with sync_playwright() as pw:
     order = [s[3]["product"], s[5]["product"], s[6]["product"]]          # as saved: ivory, pink cable, pink mohair
     pick = order.index(s[5]["product"])
     mark("고민")
-    for n, (dx, dy, pause) in zip([0, 1, 2, 0, 2, 1], [(.5, .3, 1100), (.5, .35, 1200), (.5, .3, 1300), (.45, .4, 900), (.55, .35, 900), (.5, .3, 1500)]):
-        to(items.nth(n).locator("img").first, dx, dy, 650); page.wait_for_timeout(pause)
+    for n, pause in zip([0, 2, 1], [300, 300, 350]):  # a quick back-and-forth, under 3 s in all
+        b = items.nth(n).locator("img").first.bounding_box()
+        glide(b["x"] + b["width"] * .5, b["y"] + b["height"] * .35, 220); page.wait_for_timeout(pause)
     link = items.nth(pick).locator('a[href^="https://www.29cm.co.kr/products/"]')
-    to(link, 0.5, 0.5, 700); page.wait_for_timeout(900)
+    b = link.bounding_box()
+    mark("고민 끝")
+    glide(b["x"] + b["width"] * .5, b["y"] + b["height"] * .5, 300); page.wait_for_timeout(400)
     mark("29CM 링크 클릭")
     page.mouse.down(); page.wait_for_timeout(70); page.mouse.up()
     page.wait_for_timeout(700)
