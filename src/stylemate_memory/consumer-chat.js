@@ -297,7 +297,7 @@ function sidePanel(x, g) {
       ${button("side-tab", "이해한 것", `data-tab="u" role="tab" aria-selected="${tab === "u"}" class="c-tab"`, false)}
       ${button("side-tab", `후보함 <span class="c-badge">${count}</span>`, `data-tab="t" role="tab" aria-selected="${tab === "t"}" class="c-tab"`, false)}</div>` : "";
   const body = tab === "t" ? tray(x, g) : g.understanding ? understandingPanel(x, g) : understood(x, g);
-  return `<div class="c-side-card ${tab === 'u' && g.understanding ? 'c-side-understanding' : ''}">${tabs}<div class="c-tabpane" role="tabpanel" data-tab="${tab}">${body}</div></div>`;
+  return `<div class="c-side-card ${tab === 'u' && g.understanding ? 'c-side-understanding' : tab === 't' ? 'c-side-tray' : ''}">${tabs}<div class="c-tabpane" role="tabpanel" data-tab="${tab}">${body}</div></div>`;
 }
 
 // New bubbles slide in once; a re-render of the same conversation never replays the animation.
@@ -916,8 +916,8 @@ function tray(x, g) {
   const items = g.shortlist ?? [];
   // Latest picks first; older ones fold away so the tray stays a short list of real candidates.
   const recent = items.slice().reverse();
-  const shown = x.trayAll() ? recent : recent.slice(0, TRAY_RECENT);
-  const more = recent.length > TRAY_RECENT
+  const shown = x.app || x.trayAll() ? recent : recent.slice(0, TRAY_RECENT);  // the app scrolls the whole list
+  const more = !x.app && recent.length > TRAY_RECENT
     ? button("tray-more", x.trayAll() ? "최근 것만 보기" : `이전에 담은 ${recent.length - TRAY_RECENT}벌 더 보기`, `class="c-tray-more" aria-expanded="${x.trayAll()}"`, false) : "";
   return `<section class="c-panel" aria-labelledby="c-tray"><div class="c-panel-head"><h2 id="c-tray">후보함</h2><span>${items.length}벌</span></div>
     ${items.length ? `<ul class="c-tray">${shown.map(item => {

@@ -909,3 +909,7 @@
 .chat-ui .c-ask-slim .c-ask-actions { display: flex; justify-content: flex-start; margin-top: 8px; }
 .chat-ui .c-ask-slim.is-done { opacity: .6; }
 .chat-ui .c-ask-slim .c-photo .c-check { display: none; }
+/* 2026-12-11 (9): 후보함 tab keeps the card on screen and scrolls its own list; the button stays at the bottom */
+.chat-ui .c-side-tray { display: flex; flex-direction: column; max-height: calc(100dvh - 110px); }
+.chat-ui .c-side-tray > .c-tabs { flex: 0 0 auto; }
+.chat-ui .c-side-tray > .c-tabpane { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
