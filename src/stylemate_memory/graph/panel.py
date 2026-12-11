@@ -35,6 +35,19 @@ def _items(intent):
         for item in prefs.active(state, bucket, scope=_scope(intent)):
             result['state:' + item['id']] = (bucket, item)
     for row in dialogue.active_requirements(intent):
+        # Navigation is not a clothing preference. Keep its ledger/evidence without showing a taste chip.
+        # A residual that names a real clothing quality stays visible, even when it has no PI mapping.
+        dimension = str(row.get('dimension') or '').strip().casefold().replace('-', '_')
+        if (row.get('polarity') == 'explore'
+                or dimension in ('exploration', 'navigation', 'pagination', 'more_results', 'similar_items',
+                                 'search_request', 'recommendation_request', 'additional_request', 'conversation')):
+            continue
+        if dimension.startswith('unresolved:') and not re.search(
+                r'소매|기장|단추|지퍼|주머니|안감|비침|통기|착용감|신축|보풀|목선|넥라인|핏|색상|색감|톤|소재|원단|패턴|로고|두께|털|광택',
+                row.get('quote') or row.get('summary') or ''):
+            continue
+        if row.get('summary', '').strip(' “”.') in ('추가 요구', '추가 요청'):
+            continue
         # Mapped state items already explain the request; keep unsupported/physical clauses separately.
         if row.get('status') in ('pending', 'unverified', 'partial', 'catalog', 'noted', 'retained'):
             result['request:' + row['id']] = ('requirements', row)
@@ -335,6 +348,7 @@ def _save(intent, changes, registry):
     for _, item in _items(intent).values():
         item['panel_pending'] = False
     if changes:
+        intent['panel_search_pending'] = True
         from . import study
         study.log(intent, {'event':'panel_saved', 'changes':deepcopy(changes), 'count':len(changes),
                            'interaction':'silent_next_turn'})
@@ -394,7 +408,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
     return {'feeling':'원하는 분위기', 'visual':'외형 조건'}.get(item.get('kind'), {
         'sleeve_length':'소매 길이', 'body_length':'몸판 기장', 'fabric_opacity':'비침 조건',
         'fabric_structure':'원단 조건', 'neckline':'목 형태', 'reference_mood':'선택한 옷의 분위기',
-    }.get(item.get('dimension'), '추가 요구'))
+    }.get(item.get('dimension'), label.strip(' “”.')))
 
 
 def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
@@ -613,4 +627,5 @@ def _find_group(intent, key, registry):
 def view(intent: dict[str, Any], registry) -> dict[str, Any]:
     rows = _groups(preview(intent, registry), registry)
     return {'version': conditions.DESIGN_VERSION, 'items': rows, 'feature_order': list(FEATURE_ORDER), 'dirty': False,
-            'draft_count': 0, 'interaction':'silent_next_turn'}
+            'draft_count': 0, 'interaction':'silent_next_turn',
+            'search_pending': bool(intent.get('panel_search_pending'))}

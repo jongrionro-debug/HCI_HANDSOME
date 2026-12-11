@@ -83,6 +83,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   let panelSeen = null, freshKeys = new Set(), freshTimer = null;
   let popTarget = null, trayCountSeen = null;  // the photo just picked pops once; the tray badge bumps when it grows  // chips that just appeared in the panel flash once
   let panelEditor = null;
+  let panelEditValue = null;
   let panelDetails = null;
   const studyUi = () => Boolean(state?.graph?.study_ui || state?.graph?.panel === false);
   let chatLength = 0;
@@ -594,7 +595,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function chatCtx() {
     return { state, esc, button, busy, silentPanel, isOpen, canFeedback, canSubmit, draft, garmentLabel, longTermMemories, startGender,
-      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
+      startGarment, drawerOpen, shortlistOpen, understandingCollapsed, panelEditor, panelEditValue, panelDetails, freshKeys, statusMarkup, valueLabel, doneMarkup: graphDoneMarkup, animateFrom: chatLength,
       askPick: () => askPick, syncAsk: id => { if (askPick.id !== id) askPick = { id, picks: [], strengths: {} }; },
       pending: chatPendingStart, trayOpen, app: app(), home, pre, talkWaiting, arriving,
       preLog: preLog && preLog.requestId === state?.request?.id ? preLog.messages : null,
@@ -811,6 +812,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       updateState(result.state);
       if (result.outcome === "rejected") localError = result.error ?? result.state.error ?? { code: "invalid_input" };
       else {
+        if (outgoing.action.op === 'adjust_intent' && outgoing.action.action === 'panel_edit') {
+          panelEditor = null; panelEditValue = null;  // a removed/replaced chip must not leave an invisible editor open
+        }
         notice = (state?.graph && state.request?.mode === "shopping") || chatMode() ? "" : fixture ? "화면 연습에 반영했어요. 실제 저장이나 처리는 하지 않았어요." : result.outcome === "accepted" ? "입력을 접수했어요. 해석 완료와 내용 확인은 별도예요." : "변경 내용을 반영했어요.";
         if (["grid_feedback", "submit_feedback"].includes(outgoing.action.op)) composerOpen = false;
         if (outgoing.action.op === "start_request") {
@@ -1053,7 +1057,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
       case "panel-detail": panelDetails = panelDetails === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditor = null; render(); break;
       case "panel-unselect": panelDetails=null;panelEditor=null;render();break;
       case "panel-place": if(panelDetails) await placePanelItem(panelDetails,b.dataset.placement);break;
-      case "tile-must": {  // one 꼭 switch per feature tile: every value of the tile moves together
+      case "tile-must": {  // each chip has its own 꼭 switch; a grouped meaning moves atomically
         const on = b.getAttribute("aria-checked") === "false", avoid = b.dataset.avoid === "true";
         const placement = `${on ? "required" : "optional"}_${avoid ? "avoid" : "prefer"}`;
         for (const key of b.dataset.keys.split(" ").filter(Boolean)) {
@@ -1067,10 +1071,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
         if (b.dataset.confirm === "true") await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:'confirm',value:null}});
         else await placePanelItem(b.dataset.panelKey, b.dataset.yes);
         break;
-      case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; render(); root.querySelector('#panel-value')?.focus(); break;
+      case "panel-editor": panelEditor = panelEditor === b.dataset.panelKey ? null : b.dataset.panelKey; panelEditValue = null; render(); root.querySelector('#panel-value')?.focus(); break;
+      case "panel-search":
+        if (!panelEditor && state.graph?.understanding?.search_pending) await send({op:'explore'});
+        break;
       case "panel-command":
         await send({op:'adjust_intent',action:'panel_edit',key:b.dataset.panelKey,feature:null,edit:{operation:b.dataset.panelOp,value:null}});
-        panelChanged();
         break;
       case "panel-apply": case "panel-cancel":
         panelEditor = null; panelDetails = null;
@@ -1221,6 +1227,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
   }
   function onInput(event) {
     const t = event.target;
+    if (t.id === "panel-value") panelEditValue = t.value;
     if (t.id === "free-text") {
       const d = draft(); d.text = t.value; d.version += 1;
       root.querySelectorAll('[data-form="feedback"] button.primary, [data-submit="grid"]').forEach(submit => { submit.disabled = !canSubmit(d); });
@@ -1296,9 +1303,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (form.dataset.form === 'panel-edit' && canFeedback()) {
       const value=form.querySelector('[name="value"]').value.trim();
       if (value) {
-        const key=form.dataset.panelKey; panelEditor=null;
-        await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
-        panelChanged();
+        const key=form.dataset.panelKey;
+        const result = await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'replace',value}});
+        if (result && result.outcome !== 'rejected') { panelEditor=null; panelEditValue=null; render(); }
       }
       return;
     }
@@ -1487,21 +1494,12 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if (event.key === "Escape" && rewindDraft) { rewindDraft = null; render(); return; }
     if (event.key === "Escape" && trayOpen) { trayOpen = null; render(); root.querySelector('[data-action="tray-view"]')?.focus(); return; }
     if (event.key === "Escape" && shortlistOpen) { shortlistOpen = false; render(); root.querySelector('[data-action="shortlist-drawer"]')?.focus(); return; }
-    if (event.key === "Escape" && panelDetails) { panelDetails=null;panelEditor=null;render();return; }
+    if (event.key === "Escape" && panelEditor) { panelEditor=null;panelEditValue=null;render();return; }
+    if (event.key === "Escape" && panelDetails) { panelDetails=null;render();return; }
     if (event.key === "Escape" && drawerOpen) { drawerOpen = false; render(); root.querySelector('[data-action="drawer"]')?.focus(); return; }
     if (event.key !== "Escape" || busy) return;
     if (finalPreview && !state?.request?.final_selection) { finalPreview = null; render(); }
     else if (state?.graph?.summary?.status === "draft" && isOpen() && !summaryHidden) { summaryHidden = true; render(); }
-  }
-  let repickTimer = null;
-  function panelChanged() {  // final LUMI: the panel and the conversation are one — an edit re-picks clothes on that basis
-    if (!app()) return;
-    clearTimeout(repickTimer);
-    repickTimer = setTimeout(async () => {
-      await settle();
-      if (!disposed && !busy && canFeedback() && !state?.graph?.ask) await send({ op: "explore" });
-      else if (!disposed && !busy && canFeedback()) await send({ op: "explore" });
-    }, 1100);
   }
   async function settle() {  // wait for a panel change to land before the next one
     for (let i = 0; i < 40 && ["running", "interpretation_pending"].includes(state?.operation); i += 1) {
@@ -1513,7 +1511,6 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {} }
     if(!canFeedback() || !INTENT_PLACEMENTS.some(p=>p.key===placement))return;
     panelDetails=null;panelEditor=null;
     await send({op:'adjust_intent',action:'panel_edit',key,feature:null,edit:{operation:'place',value:placement}});
-    panelChanged();
   }
   // Structured chips move atomically between direction/importance cells; legacy panel actions remain separate.
   const PANEL_MOVES = { said: { must: ["said_hard"], liked: ["said_soft"] }, chip: { must: ["pin"], liked: ["unpin"] },

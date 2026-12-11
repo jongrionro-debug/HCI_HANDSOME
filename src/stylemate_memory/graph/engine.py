@@ -1960,6 +1960,8 @@ class GraphEngine:
         elif (questions.loop_enabled() and it.asks(intent) and intent["event"].get("type") == "answer" and not intent.get("ask")
               and intent.get("requeue") and intent["last_grid"] and not structured.on(intent)):
             self._plan_question(intent)  # "모르겠어요" re-asks the axis in an image mode right away
+        if plan and not plan.get('compare') and not plan.get('replay'):
+            intent['panel_search_pending'] = False  # the saved edits have now been used for an actual search
         return {"intent": intent}
 
     @staticmethod

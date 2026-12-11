@@ -1053,9 +1053,9 @@ def start_info(action: dict[str, Any]) -> dict[str, Any]:
 
 
 def study_condition() -> str | None:
-    """ADR 0025: the server default study condition (LUMI_STUDY_CONDITION=B|L1|L2); unset = the normal LUMI."""
+    """Explicit server condition, or L2 for the final app; otherwise keep the legacy default."""
     value = os.environ.get("LUMI_STUDY_CONDITION", "").strip().upper()
-    return value if value in it.CONDITIONS else None
+    return value if value in it.CONDITIONS else 'L2' if free_talk.enabled() else None
 
 
 def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str, Any] | None,

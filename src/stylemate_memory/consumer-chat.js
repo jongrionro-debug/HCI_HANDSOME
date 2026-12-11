@@ -782,77 +782,64 @@ function understandingPanel(x, g) {
   const {esc, button} = x;
   const panel = g.understanding;
   const off = !x.canFeedback();
-  const selected = panel.items.find(item=>item.key===x.panelDetails || item.key===x.panelEditor);
-  const keyword=item=>(item.chip_label || item.label).replace(/^피하기:\s*/,'');
-  const action = (op, label, item) => button('panel-command', label,
-    `data-panel-op="${op}" data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off);
-  // Design C (2026-12-11): one tile per feature in a fixed order. A tile names the feature, lists its values in
-  // plain words and carries one 꼭 switch; a guess gets its own dashed tile with 맞아요 / 아니에요; what to avoid
-  // sits in one tile at the end. A value opens its evidence and the four ways to keep it.
+  const keyword = item => (item.chip_label || item.label).replace(/^피하기:\s*/, '');
   const order = panel.feature_order ?? [];
   const rank = f => { const i = order.indexOf(f); return i < 0 ? order.length : i; };
-  const placed = panel.items.filter(item => intentPlacement(item));
-  const guesses = panel.items.filter(item => !intentPlacement(item)).sort((a, b) => rank(a.feature ?? 'Other') - rank(b.feature ?? 'Other'));
-  const byFeature = new Map();
-  for (const item of placed.filter(item => item.polarity !== 'avoid')) {
-    const f = item.feature ?? 'Other';
-    if (!byFeature.has(f)) byFeature.set(f, { label: item.feature_label ?? f, items: [] });
-    byFeature.get(f).items.push(item);
-  }
-  const avoids = placed.filter(item => item.polarity === 'avoid');
-  const value = item => button('panel-detail', esc(keyword(item)),
-    `data-panel-key="${esc(item.key)}" class="c-val ${item.required?'is-must':''} ${selected?.key===item.key?'is-selected':''} ${x.freshKeys?.has(item.key)?'is-new':''}" aria-expanded="${selected?.key===item.key}" title="근거 보기 · 바꾸기"`, false);
-  const tile = (f, label, items, avoid = false) => {
-    const must = items.every(item => item.required);
-    const mixed = !must && items.some(item => item.required);  // the strict values carry their own mark
-    const wide = avoid || items.length > 2 || items.map(keyword).join('').length > 12;
-    const toggle = button('tile-must', '<span>꼭</span><i aria-hidden="true"></i>', `data-keys="${esc(items.map(item => item.key).join(' '))}" data-avoid="${avoid}"
-      role="switch" aria-checked="${must ? 'true' : mixed ? 'mixed' : 'false'}" class="c-toggle" aria-label="${esc(label)} 꼭 지키기"`, off);
-    return `<div class="c-ftile ${must ? 'is-must' : ''} ${avoid ? 'is-avoid' : ''} ${wide ? 'is-wide' : ''}" data-feature="${esc(f)}">
-      <span class="c-ftile-h">${esc(label)}${toggle}</span>
-      <span class="c-ftile-v">${items.map(value).join('<span class="c-sep" aria-hidden="true">·</span>')}</span></div>`;
+  const guesses = panel.items.filter(item => item.group === 'guess' && !item.panel_placed);
+  const stated = panel.items.filter(item => !guesses.includes(item));
+  const editor = item => {
+    if (x.panelEditor !== item.key) return '';
+    const choices = item.choices ?? [];
+    const current = x.panelEditValue ?? (choices.length ? item.values[0] : keyword(item));
+    return `<form data-form="panel-edit" data-panel-key="${esc(item.key)}" class="c-intent-form c-inline-edit">
+      <label for="panel-value">${esc(keyword(item))} 수정</label>
+      ${choices.length ? `<select id="panel-value" name="value" ${off ? 'disabled' : ''}>${choices.map(o =>
+        `<option value="${esc(o.value)}" ${current === o.value ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
+        : `<input id="panel-value" name="value" maxlength="400" value="${esc(current)}" required ${off ? 'disabled' : ''}>`}
+      <div class="c-inline-actions"><button type="submit" class="c-btn light" ${off ? 'disabled' : ''}>저장</button>
+        ${button('panel-editor', '취소', `data-panel-key="${esc(item.key)}" class="c-btn quiet"`, off)}</div></form>`;
   };
-  const guessText = item => {
-    const word = keyword(item);
-    const last = word.charCodeAt(word.length - 1);
-    const batchim = last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28;
-    if (['Other', 'Look'].includes(item.feature ?? 'Other')) return `‘${word}’ — 이렇게 이해했는데 맞을까요?`;  // free wording, not a taste
-    return item.polarity === 'avoid' ? `${word}${batchim ? '은' : '는'} 피하고 싶으신 것 같아요` : `${word}도 좋아하시는 것 같아요`;
+  const value = (item, guess) => {
+    const word = keyword(item), editing = x.panelEditor === item.key;
+    const toggle = button('tile-must', '<span>꼭</span><i aria-hidden="true"></i>',
+      `data-keys="${esc(item.key)}" data-avoid="${item.polarity === 'avoid'}" role="switch" aria-checked="${Boolean(item.required)}"
+       class="c-toggle" aria-label="${esc(word)} 꼭 지키기"`, off);
+    return `<div class="c-condition ${x.freshKeys?.has(item.key) ? 'is-new' : ''}" data-intent-key="${esc(item.key)}">
+      <div class="c-condition-row"><span class="c-val ${item.required ? 'is-must' : ''}" title="${esc(item.label)}">${esc(word)}</span>
+        <span class="c-condition-actions">${toggle}
+          ${button('panel-editor', PEN, `data-panel-key="${esc(item.key)}" class="c-condition-icon" aria-label="${esc(word)} 수정" aria-expanded="${editing}" title="직접 수정"`, off)}
+          ${button('panel-command', '×', `data-panel-key="${esc(item.key)}" data-panel-op="remove" class="c-condition-icon" aria-label="${esc(word)} 삭제" title="삭제"`, off)}
+        </span></div>
+      ${guess ? `<div class="c-condition-note"><span>이런 취향일까요?</span>${button('guess-yes', '맞아요',
+        `data-panel-key="${esc(item.key)}" data-confirm="${Boolean(item.can_confirm)}" data-yes="${item.polarity === 'avoid' ? 'optional_avoid' : 'optional_prefer'}" class="c-guess-confirm"`, off)}</div>`
+        : ''}
+      ${editor(item)}</div>`;
   };
-  const guessTile = item => `<div class="c-ftile is-guess is-wide ${x.freshKeys?.has(item.key)?'is-new':''}" data-feature="${esc(item.feature ?? 'Other')}" data-intent-key="${esc(item.key)}">
-      <span class="c-ftile-h">${esc(item.feature_label ?? '')} · 짐작<span class="c-mini">${button('guess-yes', '맞아요',
-        `data-panel-key="${esc(item.key)}" data-confirm="${Boolean(item.can_confirm)}" data-yes="${item.polarity === 'avoid' ? 'optional_avoid' : 'optional_prefer'}"`, off)}${button('panel-command', '아니에요',
-        `data-panel-op="remove" data-panel-key="${esc(item.key)}"`, off)}</span></span>
-      ${button('panel-detail', esc(guessText(item)), `data-panel-key="${esc(item.key)}" class="c-ftile-v c-guess-v" aria-expanded="${selected?.key===item.key}" title="근거 보기"`, false)}</div>`;
-  const tiles = [...byFeature.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) => tile(f, row.label, row.items)).join('')
-    + guesses.slice(0, 3).map(guessTile).join('')
-    + (avoids.length ? tile('Avoid', '피하고 싶은 것', avoids, true) : '');
-  const placeButtons = item => {
-    const now = intentPlacement(item);
-    return `<div class="c-place" role="group" aria-label="반영 방식">${[['required_prefer', '꼭 원해요'], ['optional_prefer', '가능하면 원해요'],
-      ['optional_avoid', '가능하면 피해요'], ['required_avoid', '꼭 피해요']].map(([key, label]) => button('panel-place', label,
-        `data-placement="${key}" class="c-place-btn ${key.endsWith('avoid') ? 'is-avoid' : ''}" aria-pressed="${now === key}"`, off || now === key)).join('')}</div>`;
+  const tiles = (items, avoid = false, guess = false) => {
+    const features = new Map();
+    for (const item of items) {
+      const f = item.feature ?? 'Other';
+      if (!features.has(f)) features.set(f, {label: item.feature_label ?? f, items: []});
+      features.get(f).items.push(item);
+    }
+    return [...features.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([f, row]) =>
+      `<div class="c-ftile ${avoid ? 'is-avoid' : ''} ${guess ? 'is-guess' : ''}" data-feature="${esc(f)}">
+        <span class="c-ftile-h">${esc(row.label)}${row.items.some(item => item.verification_pending) ? '<span class="c-feature-status">상품 확인 필요</span>' : ''}</span>
+        <div class="c-feature-values">${row.items.map(item => value(item, guess)).join('')}</div></div>`).join('');
   };
-  const details = selected ? `<div class="c-intent-detail" aria-label="선택한 조건의 근거와 수정">
-    <strong>${esc(selected.label)}</strong><span class="c-intent-state">${esc(selected.status)}</span>
-    ${placeButtons(selected)}
-    ${(selected.quotes || (selected.quote ? [selected.quote] : [])).map(quote=>`<blockquote>근거: “${esc(quote)}”</blockquote>`).join('')}
-    ${selected.edit_note ? `<p class="c-intent-state">${esc(selected.edit_note)}</p>`:''}
-    <div class="c-intent-actions">${selected.can_confirm ? action('confirm','맞아요',selected):''}
-      ${button('panel-editor','내용 수정',`data-panel-key="${esc(selected.key)}" class="c-btn quiet"`,off)}
-      ${action('remove','빼기',selected)}
-      ${button('panel-unselect','닫기','class="c-btn quiet"',false)}</div>
-    ${x.panelEditor===selected.key ? `<form data-form="panel-edit" data-panel-key="${esc(selected.key)}" class="c-intent-form">
-      <label for="panel-value">${selected.choices.length?'바꿀 속성':'원하는 내용'}</label>
-      ${selected.choices.length ? `<select id="panel-value" name="value">${selected.choices.map(o=>`<option value="${esc(o.value)}" ${selected.values.includes(o.value)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`
-        : `<input id="panel-value" name="value" maxlength="400" value="${esc(keyword(selected))}" required>`}
-      <button type="submit" class="c-btn light" ${off?'disabled':''}>저장</button></form>`:''}</div>`:'';
-  return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && !x.canFeedback())}" aria-labelledby="c-understanding-title">
+  const section = (kind, title, items, empty, guess = false) => `<section class="c-preference-group" data-preference="${kind}" aria-label="${title}">
+    <h3>${title}</h3><div class="c-ftiles">${items.length ? tiles(items, kind === 'avoid', guess) : `<p class="c-empty-note">${empty}</p>`}</div></section>`;
+  const pending = Boolean(panel.search_pending);
+  return `<section class="c-panel c-panel-u c-understanding" aria-busy="${Boolean(x.silentPanel && off)}" aria-labelledby="c-understanding-title">
     <h2 id="c-understanding-title" class="visually-hidden">지금까지 이해한 것</h2>
     <div id="c-understanding-content">
-      ${panel.items.length ? `<div class="c-ftiles">${tiles}</div>${details}`
-        : '<p class="c-empty-note">대화를 나누면 LUMI가 이해한 취향이 여기에 정리돼요.</p>'}
-    </div></section>`;
+      ${section('prefer', '원하는 것', stated.filter(item => item.polarity !== 'avoid'), '원하는 취향을 알려 주세요.')}
+      ${section('avoid', '피하고 싶은 것', stated.filter(item => item.polarity === 'avoid'), '피하고 싶은 조건은 아직 없어요.')}
+      ${guesses.length ? section('guess', '확인할 취향', guesses, '', true) : ''}
+    </div>
+    ${pending ? `<div class="c-panel-search"><p role="status">바꾼 조건으로 다시 찾아볼까요?</p>
+      ${button('panel-search', '이 조건으로 다시 찾기', 'class="c-btn primary c-wide"', off || Boolean(x.panelEditor))}</div>` : ''}
+  </section>`;
 }
 
 function vibeBlock(x, g) {

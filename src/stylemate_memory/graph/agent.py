@@ -175,7 +175,10 @@ Study core additions:
   or quote history. The host binds the original span if your copied quote differs. Separate clauses need
   separate evidence, even within one sentence. History resolves context; only current words authorize edits.
 - track_requirement: record EVERY independent request/praise/negative/uncertain clause, alongside PI/impression/
-  critique tools when applicable. dimension is a stable semantic name (sleeve_length, body_length, neckline,
+  critique tools when applicable. Record clothing qualities only: "더 보여줘", "선택한 옷과 비슷한 옷을 더 보여줘",
+  saving, comparison, advice and UI instructions are actions, not additional clothing requirements. Never emit a
+  generic "추가 요구" summary. Keep any actual clothing condition in a mixed request as its own clause.
+  dimension is a stable semantic name (sleeve_length, body_length, neckline,
   fabric_opacity, fabric_structure, style, color...). summary is a concise Korean request label, not formal reported speech ("짧은 소매", not "짧은 소매를 원한다"). polarity
   prefer|avoid|retain|explore preserves negation and praise. verification appearance for visible appearance,
   physical for opacity/comfort/actual measurements that photos cannot verify, catalog for explicit named facts,

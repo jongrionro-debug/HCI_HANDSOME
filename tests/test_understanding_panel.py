@@ -19,6 +19,15 @@ class UnderstandingPanelTests(StructuredHarness):
     def apply(self):
         return self.send({'op':'adjust_intent','action':'panel_apply','key':None,'feature':None})
 
+    def test_final_app_defaults_to_l2_while_explicit_server_conditions_are_preserved(self):
+        from stylemate_memory.graph.service import study_condition
+        with patch.dict('os.environ', {'LUMI_APP':'on','LUMI_STUDY_CONDITION':''}):
+            self.assertEqual(study_condition(),'L2')
+        with patch.dict('os.environ', {'LUMI_APP':'off','LUMI_STUDY_CONDITION':''}):
+            self.assertIsNone(study_condition())
+        with patch.dict('os.environ', {'LUMI_APP':'on','LUMI_STUDY_CONDITION':'L1'}):
+            self.assertEqual(study_condition(),'L1')
+
     def test_l1_and_l2_only_differ_in_panel_profile(self):
         a,b=conditions.profile('L1'),conditions.profile('L2')
         self.assertEqual((a.structured,a.vision,a.memory,a.agent),(b.structured,b.vision,b.memory,b.agent))
@@ -52,6 +61,7 @@ class UnderstandingPanelTests(StructuredHarness):
         self.assertEqual(self.intent()['turn'],before['turn'])
         self.assertEqual(len(self.svc.gateway.calls),calls)
         self.assertFalse(self.graph()['understanding']['dirty'])
+        self.assertTrue(self.graph()['understanding']['search_pending'])
         changed=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Color')
         self.assertEqual(changed['quote'],'네이비')
         self.assertIn('베이지',changed['edit_note'])
@@ -60,6 +70,39 @@ class UnderstandingPanelTests(StructuredHarness):
         self.say('같은 조건으로 더 보여줘')
         self.assertTrue(all(c['facts']['Color']==['Beige'] for c in self.cards()))
         self.assertNotEqual(self.intent()['last_grid']['set_id'],before['last_grid']['set_id'])
+        self.assertFalse(self.graph()['understanding']['search_pending'])
+
+    def test_saved_edits_wait_for_explicit_search_and_survive_state_refresh(self):
+        self.begin('네이비',turn(named('Color',['Navy'],'네이비')));self.clear_question()
+        before=deepcopy(self.intent())
+        row=next(r for r in self.graph()['understanding']['items'] if r['axis']=='Color')
+        self.edit(row['key'],'replace','Beige')
+        self.assertTrue(self.graph()['understanding']['search_pending'])
+        self.assertEqual(self.intent()['last_grid'],before['last_grid'])
+        self.assertEqual(self.intent()['chat'],before['chat'])
+        self.send({'op':'explore'})
+        self.assertFalse(self.graph()['understanding']['search_pending'])
+        self.assertNotEqual(self.intent()['last_grid']['set_id'],before['last_grid']['set_id'])
+        self.assertTrue(all(c['facts']['Color']==['Beige'] for c in self.cards()))
+
+    def test_navigation_and_unparsed_text_are_not_presented_as_clothing_preferences(self):
+        self.begin('레귤러, 비침 없이',turn(named('Fit',['Regular'],'레귤러'),
+                   requirement('비침 없이','fabric_opacity',verification='physical')))
+        intent=deepcopy(self.intent())
+        for i,(dimension,summary) in enumerate((
+                ('unresolved:1','선택한 옷과 비슷한 옷을 더 보여줘'),
+                ('more_results','다른 상품 더 보기'),('additional_request','추가 요구'))):
+            intent['requirements'].append({'id':f'navigation-{i}','dimension':dimension,'summary':summary,
+                'quote':summary,'polarity':'prefer','target_id':'top','active':True,'status':'pending'})
+        intent['requirements'].append({'id':'clothing-residual','dimension':'unresolved:2',
+            'summary':'소매 끝이 손등을 덮지 않았으면 좋겠어','quote':'소매 끝이 손등을 덮지 않았으면 좋겠어',
+            'polarity':'prefer','target_id':'top','active':True,'status':'pending'})
+        before=deepcopy(intent)
+        rows=panel.view(intent,self.svc.registry)['items']
+        self.assertFalse(any('navigation-' in r['key'] for r in rows))
+        self.assertTrue(any(r['chip_label']=='비침 없이' and r['verification_pending'] for r in rows))
+        self.assertTrue(any(r['key']=='request:clothing-residual' for r in rows))
+        self.assertEqual(intent,before)  # the ledger and original wording are still retained
 
     def test_confirm_require_relax_and_remove_all_use_the_state_without_scores(self):
         self.begin('단정하게',turn(feeling('단정하게',[{'axis':'Style','values':['Minimal']}])));self.clear_question()
@@ -192,7 +235,7 @@ class UnderstandingPanelTests(StructuredHarness):
         item={'kind':'feeling','text':original,'quote':original,'polarity':'prefer'}
         self.assertEqual(panel._chip_label(item, original),'단정함 · 깔끔함')
         self.assertEqual(panel._chip_label({'dimension':'reference_mood'},'선택한 옷들의 전체 분위기'),'선택한 옷들의 전체 분위기')
-        self.assertEqual(panel._chip_label({'dimension':'unresolved:1'},'출근할 때 입을 옷이에요'),'추가 요구')
+        self.assertEqual(panel._chip_label({'dimension':'unresolved:1'},'출근할 때 입을 옷이에요'),'출근할 때 입을 옷이에요')
         self.begin(original,turn(feeling(original,[])));self.clear_question()
         before=deepcopy(self.state())
         row=next(r for r in self.graph()['understanding']['items'] if r['kind']=='feeling')
