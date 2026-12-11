@@ -26,6 +26,7 @@ ASSETS = {
     "/consumer-chat.js": ("consumer-chat.js", "text/javascript; charset=utf-8"),
     "/consumer-chat.css": ("consumer-chat.css", "text/css; charset=utf-8"),
     "/brand/lumi-logo.png": ("brand/lumi-logo.png", "image/png"),  # team logo (LUMI 로고.png, resized)
+    "/brand/lumi-logo-1600.png": ("brand/lumi-logo-1600.png", "image/png"),  # same logo, sharp on the large start screen
     **{f"/fonts/Pretendard-{w}.subset.woff2": (f"fonts/Pretendard-{w}.subset.woff2", "font/woff2")
        for w in ("Regular", "Medium", "SemiBold", "Bold")},
 }

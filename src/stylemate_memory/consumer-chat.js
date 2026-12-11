@@ -126,7 +126,7 @@ export function lumiHome(x) {
   return `<div class="chat-ui c-home${x.homeIntro ? " c-intro" : ""}">
     <main class="c-home-main" id="workspace" tabindex="-1">${x.statusMarkup()}
       <div class="c-home-center">
-        <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo.png" alt="LUMI" width="260" height="98"></h1>
+        <h1 class="c-home-brand"><img class="c-home-logo" src="/brand/lumi-logo-1600.png" alt="LUMI" width="1600" height="606" decoding="async"></h1>
         <p class="c-home-line">오늘은 어떤 옷을 찾아볼까요?</p>
         <div class="c-home-who" role="group" aria-label="누구 옷을 볼까요?">${[["women", "여성"], ["men", "남성"]].map(([v, l]) =>
           button("home-gender", l, `data-gender="${v}" aria-pressed="${x.home.gender === v}" class="c-home-pill"`, x.busy)).join("")}</div>

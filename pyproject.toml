@@ -27,4 +27,4 @@ lumi-consumer = "stylemate_memory.consumer:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stylemate_memory = ["consumer.html", "consumer.css", "consumer.js", "consumer-fixture.js", "consumer-http.js", "consumer-chat.js", "consumer-chat.css", "fonts/*.woff2", "brand/lumi-logo.png", "fonts/Pretendard-LICENSE.txt", "resources/park-2025-feature-map.json", "resources/lumi-pi-v3.json", "resources/situation-dictionary-v1.json"]
+stylemate_memory = ["consumer.html", "consumer.css", "consumer.js", "consumer-fixture.js", "consumer-http.js", "consumer-chat.js", "consumer-chat.css", "fonts/*.woff2", "brand/lumi-logo.png", "brand/lumi-logo-1600.png", "fonts/Pretendard-LICENSE.txt", "resources/park-2025-feature-map.json", "resources/lumi-pi-v3.json", "resources/situation-dictionary-v1.json"]
