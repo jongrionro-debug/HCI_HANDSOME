@@ -57,7 +57,7 @@ with sync_playwright() as pw:
     page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)[:200]))
     page.goto(URL + "/"); page.wait_for_timeout(1200)
-    total = 0
+    total = saved = 0
     for n, step in enumerate(scenario["steps"], 1):
         said = step.get("say", "")
         typed = said.replace(".", "!").replace("줘", "주세요") if loose and step["kind"] != "start" else said
@@ -98,8 +98,15 @@ with sync_playwright() as pw:
             page.locator(f'.c-heart[data-product="{step["product"]}"]').last.click(); page.wait_for_timeout(1800)
             page.screenshot(path=str(shots / f"{n}_saved.png"))
             check(page.locator(f'.c-heart[data-product="{step["product"]}"][aria-pressed="true"]').count() >= 1, f"step {n}: the heart is filled")
-            check(page.locator('.c-tab .c-badge').first.inner_text().strip() == "1", f"step {n}: 후보함 shows 1")
+            saved += 1
+            check(page.locator('.c-tab .c-badge').first.inner_text().strip() == str(saved), f"step {n}: 후보함 shows {saved}")
     print("  panel at the end:", panel(page))
+    if saved:  # the shortlist sheet and its shop links work without the server
+        page.click('[data-action="side-tab"][data-tab="t"]'); page.wait_for_timeout(500)
+        page.click('[data-action="tray-view"]'); page.wait_for_timeout(700); page.screenshot(path=str(shots / "library.png"))
+        links = page.eval_on_selector_all('.c-library a[href^="https://www.29cm.co.kr/products/"]', 'a => a.map(x => x.href)')
+        check(len(links) == saved, f"후보함 sheet: {saved} items, each with its 29CM link {links}")
+        page.click('#c-library-close'); page.wait_for_timeout(400)
     page.click("#free-text"); page.keyboard.type("검정색으로도 보여줘", delay=10); page.keyboard.press("Enter"); page.wait_for_timeout(2000)
     check(photos(page)["n"] == total, "an unscripted message leaves the cards as they are")
     check(not errors, f"no console errors {errors[:3]}")

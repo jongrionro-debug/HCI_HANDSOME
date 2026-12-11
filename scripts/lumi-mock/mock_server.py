@@ -19,13 +19,9 @@ HERE = Path(__file__).resolve().parent
 IMAGES, TAPES = HERE / "images", HERE / "tapes"
 # The screen files: a "web" copy beside this file if there is one, else the repository's own LUMI screen.
 WEB = HERE / "web" if (HERE / "web" / "consumer.html").is_file() else HERE.parents[1] / "src" / "stylemate_memory"
-ASSETS = {
-    "/consumer.css": "text/css; charset=utf-8", "/consumer.js": "text/javascript; charset=utf-8",
-    "/consumer-http.js": "text/javascript; charset=utf-8", "/consumer-chat.js": "text/javascript; charset=utf-8",
-    "/consumer-chat.css": "text/css; charset=utf-8", "/brand/lumi-logo.png": "image/png",
-    "/brand/lumi-logo-1600.png": "image/png",
-    **{f"/fonts/Pretendard-{w}.subset.woff2": "font/woff2" for w in ("Regular", "Medium", "SemiBold", "Bold")},
-}
+# Screen files are served by type from WEB, so new assets of the real screen (scripts, images, fonts) need no change here.
+ASSET_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png",
+               ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 MARK = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
@@ -270,6 +266,14 @@ def with_new_words(working, final):
     return shown
 
 
+def asset_file(url_path: str) -> Path | None:
+    name = unquote(url_path).lstrip("/")
+    if not name or ".." in name or "\\" in name or name.startswith(("/", ".")) or Path(name).suffix.lower() not in ASSET_TYPES:
+        return None
+    path = (WEB / name).resolve()
+    return path if path.is_file() and WEB.resolve() in path.parents else None
+
+
 def image_file(image_id: str) -> Path | None:
     for ext in (".jpg", ".jpeg", ".png", ".webp"):
         path = IMAGES / (image_id + ext)
@@ -307,8 +311,9 @@ def make_handler(session: Session):
                     html = html.replace('data-adapter="fixture"', 'data-adapter="http"').replace("./consumer.js", "./consumer-http.js")
                     session.reset()
                     self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
-                elif url.path in ASSETS:
-                    self._send(200, (WEB / url.path.lstrip("/")).read_bytes(), ASSETS[url.path])
+                elif asset_file(url.path) is not None:
+                    path = asset_file(url.path)
+                    self._send(200, path.read_bytes(), ASSET_TYPES[path.suffix.lower()])
                 elif url.path == "/api/state":
                     self._send(200, session.state(), rendered=True)
                 elif url.path.startswith("/api/images/"):

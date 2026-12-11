@@ -1,12 +1,24 @@
 {
   "name": "date",
-  "title": "데이트 상의 (예시 시나리오 v2)",
+  "title": "데이트 상의 (예시 시나리오 v3)",
   "gender": "women",
   "garment": "Top",
   "questions": false,
   "situation_reading": {
-    "want": {"Tone": ["Light"], "Style": ["Minimal"]},
-    "avoid": {"Style": ["Sporty", "Outdoor"]},
+    "want": {
+      "Tone": [
+        "Light"
+      ],
+      "Style": [
+        "Minimal"
+      ]
+    },
+    "avoid": {
+      "Style": [
+        "Sporty",
+        "Outdoor"
+      ]
+    },
     "scene": "a date"
   },
   "steps": [
@@ -14,11 +26,45 @@
       "kind": "start",
       "say": "데이트 때 입고 싶은 옷 찾아줘",
       "wait_s": 1.5,
-      "situations": [{"key": "occasion", "value": "데이트", "quote": "데이트"}],
-      "tools": [
-        {"name": "add_impression", "args": {"quote": "데이트 때 입고 싶은", "content": "데이트에 어울리는 분위기", "fea": [{"category": "Expressive", "subcategory": "Self-esteem", "tag": "Positive feedback"}], "hypotheses": [{"axis": "Tone", "values": ["Light"]}], "strength": "soft", "en": "a soft, pretty top for a date"}}
+      "situations": [
+        {
+          "key": "occasion",
+          "value": "데이트",
+          "quote": "데이트"
+        }
       ],
-      "products": ["29cm-4184227", "29cm-2861856", "29cm-4338124", "29cm-4319091"],
+      "tools": [
+        {
+          "name": "add_impression",
+          "args": {
+            "quote": "데이트 때 입고 싶은",
+            "content": "데이트에 어울리는 분위기",
+            "fea": [
+              {
+                "category": "Expressive",
+                "subcategory": "Self-esteem",
+                "tag": "Positive feedback"
+              }
+            ],
+            "hypotheses": [
+              {
+                "axis": "Tone",
+                "values": [
+                  "Light"
+                ]
+              }
+            ],
+            "strength": "soft",
+            "en": "a soft, pretty top for a date"
+          }
+        }
+      ],
+      "products": [
+        "29cm-4184227",
+        "29cm-2861856",
+        "29cm-4338124",
+        "29cm-4319091"
+      ],
       "reply": "데이트에는 부드러운 인상이 잘 어울려요. 블라우스부터 로고 니트까지 분위기를 다양하게 골라 봤어요."
     },
     {
@@ -26,35 +72,133 @@
       "say": "가슴에 큰 로고 있는 건 빼 줘. 포근한 니트 쪽이 좋겠어",
       "wait_s": 1.5,
       "tools": [
-        {"name": "update_pi", "args": {"axis": "Pattern", "values": ["Logo"], "polarity": "avoid", "strength": "hard", "quote": "큰 로고 있는 건 빼 줘", "content": "큰 로고가 있는 옷은 빼고 싶다."}},
-        {"name": "focus_item", "args": {"term": "니트", "role": "switch", "types": ["Sweater"], "quote": "니트"}},
-        {"name": "add_impression", "args": {"quote": "포근한", "content": "포근한 느낌의 니트를 원해요.", "fea": [{"category": "Functional", "subcategory": "Protection", "tag": "Warmth"}], "hypotheses": [], "strength": "soft", "en": "a soft, fluffy, warm-looking knit"}}
+        {
+          "name": "update_pi",
+          "args": {
+            "axis": "Pattern",
+            "values": [
+              "Logo"
+            ],
+            "polarity": "avoid",
+            "strength": "hard",
+            "quote": "큰 로고 있는 건 빼 줘",
+            "content": "큰 로고가 있는 옷은 빼고 싶다."
+          }
+        },
+        {
+          "name": "focus_item",
+          "args": {
+            "term": "니트",
+            "role": "switch",
+            "types": [
+              "Sweater"
+            ],
+            "quote": "니트"
+          }
+        },
+        {
+          "name": "add_impression",
+          "args": {
+            "quote": "포근한",
+            "content": "포근한 느낌의 니트를 원해요.",
+            "fea": [
+              {
+                "category": "Functional",
+                "subcategory": "Protection",
+                "tag": "Warmth"
+              }
+            ],
+            "hypotheses": [],
+            "strength": "soft",
+            "en": "a soft, fluffy, warm-looking knit"
+          }
+        }
       ],
-      "products": ["29cm-3599064", "29cm-4309736", "29cm-3074310", "29cm-4359214"],
+      "products": [
+        "29cm-3599064",
+        "29cm-4309736",
+        "29cm-3074310",
+        "29cm-4359214"
+      ],
       "reply": "로고 있는 옷은 빼고 포근한 니트로 골랐어요. 캐시미어부터 꽈배기 짜임까지 느낌이 조금씩 달라요."
     },
     {
       "kind": "say",
-      "select": ["29cm-4309736"],
+      "select": [
+        "29cm-4309736"
+      ],
       "say": "이 옷처럼 꽈배기 짜임이 있는 걸로, 색은 아이보리로 보여줘",
       "wait_s": 1.5,
       "tools": [
-        {"name": "update_pi", "args": {"axis": "Texture", "values": ["Cable knit"], "polarity": "prefer", "strength": "soft", "quote": "꽈배기 짜임이 있는 걸로", "content": "꽈배기 짜임이 있는 니트를 원한다."}},
-        {"name": "update_pi", "args": {"axis": "Color", "values": ["Ecru"], "polarity": "prefer", "strength": "soft", "quote": "색은 아이보리로", "content": "아이보리 색을 원한다."}}
+        {
+          "name": "update_pi",
+          "args": {
+            "axis": "Texture",
+            "values": [
+              "Cable knit"
+            ],
+            "polarity": "prefer",
+            "strength": "soft",
+            "quote": "꽈배기 짜임이 있는 걸로",
+            "content": "꽈배기 짜임이 있는 니트를 원한다."
+          }
+        },
+        {
+          "name": "update_pi",
+          "args": {
+            "axis": "Color",
+            "values": [
+              "Ecru"
+            ],
+            "polarity": "prefer",
+            "strength": "soft",
+            "quote": "색은 아이보리로",
+            "content": "아이보리 색을 원한다."
+          }
+        }
       ],
-      "products": ["29cm-3537561", "29cm-3570263", "29cm-4364620", "29cm-3640785"],
+      "products": [
+        "29cm-3537561",
+        "29cm-3570263",
+        "29cm-4364620",
+        "29cm-3640785"
+      ],
       "reply": "고르신 옷처럼 꽈배기 짜임이 살아 있는 아이보리 니트예요. 목선과 짜임 굵기가 조금씩 달라요."
+    },
+    {
+      "kind": "save",
+      "product": "29cm-3570263"
     },
     {
       "kind": "panel",
       "wait_s": 1.5,
-      "edits": [{"op": "confirm", "feature": "Tone"}, {"op": "replace", "feature": "Color", "from": "Ecru", "to": "Pink"}],
-      "products": ["29cm-4190136", "29cm-4190123", "29cm-3599066", "29cm-4349275"],
+      "edits": [
+        {
+          "op": "confirm",
+          "feature": "Tone"
+        },
+        {
+          "op": "replace",
+          "feature": "Color",
+          "from": "Ecru",
+          "to": "Pink"
+        }
+      ],
+      "products": [
+        "29cm-4190136",
+        "29cm-4190123",
+        "29cm-3599066",
+        "29cm-4349275"
+      ],
       "reply": "분홍으로 바꿔 봤어요. 꽈배기 짜임 니트와 함께 포근한 분홍 니트들을 골랐어요."
     },
     {
       "kind": "save",
       "product": "29cm-4190136"
+    },
+    {
+      "kind": "save",
+      "product": "29cm-4190123"
     }
   ]
 }

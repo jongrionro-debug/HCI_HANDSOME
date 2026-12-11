@@ -4,6 +4,7 @@
     ffmpeg -i <out dir>/<page>.webm -vf "fps=30,format=yuv420p" -c:v libx264 -preset veryfast -crf 18 lumi_demo.mp4
 
 The steps below follow scenarios/date.json; a new scenario needs its own sequence here.
+The film ends on the click of "29CM에서 보기"; the shop page opens in a new tab, which this file does not film.
 """
 import json, sys, time
 from pathlib import Path
@@ -111,29 +112,50 @@ with sync_playwright() as pw:
     page.wait_for_timeout(1500)
     to(page.locator('.c-understanding .c-ftile[data-feature="Texture"]'), 0.5, 0.5, 800); page.wait_for_timeout(1600)
 
-    # ④ confirm a guess
-    mark("④ 맞아요")
-    click(page.locator('[data-action="guess-yes"]').first, ms=700); page.wait_for_timeout(1700)
+    # ♡ keep one of the ivory knits
+    mark("♡ 아이보리 담기")
+    click(page.locator(f'.c-heart[data-product="{s[3]["product"]}"]').last, ms=750); page.wait_for_timeout(1300)
 
-    # ⑤ edit the colour in the panel
-    mark("⑤ 패널 수정")
+    # confirm a guess
+    mark("맞아요")
+    click(page.locator('[data-action="guess-yes"]').first, ms=750); page.wait_for_timeout(1600)
+
+    # edit the colour in the panel
+    mark("패널 수정")
     key = page.evaluate('() => document.querySelector(\'.c-understanding .c-ftile[data-feature="Color"] .c-condition\')?.dataset.intentKey')
     click(page.locator(f'[data-action="panel-editor"][data-panel-key="{key}"]'), ms=750); page.wait_for_timeout(700)
     click(page.locator("#panel-value"), ms=450); page.wait_for_timeout(500)
     page.select_option("#panel-value", "Pink"); page.wait_for_timeout(900)
-    click(page.locator('[data-form="panel-edit"] button[type="submit"]'), ms=500); page.wait_for_timeout(1800)
+    click(page.locator('[data-form="panel-edit"] button[type="submit"]'), ms=500); page.wait_for_timeout(1700)
 
-    # ⑥ search again with the edited panel
-    mark("⑥ 다시 찾기")
+    # search again with the edited panel
+    mark("다시 찾기")
     click(page.locator('[data-action="panel-search"]'), ms=650)
-    wait_reply(s[3]["reply"]); mark("⑥ 결과")
-    page.wait_for_timeout(2200)
+    wait_reply(s[4]["reply"]); mark("다시 찾기 결과")
+    page.wait_for_timeout(2000)
 
-    # ⑦ save to the shortlist, then open it
-    mark("⑦ 후보함")
-    click(page.locator(f'.c-heart[data-product="{s[4]["product"]}"]').last, ms=750); page.wait_for_timeout(1500)
-    click(page.locator('[data-action="side-tab"][data-tab="t"]'), ms=700); page.wait_for_timeout(3000)
+    # ♡♡ keep two of the pink knits
+    mark("♡ 분홍 담기")
+    click(page.locator(f'.c-heart[data-product="{s[5]["product"]}"]').last, ms=700); page.wait_for_timeout(1000)
+    click(page.locator(f'.c-heart[data-product="{s[6]["product"]}"]').last, ms=600); page.wait_for_timeout(1400)
+
+    # next scene: three in the shortlist. Open it, hesitate between them, pick one and go to its shop page.
+    mark("후보함 열기")
+    click(page.locator('[data-action="side-tab"][data-tab="t"]'), ms=800); page.wait_for_timeout(1500)
+    click(page.locator('[data-action="tray-view"]'), ms=750); page.wait_for_timeout(1500)
+    items = page.locator(".c-library-grid > li")
+    order = [s[3]["product"], s[5]["product"], s[6]["product"]]          # as saved: ivory, pink cable, pink mohair
+    pick = order.index(s[5]["product"])
+    mark("고민")
+    for n, (dx, dy, pause) in zip([0, 1, 2, 0, 2, 1], [(.5, .3, 1100), (.5, .35, 1200), (.5, .3, 1300), (.45, .4, 900), (.55, .35, 900), (.5, .3, 1500)]):
+        to(items.nth(n).locator("img").first, dx, dy, 650); page.wait_for_timeout(pause)
+    link = items.nth(pick).locator('a[href^="https://www.29cm.co.kr/products/"]')
+    to(link, 0.5, 0.5, 700); page.wait_for_timeout(900)
+    mark("29CM 링크 클릭")
+    page.mouse.down(); page.wait_for_timeout(70); page.mouse.up()
+    page.wait_for_timeout(700)
     mark("끝")
+    print("OPENED", [p.url for p in ctx.pages if p is not page], "LINK", link.get_attribute("href"))
     video = page.video
     ctx.close(); browser.close()
     path = video.path()
