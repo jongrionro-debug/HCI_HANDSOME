@@ -24,6 +24,9 @@ ASSETS = {
     "/consumer-http.js": ("consumer-http.js", "text/javascript; charset=utf-8"),
     # Phase 3 chat screen (STYLEMATE_UI=chat) and its locally bundled Pretendard (SIL OFL 1.1, no web-font request)
     "/consumer-chat.js": ("consumer-chat.js", "text/javascript; charset=utf-8"),
+    "/consumer-character.js": ("consumer-character.js", "text/javascript; charset=utf-8"),
+    **{f"/brand/lumi-character-{expression}.png": (f"brand/lumi-character-{expression}.png", "image/png")
+       for expression in ("neutral", "smile")},
     "/consumer-chat.css": ("consumer-chat.css", "text/css; charset=utf-8"),
     "/brand/lumi-logo.png": ("brand/lumi-logo.png", "image/png"),  # team logo (LUMI 로고.png, resized)
     "/brand/lumi-logo-1600.png": ("brand/lumi-logo-1600.png", "image/png"),  # same logo, sharp on the large start screen

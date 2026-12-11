@@ -913,3 +913,51 @@
 .chat-ui .c-side-tray { display: flex; flex-direction: column; max-height: calc(100dvh - 110px); }
 .chat-ui .c-side-tray > .c-tabs { flex: 0 0 auto; }
 .chat-ui .c-side-tray > .c-tabpane { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+/* Final L2: the supplied image character, with a static image underneath every expression. */
+.chat-ui .c-character { position: relative; display: block; width: 100%; height: 100%; pointer-events: none; }
+.chat-ui .c-character img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
+.chat-ui .c-character-smile { visibility: hidden; }
+.chat-ui .c-character.is-smile .c-character-smile[data-loaded="true"] { visibility: visible; }
+.chat-ui .c-character:has(.c-character-neutral[data-loaded="true"]) .c-character-fallback,
+.chat-ui .c-character.is-smile:has(.c-character-smile[data-loaded="true"]) .c-character-neutral { visibility: hidden; }
+.chat-ui .c-avatar.c-avatar-character { width: 40px; height: 40px; background: transparent; border-radius: 0; box-shadow: none; overflow: hidden; }
+.chat-ui .c-avatar.c-avatar-character::before { content: none; }
+/* Face crop from the full-body PNG; a little of the identifying fabric remains visible. */
+.chat-ui .c-avatar-character .c-character img { width: 64px; height: 59px; max-width: none; inset: -7px auto auto -12px; }
+.chat-ui .c-thinking .c-avatar.c-avatar-character { width: 56px; height: 56px; }
+.chat-ui .c-thinking .c-avatar-character .c-character img { width: 76px; height: 70px; inset: -5px auto auto -10px; }
+.chat-ui .c-character.c-character-hero { flex: none; width: 164px; height: 150px; margin: 0 0 -12px; }
+.chat-ui .c-character.c-character-finish { width: 72px; height: 66px; margin-bottom: 12px; }
+.chat-ui.c-with-character .c-home-center { gap: 14px; }
+.chat-ui.c-with-character .c-home-main { padding: 28px 20px max(28px, 6dvh); }
+.chat-ui.c-with-character .c-home-logo { width: clamp(240px, 50vw, 460px); max-width: 82vw; }
+.chat-ui .c-character-hero.is-current[data-state="idle"] { animation: c-character-float 5s ease-in-out infinite; }
+.chat-ui .c-character.is-current[data-state="thinking"] { animation: c-character-think 2.8s ease-in-out infinite; }
+.chat-ui .c-character.is-current[data-state="welcome"],
+.chat-ui .c-character.is-current[data-state="recommend"],
+.chat-ui .c-character.is-current[data-state="finish"] { animation: c-character-greet 1.5s ease-in-out both; animation-delay: var(--c-character-delay, 0ms); }
+.chat-ui .c-character.is-current[data-state="question"] { animation: c-character-question 1.5s ease-in-out both; animation-delay: var(--c-character-delay, 0ms); }
+.chat-ui .c-character.is-current[data-state="saved"] { animation: c-character-nod 1.5s ease-in-out both; animation-delay: var(--c-character-delay, 0ms); }
+.chat-ui .c-character[data-paused="true"] { animation-play-state: paused !important; }
+@keyframes c-character-float { 50% { transform: translateY(-3px); } }
+@keyframes c-character-think { 0%, 100% { transform: rotate(-3deg); } 50% { transform: translateY(-2px) rotate(3deg); } }
+@keyframes c-character-greet { 0%, 100% { transform: none; } 30% { transform: translateY(-5px) rotate(-5deg); } 65% { transform: translateY(-2px) rotate(3deg); } }
+@keyframes c-character-question { 0%, 100% { transform: none; } 35%, 65% { transform: rotate(-7deg); } }
+@keyframes c-character-nod { 0%, 100% { transform: none; } 30%, 65% { transform: translateY(3px) rotate(3deg); } 48% { transform: translateY(-1px); } }
+@media (max-width: 600px) {
+  .chat-ui .c-character.c-character-hero { width: 140px; height: 128px; }
+  .chat-ui .c-avatar.c-avatar-character { width: 36px; height: 36px; }
+  .chat-ui .c-avatar-character .c-character img { left: -14px; }
+  .chat-ui .c-thinking .c-avatar.c-avatar-character { width: 48px; height: 48px; }
+  .chat-ui .c-thinking .c-avatar-character .c-character img { width: 68px; height: 62px; left: -10px; }
+}
+@media (max-height: 720px) {
+  .chat-ui.c-with-character .c-character-hero { width: 110px; height: 100px; }
+  .chat-ui.c-with-character .c-home-center { gap: 10px; }
+  .chat-ui.c-with-character .c-home-main { padding: 20px 16px; }
+  .chat-ui.c-with-character .c-home-logo { width: 240px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-ui .c-character.is-current { animation: none; transform: none; }
+}
