@@ -14,7 +14,7 @@ from typing import Any
 
 from ..errors import StyleMateError
 from ..model_io import _nullable, _object, _prepare, _string, _strings, validate_extraction_v1
-from .situations import SITUATION_KEYS, allowed_values, situation_dictionary
+from .situations import SITUATION_KEYS, allowed_values, other_value, situation_dictionary
 
 POLARITIES = ("prefer", "avoid", "indifferent")
 REASONS = ("ambiguous_need", "unclear_situation", "possible_correction", "unstated_reason")
@@ -155,11 +155,23 @@ def validate_parse_v2(raw: Any, payload: dict[str, Any], registry: Any,
             warnings.append("situation_invalid")
             continue
         quote_ok(item["quote"], item["source_ids"])
-        if item["raw"] not in item["quote"] or item["value"] not in allowed_values(item["key"]):
-            warnings.append("situation_value")
-            continue
+        item = deepcopy(item)
+        # 2026-12-13: the model often widens raw past its quote ("면접 때 입을 셔츠 추천해줘" for "면접 때") or files a
+        # value under the wrong key. Dropping the situation also held every wish tied to it and asked
+        # "'셔츠'는 어떤 상황에 해당하나요?". Repair instead: raw falls back to the verified quote, the value moves
+        # to the key that has it (a value outside the dictionary is still dropped).
+        if item["raw"] not in item["quote"]:
+            item["raw"] = item["quote"]
+            warnings.append("situation_raw_repaired")
+        if item["value"] not in allowed_values(item["key"]):
+            home = next((k for k in SITUATION_KEYS if item["value"] in allowed_values(k) and item["value"] != other_value()), None)
+            if home is None:
+                warnings.append("situation_value")  # a value outside the dictionary is still dropped
+                continue
+            item["key"] = home
+            warnings.append("situation_key_repaired")
         seen_ids.add(item["id"])
-        situations.append(deepcopy(item))
+        situations.append(item)
 
     known_situations = {s["id"] for s in situations} | {s["id"] for s in previous_situations}
     canonical = registry.describe()
