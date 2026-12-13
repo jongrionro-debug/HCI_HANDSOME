@@ -75,6 +75,8 @@ L2와 최종 LUMI의 이해 패널은 [panel.py](../src/stylemate_memory/graph/p
 
 최종 LUMI 시작 화면·자유 대화는 graph/chat 실행에 `LUMI_APP=on`을 추가해 켠다. 별도 조건 설정이 없으면 **L2로 시작**하며 구조화 추천·시각 코어·편집 패널을 쓰고 장기 기억은 사용하지 않는다. 명시한 서버/요청 조건은 유지한다. 데이터·모델·SigLIP 준비는 [최신 DB 연결](specs/catalog-setup.md)을 따른다. 실제 모델 품질과 참가자 효과는 합성 브라우저 검사만으로 보장하지 않는다.
 
+여러 사람이 한 서버를 쓸 때는 `LUMI_MULTI_USER=on`을 더한다. 첫 화면에서 이름을 묻고 브라우저에 기억하며, 요청마다 `X-Lumi-User` 헤더로 보낸다. 서버는 이름마다 `ConsumerService`와 대화 DB(`<STYLEMATE_DB 폴더>/users/<이름 해시>.sqlite3`, graph 체크포인트 포함)를 따로 두고, 상품 DB·이미지·SigLIP 벡터는 함께 쓴다. 이름은 로그인이 아니라 구분용 표시이며 같은 이름이면 같은 대화를 이어 본다. `LUMI_USER_IDLE`초(기본 1800) 동안 쓰지 않은 사람의 서비스는 닫고(파일 유지), 동시에 `LUMI_MAX_USERS`명(기본 20)까지 연다. 끄면 이전처럼 고정 사용자 한 명이다.
+
 첫 응답에서는 품목이 명확한 직접 검색(예: “여성 니트 추천해줘”)을 별도 대화 분류 모델 호출 없이 추천 경로로 보낸다. 코디·비교·관리 조언과 여러 품목을 함께 언급하는 질문은 분류 경로를 유지한다. 상품 캐시는 요청 품목만 PI Map을 읽으며, 결과 문장이 준비되면 후속 자연어 답변 모델을 기다리는 동안에도 먼저 표시한다. 미확인 조건에 대한 반복 안내(“원하신 정도까지 맞추지는 못했어요”)는 새 응답에서 만들지 않고, 과거 대화에서도 표시하지 않는다. 내부 미확인 상태는 유지한다. 실제 응답 시간은 네트워크·모델 호출·SigLIP 최초 로딩에 따라 달라지므로 모델 호출 생략과 실제 지연 단축 수치를 구분한다.
 
 정본 계약은 [study-systems.md](specs/study-systems.md), 교차 점검은 [agent-scenario.md](specs/agent-scenario.md)다. 패널 회귀는 [test_understanding_panel.py](../tests/test_understanding_panel.py), 세 조건 공통 화면과 패널·모바일은 [check_chat_browser.mjs](../tests/check_chat_browser.mjs)·최종 앱 모드 [check_lumi_panel_browser.mjs](../tests/check_lumi_panel_browser.mjs)로 검증한다.

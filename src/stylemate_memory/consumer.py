@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
+import unicodedata
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .app import ConsumerService, _error
@@ -48,7 +53,72 @@ def _decode(data: bytes) -> Any:
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
 
 
-def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServer:
+USER_HEADER = "X-Lumi-User"
+
+
+def user_name(raw: str | None) -> str:
+    """The display name a visitor typed (URL-encoded in USER_HEADER), normalised; ValueError when unusable."""
+    if not raw:
+        raise ValueError("user name required")
+    name = " ".join(unicodedata.normalize("NFC", unquote(raw, errors="strict")).split())
+    if not 1 <= len(name) <= 20 or any(unicodedata.category(ch).startswith("C") for ch in name):
+        raise ValueError("invalid user name")
+    return name
+
+
+class UserHub:
+    """One ConsumerService per visitor name (LUMI_MULTI_USER=on), so visitors never share a conversation.
+
+    The name is a label, not authentication: the same name reopens the same conversations. Each name gets its own
+    memory/graph SQLite files from factory(key); the catalog, images and SigLIP vectors are shared. Services idle for
+    longer than idle seconds are closed (their files stay), and at most limit are open at once.
+    """
+
+    def __init__(self, factory: Callable[[str], ConsumerService], *, idle: float = 1800, limit: int = 20,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._factory, self._idle, self._limit, self._clock = factory, idle, limit, clock
+        self._open: dict[str, tuple[ConsumerService, float]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def key(name: str) -> str:
+        return hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()[:16]
+
+    def get(self, raw: str | None) -> ConsumerService:
+        key = self.key(user_name(raw))
+        closing: list[ConsumerService] = []
+        try:
+            with self._lock:
+                now = self._clock()
+                for k, (service, used) in list(self._open.items()):
+                    if k != key and now - used > self._idle and not service._jobs:
+                        closing.append(self._open.pop(k)[0])
+                if key in self._open:
+                    service = self._open[key][0]
+                else:
+                    if len(self._open) >= self._limit:
+                        idle = sorted((used, k) for k, (s, used) in self._open.items() if not s._jobs)
+                        if not idle:
+                            raise StyleMateError("provider_unavailable", "지금 사용하는 사람이 많아요. 잠시 후 다시 시도해 주세요.")
+                        closing.append(self._open.pop(idle[0][1])[0])
+                    service = self._factory(key)
+                self._open[key] = (service, now)
+                return service
+        finally:
+            for service in closing:
+                service.close()
+
+    def close(self) -> None:
+        with self._lock:
+            services = [s for s, _ in self._open.values()]
+            self._open.clear()
+        for service in services:
+            service.close()
+
+
+def make_server(service: ConsumerService, port: int = 8766, hub: UserHub | None = None) -> ThreadingHTTPServer:
+    """hub=None: the single trusted tester. With a hub, state/command/talk go to the caller's own service
+    (USER_HEADER); images and static files stay shared and come from service."""
     root = Path(__file__).parent
 
     class Handler(BaseHTTPRequestHandler):
@@ -76,6 +146,9 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+        def _service(self) -> ConsumerService:
+            return service if hub is None else hub.get(self.headers.get(USER_HEADER))
+
         def _fail(self, status: int, code: str) -> None:
             self._send(status, {"error": _error(StyleMateError(code))})
 
@@ -95,7 +168,7 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                     # E's fixture assets stay untouched. Only the served entry
                     # chooses A's real local command/state adapter.
                     html = (root / "consumer.html").read_text(encoding="utf-8")
-                    html = html.replace('data-adapter="fixture"', 'data-adapter="http"').replace('./consumer.js', './consumer-http.js')
+                    html = html.replace('data-adapter="fixture"', 'data-adapter="http"' + (' data-multi-user="on"' if hub else '')).replace('./consumer.js', './consumer-http.js')
                     self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
                 elif url.path in ASSETS and not query:
                     name, mime = ASSETS[url.path]
@@ -103,7 +176,7 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 elif url.path == "/api/state":
                     if set(query) - {"request_id"} or any(len(v) != 1 or not v[0] for v in query.values()):
                         raise StyleMateError("invalid_input")
-                    self._send(200, service.state(query.get("request_id", [None])[0]))
+                    self._send(200, self._service().state(query.get("request_id", [None])[0]))
                 elif url.path.startswith("/api/images/"):
                     image_id = unquote(url.path[len("/api/images/"):])
                     if (set(query) != {"version"} or len(query["version"]) != 1
@@ -115,7 +188,7 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 else:
                     self._fail(404, "not_found")
             except StyleMateError as exc:
-                self._send(404 if exc.code == "not_found" else 409 if exc.code in ("stale_context", "version_conflict", "request_expired") else 400,
+                self._send(404 if exc.code == "not_found" else 503 if exc.code == "provider_unavailable" else 409 if exc.code in ("stale_context", "version_conflict", "request_expired") else 400,
                            {"error": _error(exc)})
             except (ValueError, UnicodeError, RecursionError):
                 self._fail(400, "invalid_input")
@@ -144,13 +217,18 @@ def make_server(service: ConsumerService, port: int = 8766) -> ThreadingHTTPServ
                 data = self.rfile.read(length)
                 if len(data) != length:
                     raise ValueError
+                try:
+                    caller = self._service()
+                except StyleMateError as exc:
+                    self._send(503 if exc.code == "provider_unavailable" else 400, {"error": _error(exc)})
+                    return
                 if self.path == "/api/talk":
                     try:
-                        self._send(200, service.talk(_decode(data)))
+                        self._send(200, caller.talk(_decode(data)))
                     except StyleMateError as exc:
                         self._send(503 if exc.code == "provider_unavailable" else 400, {"error": _error(exc)})
                     return
-                result = service.command(_decode(data))
+                result = caller.command(_decode(data))
                 status = 400 if result["outcome"] == "rejected" else 202 if result["outcome"] == "accepted" else 200
                 if result["error"] and result["error"]["code"] in ("version_conflict", "stale_context", "idempotency_conflict"):
                     status = 409
@@ -194,9 +272,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def multi_user() -> bool:
+    return os.environ.get("LUMI_MULTI_USER", "off").strip().casefold() == "on"
+
+
+def open_hub(settings: ConsumerSettings) -> UserHub:
+    """Per-name services: <db dir>/users/<key>.sqlite3 (+ .graph.sqlite3), sharing one model gateway."""
+    import dataclasses
+    gateway = settings.gateway()
+    users = settings.db.parent / "users"
+    users.mkdir(parents=True, exist_ok=True)
+
+    def factory(key: str) -> ConsumerService:
+        return dataclasses.replace(settings, db=users / f"{key}.sqlite3", user_id=f"lumi-{key}").open_service(gateway=gateway)
+    return UserHub(factory, idle=float(os.environ.get("LUMI_USER_IDLE", "1800")),
+                   limit=int(os.environ.get("LUMI_MAX_USERS", "20")))
+
+
 def serve(settings: ConsumerSettings) -> int:
+    hub = open_hub(settings) if multi_user() else None
     with settings.open_service() as service:
-        server = make_server(service, settings.port)
+        server = make_server(service, settings.port, hub)
         print(f"LUMI consumer: http://127.0.0.1:{server.server_port} (provider={settings.provider}, engine={settings.engine})", flush=True)
         try:
             server.serve_forever()
@@ -204,6 +300,8 @@ def serve(settings: ConsumerSettings) -> int:
             pass
         finally:
             server.server_close()
+            if hub is not None:
+                hub.close()
     return 0
 
 
