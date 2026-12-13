@@ -14,7 +14,7 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 ## 최신 DB 연결
 
-현재 데이터는 **`lumi-pi-unified 2.zip`의 17,438개 상품·이미지**다. [압축 해제 → SQLite/Map → SigLIP 준비 → B·L1·L2 실행 안내](docs/specs/catalog-setup.md)를 따른다. 기존 소규모 임베딩 Release만으로 새 L1/L2를 실행할 수 없다. 원본 ZIP·이미지·실행 DB는 팀 공유 파일로 별도 전달한다.
+현재 데이터는 **29CM 전체본 `lumi-full`에서 손상 이미지 2,101개를 뺀 28,952개 상품·이미지**다(배포 앱과 동일). [준비 → SQLite/Map → SigLIP 준비 → B·L1·L2 실행 안내](docs/specs/catalog-setup.md)를 따른다. 기존 소규모 임베딩 Release만으로 새 L1/L2를 실행할 수 없다. 원본·이미지·실행 DB는 팀 공유 파일로 별도 전달한다.
 
 ## B·L1·L2 팀 구현 시작
 

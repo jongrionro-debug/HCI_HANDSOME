@@ -1,6 +1,6 @@
 # 상품·PI 수집
 
-완성된 최신 연구 데이터 `lumi-pi-unified 2.zip`을 사용하는 팀원은 [DB 연결 안내](catalog-setup.md)를 먼저 따른다. 이 패키지는 29CM 상품 17,438개이며 재크롤링/모델 보완을 하지 않는다. 아래는 원자료를 수집·정규화하는 별도 작업의 계약이다.
+완성된 최신 연구 데이터(전체본 `lumi-full`)를 사용하는 팀원은 [DB 연결 안내](catalog-setup.md)를 먼저 따른다. 실행 카탈로그는 29CM 상품 28,952개이며 재크롤링/모델 보완을 하지 않는다. 아래는 원자료를 수집·정규화하는 별도 작업의 계약이다.
 
 현재 카탈로그를 만드는 수집 경로와 정규화 계약이다. 카탈로그는 29CM(카테고리 수집)과 Shopify 두 곳(Cole Buxton·Wax London)의 상·하의 상품이다. PI 축과 값 형태는 [ADR 0016](../adr/0016-pi-v3-value-shapes.md)(v3), value는 수집 데이터에서 정한다는 [ADR 0010](../adr/0010-derive-pi-values-from-collected-products.md)을 따른다. v2 → v3 빌드 순서는 [project.md](../project.md#수집)에 있다.
 
