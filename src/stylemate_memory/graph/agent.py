@@ -189,6 +189,8 @@ Study core additions:
   Do not put sleeve and body requests into one Length critique: Top Length mixes sleeve and body categories.
   A cropped BODY can use PI Length Cropped; slightly shorter long SLEEVES remain separate/unverified.
   A physical request stays recorded even if no current tool can verify it. Do not invent product measurements.
+  Example: "비치는 건 싫어" -> dimension fabric_opacity, summary "비침", polarity avoid, verification physical,
+  pi_axes [], pi_coverage none, en null. Avoid supplies the negative direction; do not label it "비침 없음".
   pi_axes lists ONLY axes that express THIS requirement (pattern -> Pattern, garment_type -> Type).
   pi_coverage exact means those PI values FULLY express this requirement; partial means some qualifiers remain;
   none means PI cannot express it. Never reuse another clause's tool just because the quote overlaps.
@@ -393,7 +395,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                 bindings, price = [{"feature": axis, "values": list(dict.fromkeys(values)), "match": "any"}], None
             if "track_requirement" in names and axis != 'Price':
                 from .dialogue import pi_semantic_issue
-                issue = pi_semantic_issue(axis, values, args['quote'], pi)
+                issue = pi_semantic_issue(axis, values, args['quote'], pi, args.get('polarity'))
                 if issue:
                     drop(name, issue)
                     continue
@@ -435,10 +437,24 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                     or args.get("direction") not in VISUAL_DIRECTIONS or args.get("strength") not in VISUAL_STRENGTHS):
                 drop(name, "visual_shape")
                 continue
+            # The direction supplies the negation. Reject an already-negated
+            # target rather than turning "장식 없이 깔끔한" into an unwanted look.
+            # "로고 없는 옷은 싫어" explicitly rejects the absence and remains valid.
+            from . import preferences as pref_state
+            canonical = pref_state.normalize_visual({'kind':'visual','polarity':'avoid','text':label,
+                'quote':args['quote'],'en':args.get('en')}) if args['direction']=='absent' else {}
+            if canonical.get('semantic_canonical'):
+                label = canonical['text']
+                args = dict(args, target=label, en=canonical['en'])
+            issue=pref_state.avoidance_issue(label,args['quote'],args.get('en')) if args['direction']=='absent' else None
+            if issue:
+                drop(name, issue)
+                continue
             named = _named_value(label, pi)
             if named and "track_requirement" in names:
                 from .dialogue import pi_semantic_issue
-                if pi_semantic_issue(named[0], [named[1]], args['quote'], pi):
+                if pi_semantic_issue(named[0], [named[1]], args['quote'], pi,
+                                     'avoid' if args['direction']=='absent' else 'prefer'):
                     named = None  # coarse label normalization must not swallow a specific visual request
             if named:  # a dictionary value: the PI path filters products now, no VLM needed
                 axis, value = named
@@ -521,6 +537,21 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                     or args.get('pi_coverage', 'exact') not in ('exact', 'partial', 'none')):
                 drop(name, 'requirement_coverage_shape')
                 continue
+            if args['dimension']=='fabric_opacity':
+                # Opacity cannot be verified from a product photo, even when the
+                # model inconsistently labels this same dimension as appearance.
+                args=dict(args,verification='physical',pi_axes=[],pi_coverage='none')
+            if args['verification']=='physical':
+                args=dict(args,en=None)
+            if args['polarity']=='avoid':
+                from . import preferences as pref_state
+                canonical=pref_state.normalize_feature(args)
+                english=None if args['verification']=='physical' else canonical.get('en')
+                issue=pref_state.avoidance_issue(canonical['summary'],args['quote'],english)
+                if issue:
+                    drop(name,issue)
+                    continue
+                args=dict(args,summary=canonical['summary'],en=english)
             requirements.append(dict(args, target_id=target_id))
             accepted.append(name)
             kept_calls.append(deepcopy(call))

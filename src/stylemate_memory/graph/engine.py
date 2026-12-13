@@ -823,6 +823,11 @@ class GraphEngine:
         """ADR 0015: gender, situation chip, consented memories and free-situation linking."""
         intent["started"] = True
         intent["gender"] = start.get("gender")
+        if start.get('continuation'):
+            context = start['continuation']
+            intent['preferences'] = deepcopy(context['preferences'])
+            intent['situations'] = deepcopy(context['situations'])
+            intent['continued_from'] = context['request_id']
         situation = start.get("situation")
         if situation:
             intent["situations"] = [situation]

@@ -25,6 +25,12 @@ class CheckTests(unittest.TestCase):
     def test_a_colour_no_product_has_is_refused(self):
         self.assertIsNone(reply.check("베이지 니트로 골라 봤어요.", DATA, self.words))
 
+    def test_an_unverified_need_is_not_product_reassurance(self):
+        data=DATA|{'user_said':'비치는 건 싫어','unverified_requirements':[
+            {'summary':'비침','quote':'비치는 건 싫어','terms':['비침','시스루']}]}
+        self.assertIsNone(reply.check('비침 걱정 없이 입어도 안심이에요.',data,self.words))
+        self.assertEqual(reply.check('네이비 니트로 골라봤어요.',data,self.words),'네이비 니트로 골라봤어요.')
+
     def test_system_wording_and_report_openings_are_refused(self):
         self.assertIsNone(reply.check("네이비 속성을 반영했어요.", DATA, self.words))
         self.assertIsNone(reply.check("말씀하신 니트로 골라 봤어요.", DATA, self.words))
@@ -66,6 +72,21 @@ class TalkRoutingTests(unittest.TestCase):
             result=talk.handle(service,{'request_id':None,'text':'여성 니트 추천해줘'})
         self.assertEqual((result['route'],result['garment'],result['gender']),('search','Top','women'))
         service._models.submit.assert_not_called()
+
+    def test_explicit_category_change_uses_the_requested_category(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from concurrent.futures import Future
+        future=Future();future.set_result({'route':'search','message':'','suggest':'','garment':'Top','gender':None})
+        service=SimpleNamespace(_graph=Mock(),_models=Mock(),_graph_bridge=Mock(),gateway=Mock())
+        service._graph.intent.return_value={'condition':'L2','targets':[{'garment_type':'Outer'}]}
+        service._graph.talks.return_value=[]
+        service._graph_bridge._db.return_value=([],[],[])
+        service._models.submit.return_value=future
+        with patch.dict(os.environ,{'LUMI_APP':'on'}):
+            result=talk.handle(service,{'request_id':'old','text':'니트 보여줘'})
+        self.assertEqual((result['route'],result['garment']),('search','Top'))
+        service._models.submit.assert_called_once()
 
 
 class ReplyGateway(AgentGateway):

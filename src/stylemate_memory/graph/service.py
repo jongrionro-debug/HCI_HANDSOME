@@ -320,6 +320,7 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
     clarify = intent.get("clarify") if prompt else None
     return {
         "outcome": intent["outcome"], "set_id": last["set_id"],
+        **({'continued_from': intent['continued_from']} if intent.get('continued_from') else {}),
         "slots": {c["candidate_id"]: c["slot"] for c in last["cards"]},
         "chips": chips,
         "question": question,
@@ -1117,6 +1118,8 @@ def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str
     event |= {"start": {"gender": info["gender"], "situation": info["situation"], "condition": info.get("condition")},
               "novel_hint": info["novel_hint"],
               "chat_text": info.get("text")}
+    if info.get('continuation'):
+        event['start']['continuation'] = info['continuation']
     run_turn(service, request_id, command_id, event)
 
 

@@ -277,6 +277,7 @@ export function chatScreen(x) {
   return `<div class="chat-ui c-workspace${app ? " c-app" : ""}${x.arriving ? " c-arrive" : ""}">${app ? appBar(x, g) : topBar(x, g)}
     <div class="c-body">
       <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
+        ${app && g.continued_from ? `<div class="c-scope-return">${button('resume', '이전 품목의 대화·후보함 보기', `data-request="${x.esc(g.continued_from)}" class="c-btn quiet"`, x.busy)}</div>` : ''}
         ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}${app ? queuedNote(x) : ""}
         <div class="c-status-slot">${x.statusMarkup()}</div>
         ${composer(x, g)}

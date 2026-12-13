@@ -360,6 +360,23 @@ def positive_feature(text: str) -> str:
     return text.strip()
 
 
+def disliked_absence(name: str, quote: str) -> bool:
+    """'로고 없는 건 싫어' rejects absence, not the logo itself."""
+    return bool(name.strip() and re.search(re.escape(name.strip())+
+        r'\s*(?:가|이|은|는)?\s*없(?:는|던|어|으|음|이).{0,14}(?:싫|원하지)',quote,re.I))
+
+
+def avoidance_issue(label: str, quote: str, en: str | None = None) -> str | None:
+    if disliked_absence(label,quote):
+        return 'disliked_absence_not_feature_avoidance'
+    if re.search(r'(?:않|없|없이).{0,14}(?:싫|피하|제외|말고|부담|원하지)',quote):
+        return None  # rejecting an absent property is a legitimate double negative
+    if (re.search(r'지\s*않|없(?:는|이|음)',label)
+            or re.search(r'\b(?:not|no|without)\b|\bnon[-\s]',en or '',re.I)):
+        return 'negated_avoidance_target'
+    return None
+
+
 def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
     """Repair a duplicated absence operator only when the source does not reject the absent feature itself.
 
@@ -374,6 +391,7 @@ def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
         degree = bool(re.search(r'덜|조금|줄|너무|과하|과한',quote))
         out['text'] = '강한 표면 광택' if degree else '표면 광택'
         out['en'] = 'a garment with a highly glossy shiny surface' if degree else 'a garment with a glossy shiny surface'
+        out['semantic_canonical'] = True
         return out
     text=item.get('text') or ''
     en=item.get('en') or ''
@@ -401,6 +419,19 @@ def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
 
 def normalize_feature(item: dict[str, Any]) -> dict[str, Any]:
     if item.get('kind')=='visual':return normalize_visual(item)
+    if item.get('polarity')=='avoid' and item.get('summary'):
+        # The direction already says to avoid this target. "비침 방지" or
+        # "로고 없음 방지" would add another negative operator to the chip.
+        target=re.sub(r'\s*(?:방지|기피|회피|배제|제외|지양|싫음|거부)$','',item['summary']).strip()
+        if target and target!=item['summary']:
+            item=dict(item,summary=target,semantic_original={'summary':item['summary']})
+    if item.get('verification')=='physical' and item.get('polarity')=='avoid' and item.get('summary'):
+        # Presentation of an unverified physical need still needs a single direction.
+        # Do not turn "avoid opacity" into "avoid no transparency".
+        if not re.search(r'(?:않|없|없이).{0,14}(?:싫|원하지)',item.get('quote') or ''):
+            positive=positive_feature(item['summary'])
+            if positive != item['summary']:
+                return dict(item,summary=positive,semantic_original={'summary':item['summary']})
     if item.get('summary') and item.get('verification')!='physical':
         proxy=dict(item,kind='visual',text=item['summary'])
         changed=normalize_visual(proxy)
@@ -409,6 +440,7 @@ def normalize_feature(item: dict[str, Any]) -> dict[str, Any]:
             out.setdefault('semantic_original',{'summary':item['summary'],'en':item.get('en')})
             out['summary'],out['en']=changed['text'],changed['en']
             out['polarity']=changed.get('polarity',item.get('polarity'))
+            if changed.get('semantic_canonical'):out['semantic_canonical']=True
             if re.search(r'반질|번들|광택|윤기',item.get('quote') or '') and re.search(r'덜|조금|줄|너무|과하',item.get('quote') or ''):
                 out['terms']=[]  # A relative amount cannot be excluded by matching a broad title word.
             return out

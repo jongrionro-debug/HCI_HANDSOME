@@ -278,10 +278,18 @@ def reading_axes(intent: dict[str, Any], quote: str) -> set[str] | None:
     return set().union(*(requirement_axes(r) for r in rows)) if rows else None
 
 
-def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, Any]) -> str | None:
+def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, Any], polarity: str | None = None) -> str | None:
     """Reject known coarse substitutions; schema membership alone is not semantic equivalence."""
-    if axis=='Detail' and 'Buttons' in values and re.search(r'눈에|튀|작은|작게|두드러|은은|덜|적당',quote):
+    if polarity == 'avoid':
+        for value in values:
+            names=[value, *value_label(axis,value).split('·')]
+            if any(prefs.disliked_absence(name,quote)
+                   for name in names if len(name.strip())>=2):
+                return 'disliked_absence_not_feature_avoidance'
+    if axis=='Detail' and 'Buttons' in values and re.search(r'눈에|튀|작은|작게|두드러|은은|덜|적당|큰|크게|크기|단추.{0,6}커',quote):
         return 'button_visibility_not_presence'
+    if axis=='Pattern' and 'Logo' in values and re.search(r'눈에|튀|작은|작게|두드러|은은|덜|적당|큰|크게|크기|로고.{0,6}커',quote):
+        return 'logo_visibility_not_presence'
     if axis in ('Texture','Fabric') and set(values)&{'Fuzzy','Fur','Shearling'} and re.search(r'너무|과하|과한|적당|덜|살짝|많이|조금',quote):
         return 'fur_degree_not_absence'
     if axis == 'Detail' and 'Collar' in values and re.search(
@@ -296,7 +304,8 @@ def pi_semantic_issue(axis: str, values: list[str], quote: str, pi: dict[str, An
         named = any(value_label(axis, v).casefold() in quote.casefold() or v.casefold() in quote.casefold()
                     for v in values)
         non_solid = set((pi.get(axis) or {}).get('values') or []) - {'Solid', 'Dot'}
-        if not named and not (set(values) >= non_solid or (values == ['Solid'] and re.search(r'무지|solid', quote, re.I))):
+        if not named and not (set(values) >= non_solid or (values == ['Solid'] and re.search(
+                r'무지|solid|(?:무늬|패턴)\s*(?:가|이|은|는)?\s*없(?:는|이|었)', quote, re.I))):
             return 'pattern_not_named'
     allowed = concrete_reading_axes(quote)
     if allowed is not None and axis not in allowed:
@@ -338,7 +347,7 @@ def repair_mappings(intent: dict[str, Any], dictionary: dict[str, Any]) -> None:
             item['text'], item['en'] = '광택이 덜한 표면감', 'a garment with a low sheen matte surface'
     for bucket in ('required_constraints', 'confirmed_preferences'):
         for item in prefs.active(state, bucket, kind='pi'):
-            issue = pi_semantic_issue(item['axis'], item['values'], item.get('quote', ''), dictionary)
+            issue = pi_semantic_issue(item['axis'], item['values'], item.get('quote', ''), dictionary, item.get('polarity'))
             if not issue:
                 continue
             if issue=='attribute_outside_request' and any(ref.startswith(('obs-','hyp-','panel:')) for ref in item.get('evidence_refs', [])):

@@ -15,7 +15,7 @@ os.environ["STYLEMATE_UI"] = "chat"
 
 from stylemate_memory.app import ConsumerService  # noqa: E402
 from stylemate_memory.consumer import make_server  # noqa: E402
-from stylemate_memory.graph import agent as ag, baseline, conversation  # noqa: E402
+from stylemate_memory.graph import agent as ag, baseline, conversation, talk  # noqa: E402
 from stylemate_memory.model_io import FakeModelGateway  # noqa: E402
 from stylemate_memory.registry import load_registry  # noqa: E402
 from tests.consumer_browser_fixture import synthetic_image  # noqa: E402
@@ -29,6 +29,9 @@ class ChatScriptGateway(FakeModelGateway):
     agent = True
 
     def complete(self, instructions, payload, schema):
+        if instructions == talk.INSTRUCTIONS:
+            text=payload['user_said']
+            return {'route':'search','message':'','suggest':'','garment':'Top' if '니트' in text else 'Outer','gender':None}
         if instructions in (conversation.REPLY_INSTRUCTIONS, conversation.APP_REPLY_INSTRUCTIONS):
             names=' · '.join(p['title'] for p in payload['products'])
             return {'message':names+'를 비교했어요.\n추정: 현재 목적과 함께 볼 수 있어요.\n확인 필요: 실제 착용감은 확인이 필요해요.'}
@@ -37,6 +40,17 @@ class ChatScriptGateway(FakeModelGateway):
         if instructions in (ag.AGENT_INSTRUCTIONS, ag.STUDY_INSTRUCTIONS):  # L1/L2 use the study core's instructions
             text = " ".join(s["content"] for s in payload["sources"] if s["kind"] == "user_text")
             tools = []
+            phrase='과하지 않게 귀여우면서 좀 어른스러운 느낌'
+            if phrase in text:
+                tools.append(tool('add_impression',target_id=None,quote=phrase,content=phrase,
+                    fea=[{'category':'Expressive','subcategory':'Role','tag':'Working professional'}],
+                    hypotheses=[],strength='soft',applies=REQUEST,en='a cute yet mature understated garment'))
+            if '비치는 건 절대 싫어' in text:
+                tools.append(tool('track_requirement',target_id=None,quote='비치는 건 절대 싫어',
+                    dimension='fabric_opacity',summary='비침',polarity='avoid',verification='physical',terms=[],en=None))
+            if '네이비' in text:
+                tools.append(tool('update_pi',target_id=None,axis='Color',values=['Navy'],polarity='prefer',
+                                  strength='soft',quote='네이비',content='네이비',applies=REQUEST,price=None))
             if "너무 화려하기보다" in text:
                 quote='너무 화려하기보다'
                 tools += [tool('add_visual_condition',target_id=None,target='화려하지 않은 디자인',direction='absent',strength='want',quote=quote,en='no busy loud prints or decoration'),
@@ -106,6 +120,12 @@ def main():
                            "source": record["source"] | {"url": f"https://example.invalid/{pid}"},
                            "images": [record["images"][0] | {"image_id": f"image-{pid}", "location": f"{pid}.png"}]}
         records.append(record)
+    for i in range(12):
+        record=top(i)
+        pid=f'o{i:02}'
+        records.append(record | {'product_id':pid,'title':f'합성 재킷 {pid}','garment_type':'Outer',
+            'raw_metadata':record['raw_metadata'] | {'group':'outer','type':['Blazer']},
+            'images':[record['images'][0] | {'image_id':f'image-{pid}','location':f'{pid}.png'}]})
     for i, record in enumerate(records):
         (images / record["images"][0]["location"]).write_bytes(synthetic_image(COLORS[i % 4], "Slim" if i % 2 else "Wide"))
     (root / "catalog.json").write_text(json.dumps(records), encoding="utf-8")

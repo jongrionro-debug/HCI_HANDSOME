@@ -393,6 +393,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
         candidates = [item.get('quote'), label]
     if item.get('panel_note'):
         candidates = [label]  # after an edit the old evidence must not become the new chip title
+    meaningful = None
     for candidate in candidates:
         if not candidate:
             continue
@@ -408,9 +409,14 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
         text = re.sub(r'\s*(?:인상|느낌|분위기|스타일)(?:을|를)?\s*(?:주는|보이는)$', '', text)
         text = re.sub(r'([가-힣]{2,})하고\s*', r'\1함 · ', text)
         text = re.sub(r'([가-힣]{2,})한$', r'\1함', text).strip(' ·')
+        if text and meaningful is None:
+            meaningful = text
         if 0 < len(text) <= 20 and not re.search(r'(?:어요|아요|에요|해요|입니다|합니다|싶어|주세요)$', text):
             return ('피하기: ' if item.get('polarity')=='avoid' and not text.startswith('피하기:') else '') + text
-    # Do not cut off an unparsed sentence and accidentally hide negation or attach a new PI interpretation.
+    # A compound request may need more than 20 characters. Keep its actual meaning
+    # instead of "원하는 분위기", which _tidy would shorten further to "원하는".
+    if meaningful:
+        return ('피하기: ' if item.get('polarity')=='avoid' and not meaningful.startswith('피하기:') else '') + meaningful
     return {'feeling':'원하는 분위기', 'visual':'외형 조건'}.get(item.get('kind'), {
         'sleeve_length':'소매 길이', 'body_length':'몸판 기장', 'fabric_opacity':'비침 조건',
         'fabric_structure':'원단 조건', 'neckline':'목 형태', 'reference_mood':'선택한 옷의 분위기',
@@ -453,6 +459,7 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
                      'status': ('상황에서 추정' if item.get('source')=='situation' else '확인 전 추정') if group=='guess'
                                else '확인할 정보 부족' if group=='unverified' else '사용자 요구',
                      'source': item.get('source'),
+                     'verification': item.get('verification'),
                      'origin_label': prefs.ORIGIN_LABELS['system' if group=='guess' else 'user'],
                      'can_confirm': bucket=='hypotheses'})
     return rows
@@ -666,6 +673,8 @@ _TAIL = re.compile(r'\s*(?:(?:한|인|스러운|스런|해\s*보이는)\s*)?(?:�
 def _word_form(text: str) -> str:
     """A chip reads as a word, not the user's sentence: "좀 더 섹시한 느낌" / "섹시했으면" -> "섹시"."""
     word = str(text or '').strip()
+    if len(word) > 20 or re.search(r'지만|면서|고\s', word):
+        return word  # compound meaning is more useful than a short, truncated adjective
     for _ in range(3):
         shorter = _TAIL.sub('', _LEAD.sub('', word)).strip()
         if len(shorter) < 2 or shorter == word:
@@ -692,12 +701,12 @@ def _tokens(text):
 
 def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Final LUMI panel (2026-12-11): what reads as noise to a shopper is folded away, never lost.
-    - a raw sentence the system could not read yet ("좀 더 색감 있는걸로", unverified) is not shown;
+    - an unread residual ("좀 더 색감 있는걸로", unverified) is not shown; explicit physical needs stay visible;
     - a free-text item that only repeats a dictionary item of the same direction ("니트" under "스웨터·니트",
       "칙칙한 톤" beside "어두운 톤") is merged into it, so removing the one removes both."""
     shown, folded = [], []
     for row in rows:
-        if row.get('axis') is None and row.get('group') == 'unverified':
+        if row.get('axis') is None and row.get('group') == 'unverified' and row.get('verification') != 'physical':
             continue
         shown.append(row)
     keep = []

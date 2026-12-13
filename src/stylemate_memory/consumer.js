@@ -38,6 +38,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   let characterSavePending = null;  // accepted async saves react only after the existing state poll completes
   let state = null;
   let busy = false;
+  let commandFinished = Promise.resolve();
   let panel = null;
   let startMode = "onboarding";
   let detailsOpen = false;
@@ -906,6 +907,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     silentPanel = (outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action))
       || (app() && Boolean(saveChanges(outgoing.action)));  // storing in 후보함 shows no "옷을 고르는 중"
     if (app()) for (const [id, on] of saveChanges(outgoing.action) ?? []) localSaves.set(id, on);
+    let finishCommand;
+    commandFinished = new Promise(resolve => { finishCommand = resolve; });
     busy = true; localError = null; notice = ""; clearTimeout(pollTimer); patchSaves(); render();
     try {
       const result = await adapter.command(clone(outgoing));
@@ -941,6 +944,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       return null;
     } finally {
       busy = false;
+      finishCommand();
       if (state?.operation !== "running") silentPanel = false;
       render(); schedulePoll(); setTimeout(drain, 0);
       if (document.activeElement === document.body) {
@@ -1469,13 +1473,30 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
         if (text && appBusy() && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
           queue.push({ text }); d.text = ""; d.version += 1; render(); scrollThreadEnd(); return;
         }
-        if (text && isQuestion(text) && !directSearch(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+        const currentGarment = state.request?.targets?.[0]?.garment_type;
+        const mentionsOtherGarment = Object.entries(GARMENT_WORDS).some(([g, re]) => g !== currentGarment && re.test(text));
+        if (text && (mentionsOtherGarment || DRESS.test(text) || (isQuestion(text) && !directSearch(text)
+            && !d.selections?.length && !d.references?.length && !d.productReferences?.length))) {
+          const sourceRequest = requestId(), sourceGeneration = generation;
           talkWaiting = text; d.text = ""; d.version += 1; render(); scrollThreadEnd();
           let r = null;
-          try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
+          try { r = await adapter.talk({ request_id: sourceRequest, text }); } catch { r = null; }
+          await commandFinished;  // include a panel edit/save made while the classifier was working
           talkWaiting = null;
+          if (disposed || requestId() !== sourceRequest || generation !== sourceGeneration || panel === 'start' || !isOpen()) return;
           if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); setTimeout(drain, 0); return; }
           d.text = text; d.version += 1;  // a change of what to look for: the usual turn
+          if (r?.route === 'search' && r.garment && r.garment !== currentGarment) {
+            const previous = requestId();
+            const result = await send({op:'start_request', mode:'shopping', timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Seoul',
+              targets:[{target_id:'item-1',garment_type:r.garment}], text, gender:state.graph?.gender || null,
+              situation:null, continue_from:previous});
+            if (result && result.outcome !== 'rejected') {
+              d.text = ''; d.version += 1; preLog = null; panel = null; chatLength = 0;
+              render(); scrollThreadEnd();
+            }
+            return;
+          }
         }
       }
       const action = feedbackAction();
