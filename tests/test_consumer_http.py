@@ -174,3 +174,16 @@ class LanModeTests(unittest.TestCase):
 
     def test_loopback_server_is_unchanged(self):
         self.assertFalse(make_server.__kwdefaults__["lan"])
+
+    def test_many_phones_loading_at_once_are_not_dropped(self):
+        # the default backlog of 5 reset asset and /api/talk connections when a few phones opened the page together
+        self.assertGreaterEqual(self.server.request_queue_size, 64)
+        results = []
+        def load():
+            results.append(self.get("/")[0])
+        threads = [threading.Thread(target=load) for _ in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(results.count(200), 40)

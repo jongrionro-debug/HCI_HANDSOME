@@ -191,7 +191,7 @@ if __name__ == "__main__":
 
 
 class EmptyAnswerRetryTests(unittest.TestCase):
-    """2026-12-13: with reasoning off the model sometimes answers a bare {}; one retry uses default reasoning."""
+    """2026-12-13: with reasoning off the model sometimes answers a bare {} or broken JSON; one retry uses low reasoning."""
 
     def test_empty_object_retries_once_without_reasoning_effort(self):
         answers = [chat("{}"), chat("{\"ok\": true}")]
@@ -204,7 +204,29 @@ class EmptyAnswerRetryTests(unittest.TestCase):
         with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": "none"}):
             result = gateway(transport).complete("지시", {"값": 1}, SCHEMA)
         self.assertEqual(result, {"ok": True})
-        self.assertEqual([p.get("reasoning_effort") for p in sent], ["none", None])
+        self.assertEqual([p.get("reasoning_effort") for p in sent], ["none", "low"])
+
+    def test_broken_json_retries_once_then_fails(self):
+        for answers, expect in (([chat("{\"ok\": tr"), chat("{\"ok\": true}")], {"ok": True}),
+                                ([chat("not json"), chat("still not")], None)):
+            sent = []
+            def transport(url, headers, payload, timeout, answers=answers):
+                sent.append(dict(payload))
+                return answers.pop(0)
+            with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": "none"}):
+                if expect is None:
+                    with self.assertRaises(StyleMateError) as raised:
+                        gateway(transport).complete("지시", {"값": 1}, SCHEMA)
+                    self.assertEqual(raised.exception.code, "invalid_output")
+                else:
+                    self.assertEqual(gateway(transport).complete("지시", {"값": 1}, SCHEMA), expect)
+            self.assertEqual(len(sent), 2)
+
+    def test_fenced_json_is_read(self):
+        transport = FakeTransport(chat("```json\n{\"ok\": true}\n```"))
+        with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": ""}):
+            self.assertEqual(gateway(transport).complete("지시", {"값": 1}, SCHEMA), {"ok": True})
+        self.assertEqual(len(transport.calls), 1)
 
     def test_without_reasoning_setting_an_empty_object_is_returned_once(self):
         transport = FakeTransport(chat("{}"))

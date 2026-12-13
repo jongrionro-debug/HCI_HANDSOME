@@ -263,7 +263,14 @@ def make_server(service: ConsumerService | DevicePool, port: int = 8766, *, lan:
             except (OSError, sqlite3.Error, RuntimeError):
                 self._fail(500, "storage_failed")
 
-    return ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", port), Handler)
+    return _Server(("0.0.0.0" if lan else "127.0.0.1", port), Handler)
+
+
+class _Server(ThreadingHTTPServer):
+    # The default listen backlog (5) drops connections when a few phones load the page at once
+    # (each opens several asset requests): a script or /api/talk then fails with a socket error.
+    request_queue_size = 128
+    daemon_threads = True
 
 
 def add_options(parser: argparse.ArgumentParser, *, provider: bool = True) -> None:

@@ -1524,7 +1524,10 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
       const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
       let r = null;
-      try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); } catch { r = null; }
+      for (let attempt = 0; attempt < 2 && !r; attempt += 1) {  // one quiet retry: a dropped connection is not a reason to give up
+        try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); }
+        catch { r = null; if (attempt === 0) await new Promise(ok => setTimeout(ok, 800)); }
+      }
       if (!pre) return;
       pre.messages = pre.messages.filter(m => !m.pending);
       if (r) { pre.garment = pre.garment ?? r.garment; if (pre.gender == null && r.gender) pre.gender = r.gender; }

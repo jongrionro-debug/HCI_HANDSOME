@@ -655,6 +655,24 @@ def _urllib_transport(
     return decoded
 
 
+def _think_more(payload: dict[str, Any]) -> bool:
+    """Reasoning off -> low for one retry; False when the payload had no reasoning setting to raise."""
+    if payload.get("reasoning_effort") not in ("none", "minimal"):
+        return False
+    payload["reasoning_effort"] = "low"
+    return True
+
+
+def _unfence(text: str) -> str:
+    """The JSON inside a ```json fence, which some models add despite json_object mode."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.split("\n", 1)[1] if "\n" in stripped else ""
+        if stripped.rstrip().endswith("```"):
+            stripped = stripped.rstrip()[:-3]
+    return stripped
+
+
 def _decode_json(text: str) -> Any:
     """Reject duplicate keys and non-JSON NaN/Infinity instead of hiding them."""
     def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -746,10 +764,11 @@ class OpenAIResponsesGateway(ModelOperations):
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise StyleMateError('invalid_input', 'Invalid image input.') from None
             self._attach_images(payload, user_input, images)
-        # With reasoning off (STYLEMATE_REASONING_EFFORT=none) the model now and then answers a bare {} and keeps
-        # doing so for the same input (2026-12-13: 8 failures in a row on one turn). One more try with the
-        # provider's default reasoning gets a real answer; any other shape is still invalid.
-        for _attempt in range(2):
+        # With reasoning off (STYLEMATE_REASONING_EFFORT=none) the model now and then answers a bare {} or broken
+        # JSON, and keeps doing so for the same input (2026-12-13: 8 failures in a row on one turn). One more try
+        # (only in that setting) with low reasoning gets a real answer (the default level can run past the token
+        # limit and take ~30 s); a second bad answer is still invalid_output.
+        for attempt in range(2):
             headers = self._build_headers()
             try:
                 response = self._transport(self.endpoint, headers, payload, self.timeout)
@@ -770,20 +789,27 @@ class OpenAIResponsesGateway(ModelOperations):
 
             if not isinstance(response, Mapping):
                 raise StyleMateError("provider_invalid_response", "The provider returned an invalid response.")
-            output_text = self._response_text(response)
+            try:
+                output_text = self._response_text(response)
+            except StyleMateError as error:
+                if attempt == 0 and error.code in ("empty_response", "provider_incomplete") and _think_more(payload):
+                    continue
+                raise
             try:
                 if len(output_text.encode("utf-8")) > _MAX_RESPONSE_BYTES or self._api_key in output_text:
                     raise ValueError("unsafe response")
-                result = _decode_json(output_text)
+                result = _decode_json(_unfence(output_text))
                 if self._api_key in json.dumps(result, ensure_ascii=False):
                     raise ValueError("unsafe response")
             except (TypeError, ValueError, UnicodeError, RecursionError):
-                raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.") from None
-            if not isinstance(result, dict):
-                raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
-            if result == {} and payload.pop("reasoning_effort", None) is not None:
-                continue
-            return result
+                result = None
+            if isinstance(result, dict) and result != {}:
+                return result
+            if attempt == 0 and _think_more(payload):
+                continue  # only the reasoning-off setting gets the one retry; otherwise failures never retry
+            if result == {}:
+                return result  # an empty object is still a (valid) empty proposal
+            break
         raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
 
     def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
