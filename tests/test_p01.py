@@ -18,6 +18,19 @@ class P01CoreTests(StructuredHarness):
     def product(self,op,ids,text=None,ok=True):
         return self.send({'op':'product_action','operation':op,'product_ids':ids,'text':text},ok=ok)
 
+    def test_rejecting_the_screen_in_words_shows_new_cards(self):
+        # 2026-12-13: "이건 별로야 다른 스타일로" with no photo picked asked "어느 옷을 말하는지" and kept the cards
+        self.begin_results(turn())
+        before={c['product_id'] for c in self.cards()}
+        self.feedback(text='이건 별로야 다른 스타일로')
+        self.assertNotEqual(self.intent()['conversation_action']['action'],'clarify')
+        said=[e for e in self.intent()['chat'] if e.get('role')=='user'][-1]
+        self.assertTrue(said['all_bad'])
+        self.assertFalse(before & {c['product_id'] for c in self.cards()})
+        # a liked screen or one unclear card still behaves as before
+        self.assertFalse(conversation.rejects_shown('좋은데 다른 색도 있어?'))
+        self.assertFalse(conversation.rejects_shown('별로 안 비싼 걸로'))
+
     def test_historical_save_is_independent_and_replay_safe(self):
         self.begin_results(turn())
         old=self.cards()[0]['product_id']

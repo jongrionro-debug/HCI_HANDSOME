@@ -958,6 +958,9 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         if action["all_bad"] and fresh:
             raise StyleMateError("invalid_input")
         text = action["text"] if isinstance(action["text"], str) and action["text"].strip() else None
+        # "이건 별로야 다른 스타일로" with nothing picked rejects the screen: the same turn as the 다 별로 button
+        all_bad = action["all_bad"] or bool(text and not fresh and not selected and not references and not similar
+                                            and not action["dislikes"] and conversation.rejects_shown(text))
         feedback_ref = None
         if fresh or text or action["all_bad"]:
             if service._latest_pending(snapshot):
@@ -971,7 +974,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         run_turn(service, request_id, command_id, {"type": "feedback", "feedback_ref": feedback_ref,
             "answers_question": bool(text), "chat_text": text, "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
             "grid": {"set_id": action["candidate_set_id"], "selected": selected,
-            "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": action["all_bad"],
+            "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": all_bad,
             "liked": {cid: list(axes) for cid, axes in liked.items() if axes}, "references": references}})
         return True
     if op == "graph_summary":

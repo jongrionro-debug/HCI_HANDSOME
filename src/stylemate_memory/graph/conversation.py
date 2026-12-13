@@ -64,6 +64,17 @@ def context(intent, products):
             'policy':'preserve uncorrected wishes; explicit correction changes only the related requirement; saved is not liked; references are not saves'}
 
 
+_REJECT = re.compile(r'별로(?!\s*(?:안|않|없))|싫(?:어|다|네|은데)|마음에\s*안|맘에\s*안|안\s*(?:예쁘|이쁘|끌리)|구려|구리다|내\s*스타일\s*아니|아닌\s*것\s*같'
+                     r'|다른\s*(?:스타일|느낌|디자인|분위기|걸|거|것|옷|종류)|딴\s*(?:거|걸|것)|새로운\s*(?:스타일|느낌|걸|거|옷)')
+_LIKE = re.compile(r'좋(?:아|은|다|네|고)|괜찮|예쁘|이쁘|(?<!안\s)(?<!안)(?:마음|맘)에\s*들')
+
+
+def rejects_shown(text):
+    """'이건 별로야 다른 스타일로' with no photo picked: the whole screen is a miss, not one unclear card (2026-12-13)."""
+    text = text or ''
+    return bool(_REJECT.search(text)) and not _LIKE.search(text)
+
+
 def prepare(intent, event, products):
     """Resolve explicit objects first; abstain when a pronoun cannot identify one object."""
     text=event.get('chat_text') or ''
@@ -107,7 +118,8 @@ def prepare(intent, event, products):
     ids=[pid for pid in dict.fromkeys(ids) if pid in by_id and pid in known]
     if source=='shortlist' and not ids and mentions_tray:
         action='clarify';message='후보함이 아직 비어 있어요. 추천한 옷을 담거나 기준으로 삼을 옷을 선택해 주세요.'
-    elif (action=='explain' or re.search(r'이거|이건|얘|이\s*옷',text)) and not event.get('product_references') and not ids and len(current)>1 and not re.search(r'전체|모두|옷들|이런',text):
+    elif (action=='explain' or re.search(r'이거|이건|얘|이\s*옷',text)) and not event.get('product_references') and not ids and len(current)>1 and not re.search(r'전체|모두|옷들|이런',text) \
+            and not (action!='explain' and (event.get('grid') or {}).get('all_bad')):
         ids=[];action='clarify';message='방금 추천한 옷 중 어느 옷을 말하는지 선택해 주실 수 있을까요?'
     elif action=='explain' and len(ids)>1 and re.search(r'이거|이건|얘|이\s*옷',text) and not re.search(r'전체|모두|옷들',text) and source=='latest_grid':
         action='clarify';message='방금 추천한 옷 중 어느 옷을 말하는지 선택해 주실 수 있을까요?'
