@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from typing import Any
 from urllib.parse import quote
 
@@ -39,6 +40,67 @@ def profile_rewrite_enabled() -> bool:
     """F3: STYLEMATE_PROFILE_REWRITE=off skips the profile rewrite step (default on, ADR 0015 decision 6)."""
     return os.environ.get("STYLEMATE_PROFILE_REWRITE", "on").strip().lower() not in ("off", "0", "false", "no")
 
+
+
+# Final LUMI (2026-12-13): reading every product map took 3-5 s on the first turn of each garment, per phone (--lan
+# opens one service per device). The per-product facts depend only on the catalog file and its version, so they are
+# read once per process and shared; views per request target stay per bridge.
+_BASE_CACHE: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+_BASE_LOCK = threading.Lock()
+
+
+def _catalog_base(catalog: Any, version: Any, raw: bool, garments: set[str]) -> list[dict[str, Any]]:
+    """Per-product facts of the given garments, read once per catalog file/version/garment and shared."""
+    where = getattr(catalog, "db_path", None)
+    with _BASE_LOCK:
+        if where is not None:
+            for old in [k for k in _BASE_CACHE if k[0] == where and k[1] != version]:
+                del _BASE_CACHE[old]  # a new catalog version replaces the old one
+        missing = {g for g in garments if where is None or (where, version, raw, g) not in _BASE_CACHE}
+        fresh = _read_base(catalog, raw, missing) if missing else {}
+        if where is None:  # an in-memory catalog has no stable identity to share by
+            return [b for g in sorted(garments) for b in fresh.get(g, [])]
+        for g in missing:
+            _BASE_CACHE[(where, version, raw, g)] = fresh.get(g, [])
+        return [b for g in sorted(garments) for b in _BASE_CACHE[(where, version, raw, g)]]
+
+
+def warm_catalog(catalog: Any) -> None:
+    """Read every garment's facts once at server start, so no phone's first search pays for it."""
+    version = catalog.current_versions([], [])["catalog_version"]
+    for garment in sorted({r["garment_type"] for r in catalog.export_records()}):
+        _catalog_base(catalog, version, False, {garment})  # one garment at a time: a live turn can take the lock
+
+
+def _read_base(catalog: Any, raw: bool, garments: set[str]) -> dict[str, list[dict[str, Any]]]:
+    from ..registry import product_fact_statuses
+    records = [r for r in catalog.export_records() if r["garment_type"] in garments]
+    ids = [r["product_id"] for r in records]
+    images = [i["image_id"] for r in records for i in r["images"][:1] if i["kind"] == "local"]
+    # current_versions accepts at most 256 IDs per call; real catalogs are larger (ADR 0014).
+    maps, image_versions = {}, {}
+    for start in range(0, max(len(ids), len(images)), 256):
+        versions = catalog.current_versions(ids[start:start + 256], images[start:start + 256])
+        maps.update({p["product_id"]: p["map_version"] for p in versions["products"]})
+        image_versions.update({i["image_id"]: i["version"] for i in versions["images"]})
+    bases: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        facts: dict[str, list[str]] = {}
+        if not raw:
+            try:
+                product_map = catalog.get_product_map(record["product_id"])
+            except Exception:
+                continue
+            statuses = product_fact_statuses(product_map["registry_version"])
+            for assertion in product_map["assertions"]:
+                obs = assertion["observation"]
+                if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
+                    facts[obs["feature"]] = sorted(obs["values"])
+        image = next((i for i in record["images"][:1] if i["kind"] == "local"), None)
+        bases.setdefault(record["garment_type"], []).append(
+            {"record": record, "facts": facts, "image": image, "map_version": maps.get(record["product_id"]),
+             "image_version": image_versions.get(image["image_id"]) if image else None})
+    return bases
 
 class GraphBridge:
     def __init__(self, service: Any) -> None:
@@ -145,46 +207,25 @@ class GraphBridge:
     def products_now(self, raw: bool = False) -> list[dict[str, Any]]:
         """Product views per request target (garment match), cached per catalog version."""
         def run() -> list[dict[str, Any]]:
-            from ..registry import product_fact_statuses
             catalog = self.s._catalog
             version = catalog.current_versions([], [])["catalog_version"]
             key = f"{raw}:{version}:{sorted((t['target_id'], t['garment_type']) for t in self._targets)}"
             if key in self._cache:
                 return self._cache[key]
             garments = {t['garment_type'] for t in self._targets}
-            records = [r for r in catalog.export_records() if r['garment_type'] in garments]
-            ids = [r["product_id"] for r in records]
-            images = [i["image_id"] for r in records for i in r["images"][:1] if i["kind"] == "local"]
-            # current_versions accepts at most 256 IDs per call; real catalogs are larger (ADR 0014).
-            maps, image_versions = {}, {}
-            for start in range(0, max(len(ids), len(images)), 256):
-                versions = catalog.current_versions(ids[start:start + 256], images[start:start + 256])
-                maps.update({p["product_id"]: p["map_version"] for p in versions["products"]})
-                image_versions.update({i["image_id"]: i["version"] for i in versions["images"]})
             views = []
-            for record in records:
-                facts: dict[str, list[str]] = {}
-                if not raw:
-                    try:
-                        product_map = catalog.get_product_map(record["product_id"])
-                    except Exception:
-                        continue
-                    statuses = product_fact_statuses(product_map["registry_version"])
-                    for assertion in product_map["assertions"]:
-                        obs = assertion["observation"]
-                        if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
-                            facts[obs["feature"]] = sorted(obs["values"])
-                image = next((i for i in record["images"][:1] if i["kind"] == "local"), None)
-                price = record["raw_metadata"].get("price_amount")
+            for base in _catalog_base(catalog, version, raw, garments):
+                record = base["record"]
+                image, price = base["image"], record["raw_metadata"].get("price_amount")
                 for target in self._targets:
                     if target["garment_type"] != record["garment_type"]:
                         continue
                     views.append({"product_id": record["product_id"], "target_id": target["target_id"],
                                   # B uses only the opaque version for shared candidate freshness checks, not PI content.
-                                  "product_map_version": maps.get(record["product_id"]),
+                                  "product_map_version": base["map_version"],
                                   "image_id": image["image_id"] if image else None,
-                                  "image_version": image_versions.get(image["image_id"]) if image else None,
-                                  "facts": facts, "absent_facts": record["raw_metadata"].get("absent_facts", {}), "price": price if type(price) is int else None,
+                                  "image_version": base["image_version"],
+                                  "facts": {a: list(v) for a, v in base["facts"].items()}, "absent_facts": record["raw_metadata"].get("absent_facts", {}), "price": price if type(price) is int else None,
                                   "gender": record["raw_metadata"].get("gender"),
                                   # PI v3 shapes (ordinal scores, colour Lab, price_krw) for answer reflection; None before v3.
                                   "v3": None if raw else record["raw_metadata"].get("pi_v3"),

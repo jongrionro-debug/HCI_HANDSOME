@@ -14,6 +14,7 @@ A faulty tool is dropped with a reason; only a malformed answer as a whole fails
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -307,7 +308,12 @@ def _named_value(label: str, pi: dict[str, Any]) -> tuple[str, str] | None:
     """A visual-condition target that is exactly a dictionary value name (Korean label or English) -> (axis, value).
     "단추" is Detail Buttons; "큰 로고" (a size of a logo) is not a value and stays a visual condition."""
     from .labels import value_label
-    wanted = label.strip().lower()
+    wanted = re.sub(r"\s+(?:실루엣|패턴)$", "", label.strip().lower())  # "와이드 실루엣" names Silhouette Wide
+    alias = {"줄무늬": ("Pattern", "Stripe"), "민무늬": ("Pattern", "Solid"),
+             "무늬 없는": ("Pattern", "Solid"), "무늬 없음": ("Pattern", "Solid"), "단색": ("Pattern", "Solid"),
+             "땡땡이": ("Pattern", "Dot")}.get(wanted)
+    if alias and alias[1] in ((pi.get(alias[0]) or {}).get("values") or []):
+        return alias
     for axis in VISIBLE_AXES:
         for value in (pi.get(axis) or {}).get("values") or []:
             if wanted in (value.lower(), value_label(axis, value).lower()):

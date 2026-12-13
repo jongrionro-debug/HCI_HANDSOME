@@ -190,11 +190,25 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class EmptyAnswerRetryTests(unittest.TestCase):
-    """2026-12-13: with reasoning off the model sometimes answers a bare {} or broken JSON; one retry uses low reasoning."""
+class PrefixCacheOrderTests(unittest.TestCase):
+    def test_the_fixed_dictionary_leads_the_user_message_and_the_rest_stays_sorted(self):
+        sent = []
 
-    def test_empty_object_retries_once_without_reasoning_effort(self):
-        answers = [chat("{}"), chat("{\"ok\": true}")]
+        def transport(url, headers, payload, timeout):
+            sent.append(payload)
+            return chat("{\"ok\": true}")
+
+        gateway(transport).complete("지시", {"dialogue": {"b": 1, "a": 2}, "registry": {"z": 1, "y": 2}, "facts": []}, SCHEMA)
+        content = sent[0]["messages"][1]["content"]
+        self.assertEqual(content, '{"registry": {"y": 2, "z": 1}, "dialogue": {"a": 2, "b": 1}, "facts": []}')
+
+
+class EmptyAnswerRetryTests(unittest.TestCase):
+    """2026-12-13: with reasoning off the model sometimes answers a bare {} or broken JSON: resample once as it was,
+    then once with low reasoning (going straight to low took ~20 s on the agent prompt)."""
+
+    def test_empty_object_resamples_then_raises_reasoning(self):
+        answers = [chat("{}"), chat("{}"), chat("{\"ok\": true}")]
         sent = []
 
         def transport(url, headers, payload, timeout):
@@ -204,11 +218,11 @@ class EmptyAnswerRetryTests(unittest.TestCase):
         with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": "none"}):
             result = gateway(transport).complete("지시", {"값": 1}, SCHEMA)
         self.assertEqual(result, {"ok": True})
-        self.assertEqual([p.get("reasoning_effort") for p in sent], ["none", "low"])
+        self.assertEqual([p.get("reasoning_effort") for p in sent], ["none", "none", "low"])
 
-    def test_broken_json_retries_once_then_fails(self):
-        for answers, expect in (([chat("{\"ok\": tr"), chat("{\"ok\": true}")], {"ok": True}),
-                                ([chat("not json"), chat("still not")], None)):
+    def test_broken_json_retries_then_fails(self):
+        for answers, expect, calls in (([chat("{\"ok\": tr"), chat("{\"ok\": true}")], {"ok": True}, 2),
+                                       ([chat("not json"), chat("still not"), chat("nope")], None, 3)):
             sent = []
             def transport(url, headers, payload, timeout, answers=answers):
                 sent.append(dict(payload))
@@ -220,7 +234,7 @@ class EmptyAnswerRetryTests(unittest.TestCase):
                     self.assertEqual(raised.exception.code, "invalid_output")
                 else:
                     self.assertEqual(gateway(transport).complete("지시", {"값": 1}, SCHEMA), expect)
-            self.assertEqual(len(sent), 2)
+            self.assertEqual(len(sent), calls)
 
     def test_fenced_json_is_read(self):
         transport = FakeTransport(chat("```json\n{\"ok\": true}\n```"))

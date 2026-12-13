@@ -155,7 +155,8 @@ class ConsumerService:
             vision = self._graph.vision
             if vision is not None:
                 vision.text(["a photo of clothing"])
-            self._graph_bridge.products_now()
+            from .graph.service import warm_catalog
+            warm_catalog(self._catalog)
         except Exception:
             pass  # warming is an optimisation; the first turn loads whatever is missing
 

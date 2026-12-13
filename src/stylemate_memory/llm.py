@@ -655,11 +655,25 @@ def _urllib_transport(
     return decoded
 
 
-def _think_more(payload: dict[str, Any]) -> bool:
-    """Reasoning off -> low for one retry; False when the payload had no reasoning setting to raise."""
-    if payload.get("reasoning_effort") not in ("none", "minimal"):
+STATIC_KEYS = ("registry", "situation_dictionary")
+
+
+def _sorted(value: Any) -> Any:
+    """Nested dict keys sorted, as json.dumps(sort_keys=True) did, so the same data reads the same way."""
+    if isinstance(value, dict):
+        return {k: _sorted(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_sorted(v) for v in value]
+    return value
+
+
+def _retry(payload: dict[str, Any], attempt: int, retryable: bool) -> bool:
+    """Reasoning-off answers that came back empty/broken: resample once as they were (~2 s), then once with low
+    reasoning. 2026-12-13: going straight to low cost ~20 s on the 30 KB agent prompt (3,451 reasoning tokens)."""
+    if not retryable or attempt >= 2:
         return False
-    payload["reasoning_effort"] = "low"
+    if attempt == 1:
+        payload["reasoning_effort"] = "low"
     return True
 
 
@@ -741,7 +755,12 @@ class OpenAIResponsesGateway(ModelOperations):
         if not isinstance(instructions, str) or not isinstance(data, dict) or not isinstance(schema, dict):
             raise StyleMateError("invalid_input", "JSON conversion requires instructions, payload and schema.")
         try:
-            user_input = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            # The fixed dictionary goes first so the provider's prefix cache covers it across turns (2026-12-13:
+            # sorted order put per-turn keys such as "dialogue" before it, and cached tokens stayed at 0).
+            fixed = {k: data[k] for k in STATIC_KEYS if k in data}
+            rest = {k: data[k] for k in sorted(data) if k not in fixed}
+            user_input = json.dumps({**{k: _sorted(v) for k, v in fixed.items()}, **{k: _sorted(v) for k, v in rest.items()}},
+                                    ensure_ascii=False, allow_nan=False)
             if len(user_input.encode("utf-8")) > MAX_JSON_BYTES:
                 raise ValueError("payload too large")
             json.dumps(schema, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -768,7 +787,8 @@ class OpenAIResponsesGateway(ModelOperations):
         # JSON, and keeps doing so for the same input (2026-12-13: 8 failures in a row on one turn). One more try
         # (only in that setting) with low reasoning gets a real answer (the default level can run past the token
         # limit and take ~30 s); a second bad answer is still invalid_output.
-        for attempt in range(2):
+        retryable = payload.get("reasoning_effort") in ("none", "minimal")
+        for attempt in range(3 if retryable else 1):
             headers = self._build_headers()
             try:
                 response = self._transport(self.endpoint, headers, payload, self.timeout)
@@ -792,7 +812,7 @@ class OpenAIResponsesGateway(ModelOperations):
             try:
                 output_text = self._response_text(response)
             except StyleMateError as error:
-                if attempt == 0 and error.code in ("empty_response", "provider_incomplete") and _think_more(payload):
+                if error.code in ("empty_response", "provider_incomplete") and _retry(payload, attempt, retryable):
                     continue
                 raise
             try:
@@ -805,8 +825,8 @@ class OpenAIResponsesGateway(ModelOperations):
                 result = None
             if isinstance(result, dict) and result != {}:
                 return result
-            if attempt == 0 and _think_more(payload):
-                continue  # only the reasoning-off setting gets the one retry; otherwise failures never retry
+            if _retry(payload, attempt, retryable):
+                continue  # only the reasoning-off setting gets retries; otherwise failures never retry
             if result == {}:
                 return result  # an empty object is still a (valid) empty proposal
             break

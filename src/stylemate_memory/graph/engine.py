@@ -983,7 +983,11 @@ class GraphEngine:
                 raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
                                  ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
-                if study and attempt == 0 and out["rejected"]:
+                # named_value (converted to PI), second_question and not_in_condition are deliberate drops: a repair
+                # call (~10 s) cannot improve them
+                serious = [r for r in out["rejected"] if not str(r.get("reason", "")).startswith(
+                    ("named_value", "second_question", "not_in_condition"))]
+                if study and attempt == 0 and serious:
                     # Partial tool failures used to masquerade as a successful turn. Recover once, preserving
                     # already validated tools; evidence/dictionary checks still run on every repaired proposal.
                     repair_payload = dict(payload, repair={"rejected": out["rejected"],
