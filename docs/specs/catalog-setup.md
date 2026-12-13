@@ -1,50 +1,68 @@
 # 최신 통합 카탈로그로 B·L1·L2 실행하기
 
-2026-12-02 사용자가 최신 DB로 지정한 **`lumi-pi-unified 2.zip`**을 사용한다. ZIP에는 SQLite가 아니라 완성된 상품·PI JSONL, 사전 설명, 보고서, 상품별 대표 이미지가 들어 있다. 이를 실행용 SQLite와 상품 Map으로 변환한다. 이 절차는 재크롤링이나 유료 LLM 보완을 하지 않는다.
+현재 데이터는 29CM 전체본 **`lumi-full`**(31,053개)에서 대표 이미지가 0바이트 값으로 채워진 상품 2,101개를 뺀 **28,952개**다([ADR 0035](../adr/0035-full-catalog-28952.md)). 2026-12-13 VibeHub 배포 앱과 같은 데이터다. `lumi-full`에는 SQLite가 아니라 완성된 상품·PI JSONL, 가져오기 조각, 실행 사전, 상품별 대표 이미지가 들어 있다. 이를 실행용 SQLite와 상품 Map으로 변환한다. 이 절차는 재크롤링이나 유료 LLM 보완을 하지 않는다.
 
 ## 데이터 버전과 준비물
 
 | 항목 | 값 |
 |---|---|
-| 파일 | `lumi-pi-unified 2.zip` (파일명의 공백 포함) |
-| 파일 크기 | 7,285,770,055 bytes |
-| ZIP SHA-256 | `6533c0f2a50b0fdb9b988e25a0231d032776803680ed461e5b7ece360e15b24c` |
-| 상품·이미지 | 각각 17,438개, 중복 상품 ID·누락된 이미지 참조 없음 |
-| 품목 | 상의 6,037 · 하의 3,603 · 아우터 6,000 · 스커트 1,798 |
-| 사전 | `lumi-pi-v5.1`, 13축(Brand 포함), FEA 30개 태그 |
-| 기존 로컬 데이터 대비 | 11,202개 유지 + 6,236개 추가. 기존 상품의 PI 값은 동일 |
+| 원본 폴더 | `lumi-full/` (`catalog/`·`feature-map/`·`images/lumi-pi-unified/`) |
+| `catalog/lumi-pi-unified.jsonl` SHA-256 | `df92c9bf75c5a57325d689e2b3168fcb93796cb8c8507c5edfd7841b19d50457` (31,053줄) |
+| 제외 | `lumi-29cm-shirts` 출처 2,101개(여성 1,468·남성 633). 대표 이미지가 전부 0바이트 값 |
+| 실행 상품·이미지 | 각각 28,952개 |
+| 품목 | 상의 10,137 · 하의 10,141 · 아우터 6,000 · 스커트 2,674 |
+| 성별 | 여성 15,766 · 남성 13,129 · 공용 57 |
+| 사전 | `lumi-pi-v5.1`, `lumi-full/feature-map/lumi-pi-v5.1.json`(제외 전 31,053개 분포). Git 사전은 아직 이전 17,438개 분포 |
+| 이전 데이터 | `lumi-pi-unified 2.zip` 17,438개([ADR 0034](../adr/0034-latest-unified-catalog.md)). 전체본은 이 상품을 모두 포함 |
 
-ZIP 원본은 팀 공유 경로에서 별도로 받는다. Git에는 상품 원본·이미지·ZIP·SQLite·벡터를 올리지 않는다. 실행 사전의 값·분포와 이 안내만 관리한다. 파일명이나 PI 버전만으로 데이터 동일성을 판단하지 않고 SHA-256을 확인한다.
+`lumi-full`은 팀 공유 경로에서 별도로 받는다. Git에는 상품 원본·이미지·SQLite·벡터를 올리지 않는다. 실행 사전의 값·분포와 이 안내만 관리한다. 폴더 이름이나 PI 버전만으로 데이터 동일성을 판단하지 않고 SHA-256을 확인한다.
 
-Python 3.11+와 현재 `main`, 팀 공유 ZIP이 필요하다. B는 `graph,shopping`, L1/L2는 추가로 `vision` 의존성과 SigLIP 이미지·텍스트 모델이 필요하다. 실제 대화 API 설정은 [기존 실행 안내](../project.md#b-쇼핑-에이전트-써-보기)를 따른다. API 키를 문서나 Git에 적지 않는다.
+Python 3.11+와 현재 `main`, 팀 공유 `lumi-full` 폴더가 필요하다. B는 `graph,shopping`, L1/L2는 추가로 `vision` 의존성과 SigLIP 이미지·텍스트 모델이 필요하다. 실제 대화 API 설정은 [기존 실행 안내](../project.md#b-쇼핑-에이전트-써-보기)를 따른다. API 키를 문서나 Git에 적지 않는다.
 
-## 1. 저장소 밖의 새 경로에 압축 해제
+## 1. 저장소 밖의 새 경로에 복사하고 손상 이미지 상품 빼기
 
-다음은 macOS/Linux 예시다. `LUMI_ARCHIVE`는 실제 다운로드 위치로 바꾼다. 기존 카탈로그나 실행 중인 DB 위에 덮어쓰지 않는다. 아래 셸은 저장소 루트에서 실행한다.
+다음은 macOS/Linux 예시다. `LUMI_FULL`은 실제로 받은 위치로 바꾼다. 기존 카탈로그나 실행 중인 DB 위에 덮어쓰지 않는다. 아래 셸은 저장소 루트에서 실행한다.
 
 ```sh
 set -eu
 LUMI_PY="${LUMI_PY:-$HOME/.venvs/lumi-graph/bin/python}"
-LUMI_ARCHIVE="$HOME/Downloads/lumi-pi-unified 2.zip"
-LUMI_CATALOG_ROOT="$HOME/Documents/LUMI-data/unified-2"
+LUMI_FULL="$HOME/Downloads/lumi-full"
+LUMI_CATALOG_ROOT="$HOME/Documents/LUMI-data/full-28952"
 
-shasum -a 256 "$LUMI_ARCHIVE"
+shasum -a 256 "$LUMI_FULL/catalog/lumi-pi-unified.jsonl"
 # 위 표의 SHA-256과 같은 파일인지 확인한 후 진행
-mkdir -p "$HOME/Documents/LUMI-data"
-mkdir "$LUMI_CATALOG_ROOT"
-unzip -q "$LUMI_ARCHIVE" -d "$LUMI_CATALOG_ROOT"
+mkdir -p "$LUMI_CATALOG_ROOT/data/catalog" "$LUMI_CATALOG_ROOT/data/images"
+cp -R "$LUMI_FULL/images/lumi-pi-unified" "$LUMI_CATALOG_ROOT/data/images/"
+
+"$LUMI_PY" - "$LUMI_FULL" "$LUMI_CATALOG_ROOT/data/catalog" <<'PY'
+import json, sys
+from pathlib import Path
+src, out = Path(sys.argv[1]), Path(sys.argv[2])
+kept = dropped = 0
+for part in sorted((src / "catalog").glob("lumi-pi-v5.1-import-*.jsonl")):
+    with part.open() as f, (out / part.name).open("w") as w:
+        for line in f:
+            record = json.loads(line)
+            image = (src / "images" / record["images"][0]["location"]).read_bytes()
+            if not image.strip(b"\0"):
+                dropped += 1
+                continue
+            w.write(line)
+            kept += 1
+assert (kept, dropped) == (28952, 2101), (kept, dropped)
+print(kept, dropped)
+PY
 ```
 
-압축 안의 `data/`를 그대로 유지한다. 이미지 root는 ZIP을 푼 루트가 아니라 **`<새 경로>/data/images`**다. 그 아래 `lumi-pi-unified/29cm-상품ID.jpg` 등의 파일이 있어야 한다. 기존 폴더를 재사용하면 이전 가져오기 조각·이미지·DB가 섞일 수 있으므로 다른 빈 경로를 선택한다.
+이미지 root는 **`<새 경로>/data/images`**다. 그 아래 `lumi-pi-unified/29cm-상품ID.jpg` 등의 파일이 있어야 한다. 제외는 이미지 바이트만 보고 정하며, 손상된 셔츠 이미지를 다시 구하면 같은 절차로 다시 들어간다. 기존 폴더를 재사용하면 이전 가져오기 조각·이미지·DB가 섞일 수 있으므로 다른 빈 경로를 선택한다.
 
-## 2. 실행 형식 변환·가져오기·Map 생성
+## 2. 실행 사전·가져오기·Map 생성
 
-이미 있는 PI를 내보내는 `--export-runtime`을 사용한다. 옵션 없이 원본 수집 패키지에서 다시 빌드하거나 `fill_pi_unified.py`로 LLM을 다시 호출하지 않는다. 현재 Git의 사전은 이 17,438개 데이터에서 재생성되어 있으며, 스커트 `Length=Knee`와 새 브랜드/분포를 포함한다.
+`lumi-full`에 이미 있는 가져오기 조각과 사전을 그대로 쓴다. `build_lumi_pi_unified.py`로 다시 빌드하거나 `fill_pi_unified.py`로 LLM을 다시 호출하지 않는다. Git의 사전은 아직 17,438개 분포이므로 배포와 같은 사전을 로컬에 복사해 패키지 사본까지 맞춘다. 이 두 사전 파일 변경은 Git에 커밋하지 않는다(맞추는 일은 별도 작업, [ADR 0035](../adr/0035-full-catalog-28952.md)).
 
 ```sh
 "$LUMI_PY" -m pip install -e '.[graph,shopping]'
-"$LUMI_PY" scripts/build_lumi_pi_unified.py \
-  --data "$LUMI_CATALOG_ROOT/data" --export-runtime
+cp "$LUMI_FULL/feature-map/lumi-pi-v5.1.json" output/feature-map/lumi-pi-v5.1.json
 "$LUMI_PY" scripts/sync_feature_registry.py
 
 export PYTHONPATH=src
@@ -61,7 +79,7 @@ done
   > "$LUMI_CATALOG_ROOT/catalog-map.log"
 ```
 
-가져오기 조각은 5개다. `catalog-import`는 원문·이미지 참조를, `catalog-map`은 출처를 보존한 실행용 상품 PI를 만든다. 모델로 추론된 상품 PI는 `inferred`를 유지하며 사람 검수값으로 바꾸지 않는다. 임포트용 `STYLEMATE_DB`와 상품 `STYLEMATE_CATALOG_DB`는 서로 다른 파일이어야 한다.
+가져오기 조각은 9개다. `catalog-import`는 원문·이미지 참조를, `catalog-map`은 출처를 보존한 실행용 상품 PI를 만든다. 모델로 추론된 상품 PI는 `inferred`를 유지하며 사람 검수값으로 바꾸지 않는다. 임포트용 `STYLEMATE_DB`와 상품 `STYLEMATE_CATALOG_DB`는 서로 다른 파일이어야 한다.
 
 준비가 끝나면 개수와 무결성을 확인한다.
 
@@ -76,7 +94,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
     maps = db.execute('select count(*) from catalog_products where map_json is not null').fetchone()[0]
     images = db.execute('select count(*) from catalog_images where active=1').fetchone()[0]
     integrity = db.execute('pragma integrity_check').fetchone()[0]
-assert (products, maps, images, integrity) == (17438, 17438, 17438, 'ok')
+assert (products, maps, images, integrity) == (28952, 28952, 28952, 'ok')
 print(products, maps, images, integrity)
 PY
 ```
@@ -97,7 +115,7 @@ export STYLEMATE_IMAGE_EMBEDDINGS="$LUMI_CATALOG_ROOT/siglip2-so400m-256.npz"
 
 기존 캐시를 재사용하려면 위 명령에 `--reuse-from <기존.npz>`를 추가한다. 이미지 **SHA-256과 모델이 같은 벡터만** 재사용하며, 새 DB에서 이미지 버전 번호가 다시 1이 됐다는 이유로 재사용하지 않는다. 해시가 없는 구형 NPZ는 그 벡터를 만들 때 사용한 **원래 카탈로그**를 `--reuse-catalog-db <기존-catalog.sqlite3>`로 함께 지정해야 한다. 새 카탈로그를 이 옵션에 지정하면 안 된다. 증명할 수 없으면 새로 인코딩한다.
 
-기본 20배치마다 결과를 원자적으로 저장한다. 중단된 경우 같은 출력에 `--reuse`로 이어간다. `--limit` 결과와 중간 체크포인트는 전체 완료가 아니다. 최종 17,438개 이미지·벡터, 1,152차원, 텍스트 인코더 준비를 확인한다. 두 구조화 조건은 준비되지 않은 상태로 정상 추천을 시작하지 않는다.
+기본 20배치마다 결과를 원자적으로 저장한다. 중단된 경우 같은 출력에 `--reuse`로 이어간다. `--limit` 결과와 중간 체크포인트는 전체 완료가 아니다. 최종 28,952개 이미지·벡터, 1,152차원, 텍스트 인코더 준비를 확인한다. 두 구조화 조건은 준비되지 않은 상태로 정상 추천을 시작하지 않는다.
 
 ## 4. 세 조건 실행
 

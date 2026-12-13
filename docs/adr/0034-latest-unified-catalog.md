@@ -1,6 +1,7 @@
 # 0034 · 최신 통합 패키지 17,438개를 세 조건의 공통 데이터로 사용한다
 
 - Status: Accepted
+- Superseded in part by: [ADR 0035](0035-full-catalog-28952.md). 데이터 스냅샷과 수량을 28,952개 전체본으로 대체하며 준비 원칙은 유지한다.
 - Date: 2026-12-02
 - Related Work: 현재 사용자의 `lumi-pi-unified 2.zip` 확인·사용·Git 안내 게시 요청
 - Approval: 사용자가 이 파일을 최신 DB로 지정하고 시스템에서 사용한다고 명시함
