@@ -94,7 +94,7 @@ const elapsed = x => x.waitSince ? `<span class="c-elapsed" data-since="${x.wait
 // No study chrome: the opening screen is the logo and one input; the conversation screen keeps only the logo
 // (tap = new conversation). Garment and gender are read from the first words, and only what is missing is asked.
 const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 때 입을 니트", "데이트룩은 어떻게 입을까?"];
-const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "하의"], ["Skirt", "스커트"]];
+const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "바지"], ["Skirt", "스커트"]];
 const SCOPE_GENDERS = [["women", "여성"], ["men", "남성"], ["any", "상관없어요"]];
 
 // What the user did while LUMI was still working: their words show at once and go out when LUMI is free.
@@ -334,6 +334,9 @@ function bubble(x, g, entry) {
   if (entry.kind === "ask") return askBubble(x, g, entry);
   const presentation = replyPresentation(entry);
   presentation.natural = entry.natural ?? null;  // final LUMI: the stylist sentence written after the cards
+  // final LUMI: an answer about a picked product ("이건 무슨 소재야?") or a "which one?" comes as a say notice
+  const said = (entry.notices || []).filter(n => n.kind === "say" && n.text).map(n => n.text.replace(/^(?:비교|추정|확인 필요)\s*[:：]\s*/gm, "")).join("\n");
+  if (x.app && !presentation.natural && said && !entry.cards?.length) presentation.natural = { text: said };
   const notices = presentation.natural || presentation.summary || presentation.sections.length ? assistantReply(x, presentation) : '';
   const text = '';
   const empty = entry.empty && x.app ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "넘긴 옷을 빼니 더 보여 드릴 옷이 없어요." : "이 조건에 맞는 옷은 다 보여 드렸어요. 조금 다르게 말씀해 주시면 다시 찾아볼게요."}</p></div>`

@@ -205,6 +205,14 @@ class P01PolicyTests(unittest.TestCase):
         action=conversation.prepare(i,{'chat_text':'이거 좀 부담스러워'},products)
         self.assertEqual(action['product_ids'],['1'])
 
+    def test_a_question_about_a_picked_photo_is_answered_not_searched(self):
+        # 2026-12-13: "이거 겨울에 입기 따뜻할까?" on a picked card ran a ~30 s search and showed new clothes
+        products=[{'product_id':str(n),'title':'상의'+str(n)} for n in range(4)]
+        for text,action in (('이거 겨울에 입기 따뜻할까?','explain'),('이건 무슨 소재야?','explain'),('이거 데이트에 입어도 돼?','explain'),
+                            ('이거랑 비슷한 거 있어?','similar'),('이 색으로 더 보여줘','recommend'),('이거 다른 색도 있어?','recommend')):
+            i={'condition':'L2','chat_in':{},'chat':[],'shortlist':[],'last_grid':{'cards':products},'seen_products':['0','1','2','3']}
+            self.assertEqual(conversation.prepare(i,{'chat_text':text,'product_references':['1']},products)['action'],action,text)
+
     def test_question_format_follows_the_uncertainty_not_a_rotation_quota(self):
         candidate={'kind':'check','axes':['Style'],'modes':['photo_chips','text_options']}
         self.assertEqual(structured.default_mode({},candidate),'text_options')

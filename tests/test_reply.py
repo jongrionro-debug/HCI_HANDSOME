@@ -6,6 +6,8 @@ import unittest
 from stylemate_memory.graph import reply, talk
 from stylemate_memory.graph.engine import graph_available
 from stylemate_memory.registry import load_registry
+from unittest.mock import patch
+
 from tests.test_agent import AgentGateway, AgentHarness
 
 DATA = {"user_said": "깔끔한 니트 보여줘", "preferences": ["니트"],
@@ -106,6 +108,23 @@ class FlowTests(AgentHarness):
         sent = gateway.reply_payloads[-1]
         self.assertEqual(len(sent["products"]), len(self.svc.state()["cards"]))
         self.assertIn("출근", sent["user_said"])
+
+    def test_a_refused_sentence_is_retried_once_and_the_app_never_shows_cards_without_a_word(self):
+        class Bad(ReplyGateway):
+            def complete(self, instructions, payload, schema):
+                if instructions == reply.INSTRUCTIONS:
+                    self.calls.append("reply")
+                    self.rewrites = getattr(self, "rewrites", 0) + ("rewrite" in payload)
+                    return {"message": "보라색 시스템 추천이에요."}
+                return super().complete(instructions, payload, schema)
+        gateway = Bad([{"situations": [], "tools": []}])
+        self.service(gateway)
+        with patch.object(reply, "app", lambda: True):
+            self.start("출근할 때 입을 옷이에요")
+            natural = self.natural()
+        self.assertEqual(gateway.calls.count("reply"), 2)
+        self.assertEqual(gateway.rewrites, 1)
+        self.assertEqual(natural["text"], reply.fallback(None))
 
     def test_off_by_default_for_the_study(self):
         os.environ["LUMI_NATURAL_REPLY"] = "off"

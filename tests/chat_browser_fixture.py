@@ -29,7 +29,7 @@ class ChatScriptGateway(FakeModelGateway):
     agent = True
 
     def complete(self, instructions, payload, schema):
-        if instructions == conversation.REPLY_INSTRUCTIONS:
+        if instructions in (conversation.REPLY_INSTRUCTIONS, conversation.APP_REPLY_INSTRUCTIONS):
             names=' · '.join(p['title'] for p in payload['products'])
             return {'message':names+'를 비교했어요.\n추정: 현재 목적과 함께 볼 수 있어요.\n확인 필요: 실제 착용감은 확인이 필요해요.'}
         if instructions == baseline.INSTRUCTIONS:

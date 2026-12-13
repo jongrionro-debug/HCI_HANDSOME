@@ -13,6 +13,7 @@ interpretation and still reach the interrupt.
 
 from __future__ import annotations
 
+import os
 import re
 from statistics import median
 from copy import deepcopy
@@ -488,7 +489,9 @@ class GraphEngine:
                 if it.condition(intent)=='B':
                     ids=set(payload['action']['product_ids'])
                     photos=[baseline.photo(p,self.bridge.product_photo) for p in self._products(intent) if p['product_id'] in ids][:8]
-                result=self._call(intent,'conversation',conversation.REPLY_INSTRUCTIONS,payload,_object({'message':_string(2200)}),photos)
+                app=os.environ.get('LUMI_APP','off').strip().casefold()=='on' and it.condition(intent)=='L2'
+                result=self._call(intent,'conversation',conversation.APP_REPLY_INSTRUCTIONS if app else conversation.REPLY_INSTRUCTIONS,
+                                  payload,_object({'message':_string(2200)}),photos)
                 message=result.get('message') if isinstance(result,dict) else None
             except Exception:
                 message=None

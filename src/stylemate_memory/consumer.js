@@ -1491,7 +1491,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     Bottom: /바지|팬츠|슬랙스|청바지|데님\s*팬츠|하의|쇼츠|반바지|조거|레깅스/, Skirt: /스커트|치마/ };
   const WOMEN = /여성|여자(?!\s*친구)|우먼/, MEN = /남성|남자(?!\s*친구)|맨즈/;
   const QUESTION = /\?|뭐야|뭘|뭐가|뭐\s*입|무엇|어때|어떨까|어떻게|어울리|추천해|알려\s*줘|무슨|궁금|왜|좋을까|할까|인가요|나요(?![가-힣])|까요(?![가-힣])|고민/;
-  const isQuestion = text => QUESTION.test(text);
+  // thanks or a short reaction ("고마워", "좋네요 ㅎㅎ") is a reply to LUMI, never a new search
+  const CHAT = /고마워|고맙|감사|땡큐|thank|좋네|좋다|좋아요|최고|대박|ㅎㅎ|ㅋㅋ|알겠|오케이|ㅇㅋ|안녕|반가워/i;
+  const isQuestion = text => QUESTION.test(text) || (text.length <= 15 && CHAT.test(text));
   function scopeOf(text) {
     const found = Object.entries(GARMENT_WORDS).filter(([, re]) => re.test(text)).map(([g]) => g);
     const w = WOMEN.test(text), m = MEN.test(text);
@@ -1518,8 +1520,21 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     await transition(render);
     await routePre(text, true);
   }
+  // "데이트 때 입을 옷 추천해줘": they want clothes but named no category, so ask it (2026-12-13). 원피스 is not sold here.
+  const WANTS_CLOTHES = /추천\s*해|보여\s*(?:줘|주세요|줄래)|찾아\s*(?:줘|주세요|줄래)|골라\s*(?:줘|주세요|줄래)|찾고\s*있|사고\s*싶|살\s*(?:거|건데)/;
+  const DRESS = /원피스|드레스/;
   async function routePre(text, ask) {
     if (!pre) return;
+    if (ask && !scopeOf(text).garment && !pre.garment && (WANTS_CLOTHES.test(text) || DRESS.test(text))) {
+      if (DRESS.test(text)) {  // the dress words must not steer the search ("데이트용 원피스를 찾으시는군요")
+        const said = [...pre.messages].reverse().find(m => m.role === "user");
+        if (said) said.notForSearch = true;
+        pre.messages.push({ role: "lumi", text: "원피스는 아직 준비하지 못했어요." });
+      }
+      pre.base = pre.messages.filter(m => m.role === "user" && !m.notForSearch).slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+      pre.asked = null;
+      pre.ask = true; render(); scrollThreadEnd(); return;
+    }
     if (ask && isQuestion(text) && !directSearch(text) && adapter.talk) {
       pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
       const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
@@ -1537,7 +1552,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const sc = scopeOf(text);
     pre.garment = sc.garment ?? pre.garment;
     // what starts the search: the user's recent words (a question and its follow-up read together)
-    pre.base = pre.messages.filter(m => m.role === "user").slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+    pre.base = pre.messages.filter(m => m.role === "user" && !m.notForSearch).slice(-3).map(m => m.text).join(" ").slice(0, 1000);
     await maybeStart();
   }
   async function maybeStart() {
@@ -1549,7 +1564,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const p = pre;
     p.ask = false; p.starting = true; render(); scrollThreadEnd();
     const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
-      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base, gender: p.gender || null, situation: null });
+      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base || null, gender: p.gender || null, situation: null });
     if (result && result.outcome !== "rejected" && state.request) {
       preLog = { requestId: state.request.id, messages: p.messages.filter(m => !m.pending && m.text), hide: p.base };
       pre = null; panel = null; arriving = true; chatLength = 0;

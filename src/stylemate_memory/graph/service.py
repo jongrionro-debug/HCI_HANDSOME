@@ -443,7 +443,7 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         reply = natural.get(entry.get("id"))
         if reply and reply["status"] == "pending":
             view["natural"] = {"pending": True}
-        elif reply and reply["status"] == "ok" and reply["text"]:
+        elif reply and reply["status"] in ("ok", "fallback") and reply["text"]:
             view["natural"] = {"text": reply["text"]}
         result.append(view)
     if free_talk.enabled() and it.condition(intent) in (None, "L2"):
@@ -613,7 +613,14 @@ def write_reply(service: Any, request_id: str, entry_id: str) -> None:
         data = natural_reply.payload(intent, entry, user, views, titles, prefs)
         raw = service._graph.bridge.complete(natural_reply.INSTRUCTIONS, data, natural_reply.SCHEMA)
         text = natural_reply.check((raw or {}).get("message"), data, words)
-        service._graph.put_reply(request_id, entry_id, "ok" if text else "rejected", text)
+        if not text:  # one more try, told what went wrong; the final app never leaves the products without a word
+            raw = service._graph.bridge.complete(natural_reply.INSTRUCTIONS, {**data, "rewrite": natural_reply.REWRITE},
+                                                 natural_reply.SCHEMA)
+            text = natural_reply.check((raw or {}).get("message"), data, words)
+        status = "ok" if text else "rejected"
+        if not text and natural_reply.app():
+            text, status = natural_reply.fallback(user), "fallback"
+        service._graph.put_reply(request_id, entry_id, status, text)
     except Exception:
         try:
             service._graph.put_reply(request_id, entry_id, "failed")

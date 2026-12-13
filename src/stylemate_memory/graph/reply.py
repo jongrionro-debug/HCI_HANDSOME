@@ -42,6 +42,23 @@ def enabled() -> bool:
             or os.environ.get("LUMI_APP", "off").strip().casefold() == "on")  # the final LUMI app writes them too
 
 
+REWRITE = ("Your previous reply was not usable: it named a colour, fit, material or style that is not in the facts, "
+           "asked a question, or sounded like a system. Write it again, simpler, using only words from the facts.")
+
+
+def app() -> bool:
+    return os.environ.get("LUMI_APP", "off").strip().casefold() == "on"
+
+
+def fallback(user: dict[str, Any] | None) -> str:
+    """A plain stylist line that claims nothing about the products, for when no checked sentence could be written."""
+    if (user or {}).get("all_bad"):
+        return "이번엔 분위기를 바꿔서 다시 골라봤어요."
+    if (user or {}).get("similar"):
+        return "고른 옷과 비슷한 느낌으로 더 찾아봤어요."
+    return "말해 준 내용에 맞춰 골라봤어요. 마음에 드는 옷이 있으면 담아 주세요."
+
+
 def _facts(view: dict[str, Any] | None) -> dict[str, list[str]]:
     facts = (view or {}).get("facts") or {}
     return {a: [value_label(a, v) for v in facts.get(a) or []] for a in FACT_AXES if facts.get(a)}
