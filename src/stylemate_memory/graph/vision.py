@@ -16,6 +16,7 @@ Three uses, all soft except an explicit must-condition:
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -279,11 +280,28 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model}
 
 
+_SHARED: dict[str, Vision | None] = {}
+_SHARED_LOCK = threading.Lock()
+
+
 def load(path: str | os.PathLike[str] | None = None, text_encoder: Callable[[list[str]], Any] | None = None) -> Vision | None:
-    """Vision from STYLEMATE_IMAGE_EMBEDDINGS, or None when anything needed is missing."""
+    """Vision from STYLEMATE_IMAGE_EMBEDDINGS, or None when anything needed is missing.
+
+    Without an explicit encoder the result is shared per file: several phones on one LAN server
+    (one ConsumerService each) then hold one copy of the vectors and one SigLIP text tower."""
     path = path or os.environ.get("STYLEMATE_IMAGE_EMBEDDINGS")
     if not path or not Path(path).is_file():
         return None
+    if text_encoder is None:
+        with _SHARED_LOCK:
+            key = str(Path(path).resolve())
+            if key not in _SHARED:
+                _SHARED[key] = _load(path, None)
+            return _SHARED[key]
+    return _load(path, text_encoder)
+
+
+def _load(path: str | os.PathLike[str], text_encoder: Callable[[list[str]], Any] | None) -> Vision | None:
     try:
         import numpy as np
         data = np.load(path, allow_pickle=False)
@@ -305,8 +323,13 @@ def siglip_text_encoder(model_name: str) -> Callable[[list[str]], Any] | None:
     except Exception:
         return None
     state: dict[str, Any] = {}
+    lock = threading.Lock()  # one tower may serve several sessions' model threads
 
     def encode(phrases: list[str]) -> Any:
+        with lock:
+            return run(phrases)
+
+    def run(phrases: list[str]) -> Any:
         import torch
         from transformers import AutoModel, AutoProcessor
         if "model" not in state:

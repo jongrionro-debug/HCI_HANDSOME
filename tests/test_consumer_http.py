@@ -5,6 +5,8 @@ import http.client
 import json
 from pathlib import Path
 import threading
+import time
+import unittest
 
 from stylemate_memory.consumer import make_server
 from tests.test_consumer_service import ServiceFixture, PNG
@@ -88,3 +90,87 @@ class ConsumerHttpTests(ServiceFixture):
         code, data, _ = self.request("GET", card["image_url"])
         self.assertIn(code, (400, 404))
         self.assertNotIn(b"ServiceFixture", data)
+
+
+class StubService:
+    def __init__(self, device):
+        self.device, self._jobs, self.closed = device, {}, False
+
+    def state(self, request_id=None):
+        return {"device": self.device}
+
+    def close(self):
+        self.closed = True
+
+
+class LanModeTests(unittest.TestCase):
+    """--lan: phones on the same Wi-Fi reach the server, each with its own session; public hosts stay out."""
+
+    def setUp(self):
+        from stylemate_memory.consumer import DevicePool
+        self.opened = []
+        def open_device(device):
+            self.opened.append(StubService(device))
+            return self.opened[-1]
+        self.pool = DevicePool(open_device, limit=2)
+        self.server = make_server(self.pool, 0, lan=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(3)
+
+    def get(self, path, host=None, cookie=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        headers = {"Host": host or f"192.168.0.7:{self.server.server_port}"}
+        if cookie:
+            headers["Cookie"] = cookie
+        try:
+            connection.request("GET", path, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read(), response.getheader("Set-Cookie")
+        finally:
+            connection.close()
+
+    def phone(self):
+        code, _, cookie = self.get("/")
+        self.assertEqual(code, 200)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        return cookie.split(";", 1)[0]
+
+    def test_each_phone_gets_its_own_session(self):
+        a, b = self.phone(), self.phone()
+        self.assertNotEqual(a, b)
+        seen_a = json.loads(self.get("/api/state", cookie=a)[1])["device"]
+        seen_b = json.loads(self.get("/api/state", cookie=b)[1])["device"]
+        self.assertNotEqual(seen_a, seen_b)
+        self.assertEqual(json.loads(self.get("/api/state", cookie=a)[1])["device"], seen_a)
+        self.assertEqual(self.get("/", cookie=a)[2], None)  # a known phone keeps its id
+        self.assertEqual(self.get("/api/state")[0], 409)  # no cookie: open the start page first
+
+    def test_private_hosts_only(self):
+        port = self.server.server_port
+        for host in (f"10.0.0.3:{port}", f"172.20.1.1:{port}", f"my-mac.local:{port}", f"127.0.0.1:{port}"):
+            self.assertEqual(self.get("/", host=host)[0], 200, host)
+        for host in (f"8.8.8.8:{port}", f"evil.example:{port}", "192.168.0.7:1", "192.168.0.7"):
+            self.assertEqual(self.get("/", host=host)[0], 403, host)
+
+    def test_oldest_idle_session_makes_room(self):
+        a, b, c = self.phone(), self.phone(), self.phone()
+        self.get("/api/state", cookie=a)
+        self.get("/api/state", cookie=b)
+        self.opened[1]._jobs["busy"] = "x"
+        self.get("/api/state", cookie=c)  # a is idle and oldest
+        deadline = time.monotonic() + 2
+        while not self.opened[0].closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.opened[0].closed)
+        self.opened[2]._jobs["busy"] = "x"
+        self.assertEqual(self.get("/api/state", cookie=a)[0], 400)  # everyone busy: try again later
+
+    def test_loopback_server_is_unchanged(self):
+        self.assertFalse(make_server.__kwdefaults__["lan"])

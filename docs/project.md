@@ -307,7 +307,7 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 B는 위 graph 환경으로 실행한다. **L1/L2는 추가로** 같은 venv에 `pip install -e '.[graph,vision]'`을 설치하고, 카탈로그 이미지 버전과 일치하는 `STYLEMATE_IMAGE_EMBEDDINGS` 파일을 설정해야 한다. 이미지 임베딩·SigLIP 텍스트 인코더가 준비되지 않으면 두 조건 모두 시작을 거부한다. 모델 파일을 최초 준비할 때와 오프라인 캐시로 실행할 때를 구분한다.
 
 
-소비자 화면은 [http://127.0.0.1:8766](http://127.0.0.1:8766)이다. `python3 -m stylemate_memory.cli serve`도 같은 서버를 실행한다. 기본 fake는 빈 해석을 돌려주는 연결용 adapter라 화면 흐름만 확인한다. 자연어 해석에는 실제 모델이 필요하며 `--provider opencode-go --endpoint <확인한 https 주소>`는 실행이 요청된 경우에만 쓴다(OpenCode Go 키는 기존 설정 방식 그대로). [합성 fixture](../tests/fixtures/catalog/valid.jsonl)는 가져오기 형식 예시이며 Park 사전(`--registry park-2025-source-v1`)의 Pants 값으로 되어 있다.
+소비자 화면은 [http://127.0.0.1:8766](http://127.0.0.1:8766)이다. `--lan`을 붙이면 같은 Wi-Fi의 휴대폰도 `http://<노트북 사설 IP>:<포트>`로 접속한다(시작 시 주소 출력). 사설 IP·`.local` Host만 허용하고, 기기마다 쿠키로 대화·DB(`<db>-<기기>.sqlite3`)를 분리하며 카탈로그·모델·SigLIP은 공유한다. 로그인이 없으므로 같은 망의 누구나 쓸 수 있고 모델 비용이 든다. `python3 -m stylemate_memory.cli serve`도 같은 서버를 실행한다. 기본 fake는 빈 해석을 돌려주는 연결용 adapter라 화면 흐름만 확인한다. 자연어 해석에는 실제 모델이 필요하며 `--provider opencode-go --endpoint <확인한 https 주소>`는 실행이 요청된 경우에만 쓴다(OpenCode Go 키는 기존 설정 방식 그대로). [합성 fixture](../tests/fixtures/catalog/valid.jsonl)는 가져오기 형식 예시이며 Park 사전(`--registry park-2025-source-v1`)의 Pants 값으로 되어 있다.
 
 **써 보기([ADR 0015](adr/0015-top-memory-warm-start.md)).** 실행 DB를 지우지 않으면 앞 요청에서 동의한 기억이 다음 요청에 이어진다. 한 세션에서 상황을 바꿔 가며 요청 3~4회(예: 출근 → 데이트 → 나의 상황 "팀 회식" → 비슷한 나의 상황)를 해 보고, 매 요청 끝의 [평소에도]/[이 상황만]으로 저장한다.
 

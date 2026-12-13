@@ -116,7 +116,7 @@ function appBar(x, g) {
     <nav class="c-top-right" aria-label="패널">
       ${live && g.understanding ? button("drawer", "이해한 것", `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen && x.sideTab() === "u"}" aria-controls="c-side"`, false) : ""}
       ${live ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
-      ${g && x.isOpen() ? button("end", "대화 마치기", 'class="c-btn ghost c-end-btn"', false) : ""}
+      ${g && x.isOpen() ? button("end", '<span class="c-end-long">대화 마치기</span><span class="c-end-short">마치기</span>', 'class="c-btn ghost c-end-btn" aria-label="대화 마치기"', false) : ""}
     </nav></header>`;
 }
 

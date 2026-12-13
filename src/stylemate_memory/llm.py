@@ -746,38 +746,45 @@ class OpenAIResponsesGateway(ModelOperations):
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise StyleMateError('invalid_input', 'Invalid image input.') from None
             self._attach_images(payload, user_input, images)
-        headers = self._build_headers()
-        try:
-            response = self._transport(self.endpoint, headers, payload, self.timeout)
-        except StyleMateError as error:
-            raise _safe_transport_error(error) from None
-        except _ProviderHTTPError as error:
-            code = "provider_rate_limited" if error.status == 429 else "provider_http_error"
-            raise StyleMateError(code, "The feature proposal provider returned an error.") from None
-        except (urllib.error.HTTPError,) as error:
-            code = "provider_rate_limited" if int(error.code) == 429 else "provider_http_error"
-            raise StyleMateError(code, "The feature proposal provider returned an error.") from None
-        except (socket.timeout, TimeoutError):
-            raise StyleMateError("provider_timeout", "The feature proposal request timed out.") from None
-        except Exception:
-            # Do not expose exception text: transports may contain provider
-            # bodies, credentials, or local paths.
-            raise StyleMateError("provider_unavailable", "The feature proposal provider is unavailable.") from None
+        # With reasoning off (STYLEMATE_REASONING_EFFORT=none) the model now and then answers a bare {} and keeps
+        # doing so for the same input (2026-12-13: 8 failures in a row on one turn). One more try with the
+        # provider's default reasoning gets a real answer; any other shape is still invalid.
+        for _attempt in range(2):
+            headers = self._build_headers()
+            try:
+                response = self._transport(self.endpoint, headers, payload, self.timeout)
+            except StyleMateError as error:
+                raise _safe_transport_error(error) from None
+            except _ProviderHTTPError as error:
+                code = "provider_rate_limited" if error.status == 429 else "provider_http_error"
+                raise StyleMateError(code, "The feature proposal provider returned an error.") from None
+            except (urllib.error.HTTPError,) as error:
+                code = "provider_rate_limited" if int(error.code) == 429 else "provider_http_error"
+                raise StyleMateError(code, "The feature proposal provider returned an error.") from None
+            except (socket.timeout, TimeoutError):
+                raise StyleMateError("provider_timeout", "The feature proposal request timed out.") from None
+            except Exception:
+                # Do not expose exception text: transports may contain provider
+                # bodies, credentials, or local paths.
+                raise StyleMateError("provider_unavailable", "The feature proposal provider is unavailable.") from None
 
-        if not isinstance(response, Mapping):
-            raise StyleMateError("provider_invalid_response", "The provider returned an invalid response.")
-        output_text = self._response_text(response)
-        try:
-            if len(output_text.encode("utf-8")) > _MAX_RESPONSE_BYTES or self._api_key in output_text:
-                raise ValueError("unsafe response")
-            result = _decode_json(output_text)
-            if self._api_key in json.dumps(result, ensure_ascii=False):
-                raise ValueError("unsafe response")
-        except (TypeError, ValueError, UnicodeError, RecursionError):
-            raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.") from None
-        if not isinstance(result, dict):
-            raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
-        return result
+            if not isinstance(response, Mapping):
+                raise StyleMateError("provider_invalid_response", "The provider returned an invalid response.")
+            output_text = self._response_text(response)
+            try:
+                if len(output_text.encode("utf-8")) > _MAX_RESPONSE_BYTES or self._api_key in output_text:
+                    raise ValueError("unsafe response")
+                result = _decode_json(output_text)
+                if self._api_key in json.dumps(result, ensure_ascii=False):
+                    raise ValueError("unsafe response")
+            except (TypeError, ValueError, UnicodeError, RecursionError):
+                raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.") from None
+            if not isinstance(result, dict):
+                raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
+            if result == {} and payload.pop("reasoning_effort", None) is not None:
+                continue
+            return result
+        raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
 
     def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
         content = [{'type': 'input_text', 'text': text}]

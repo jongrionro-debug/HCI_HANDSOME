@@ -188,3 +188,26 @@ class OpenCodeGoSettingsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyAnswerRetryTests(unittest.TestCase):
+    """2026-12-13: with reasoning off the model sometimes answers a bare {}; one retry uses default reasoning."""
+
+    def test_empty_object_retries_once_without_reasoning_effort(self):
+        answers = [chat("{}"), chat("{\"ok\": true}")]
+        sent = []
+
+        def transport(url, headers, payload, timeout):
+            sent.append(dict(payload))
+            return answers.pop(0)
+
+        with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": "none"}):
+            result = gateway(transport).complete("지시", {"값": 1}, SCHEMA)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual([p.get("reasoning_effort") for p in sent], ["none", None])
+
+    def test_without_reasoning_setting_an_empty_object_is_returned_once(self):
+        transport = FakeTransport(chat("{}"))
+        with patch.dict("os.environ", {"STYLEMATE_REASONING_EFFORT": ""}):
+            self.assertEqual(gateway(transport).complete("지시", {"값": 1}, SCHEMA), {})
+        self.assertEqual(len(transport.calls), 1)

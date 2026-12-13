@@ -961,3 +961,42 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-ui .c-character.is-current { animation: none; transform: none; }
 }
+
+/* 2026-12-13: the character stands beside the LUMI logo on one row */
+.chat-ui.c-with-character .c-home-brand { display: flex; align-items: center; justify-content: center; gap: clamp(8px, 2vw, 20px); }
+.chat-ui.c-with-character .c-character.c-character-hero { width: clamp(92px, 16vw, 210px); height: auto; aspect-ratio: 512 / 468; margin: 0; }
+.chat-ui.c-with-character .c-home-logo { width: clamp(200px, 44vw, 600px); max-width: none; }
+@media (max-height: 720px) {
+  .chat-ui.c-with-character .c-character.c-character-hero { width: clamp(80px, 12vw, 120px); }
+  .chat-ui.c-with-character .c-home-logo { width: clamp(190px, 34vw, 320px); }
+}
+/* 2026-12-13: phones (320–430px wide), touch and notches */
+.chat-ui .c-end-short { display: none; }
+.chat-ui .c-top .c-btn { white-space: nowrap; }
+@media (hover: none) {
+  /* no hover on touch: the pick circle is always there to tap */
+  .chat-ui.c-app .c-card-img:not([aria-pressed="true"]) > .c-check { opacity: .85; }
+  .chat-ui .c-p-x { opacity: 1; }
+}
+@media (max-width: 600px) {
+  .chat-ui .c-top.c-top-app { padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left)); gap: 8px; flex-wrap: nowrap; }
+  .chat-ui .c-top-app .c-logo { width: 72px; height: auto; }
+  .chat-ui .c-top-app .c-top-right { flex-wrap: nowrap; gap: 6px; min-width: 0; }
+  .chat-ui .c-top-app .c-btn { min-height: 34px; padding: 0 11px; font-size: 13px; }
+  /* iOS zooms into inputs under 16px */
+  .chat-ui textarea, .chat-ui input[type="text"], .chat-ui input:not([type]) { font-size: 16px; }
+  .chat-ui:not(.c-start) .c-composer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .chat-ui.c-workspace .c-side, .chat-ui .c-side, .chat-ui .sheet { padding-bottom: max(28px, calc(16px + env(safe-area-inset-bottom))); }
+  .chat-ui .sheet.c-wrap { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); padding: 20px 18px; }
+  .chat-ui .c-wrap-final { grid-template-columns: 84px 1fr; gap: 12px; }
+}
+@media (max-width: 360px) {
+  .chat-ui .c-top-app .c-logo { width: 60px; }
+  .chat-ui .c-top-app .c-btn { padding: 0 9px; font-size: 12.5px; }
+  .chat-ui .c-top-app .c-end-btn .c-end-long { display: none; }
+  .chat-ui .c-top-app .c-end-btn .c-end-short { display: inline; }
+}
+/* tablets in portrait: four cards a row (one set) instead of two huge ones */
+@media (min-width: 601px) and (max-width: 1100px) {
+  .chat-ui.c-app .c-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 760px; }
+}
