@@ -144,7 +144,7 @@ def main():
             traceback.print_exc(file=sys.stderr)
             raise
     service._graph.run_turn=checked_turn
-    server = make_server(service, 0)
+    server = make_server(service, 0, lan=os.environ.get('LUMI_BROWSER_LAN') == '1')
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(json.dumps({"url": f"http://127.0.0.1:{server.server_port}"}), flush=True)

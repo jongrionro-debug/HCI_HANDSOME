@@ -79,7 +79,7 @@ L2와 최종 LUMI의 이해 패널은 [panel.py](../src/stylemate_memory/graph/p
 
 첫 응답에서는 품목이 명확한 직접 검색(예: “여성 니트 추천해줘”)을 별도 대화 분류 모델 호출 없이 추천 경로로 보낸다. 코디·비교·관리 조언과 여러 품목을 함께 언급하는 질문은 분류 경로를 유지한다. 상품 캐시는 요청 품목만 PI Map을 읽으며, 결과 문장이 준비되면 후속 자연어 답변 모델을 기다리는 동안에도 먼저 표시한다. 미확인 조건에 대한 반복 안내(“원하신 정도까지 맞추지는 못했어요”)는 새 응답에서 만들지 않고, 과거 대화에서도 표시하지 않는다. 내부 미확인 상태는 유지한다. 실제 응답 시간은 네트워크·모델 호출·SigLIP 최초 로딩에 따라 달라지므로 모델 호출 생략과 실제 지연 단축 수치를 구분한다.
 
-정본 계약은 [study-systems.md](specs/study-systems.md), 교차 점검은 [agent-scenario.md](specs/agent-scenario.md)다. 패널 회귀는 [test_understanding_panel.py](../tests/test_understanding_panel.py), 세 조건 공통 화면과 패널·모바일은 [check_chat_browser.mjs](../tests/check_chat_browser.mjs)·최종 앱 모드 [check_lumi_panel_browser.mjs](../tests/check_lumi_panel_browser.mjs)로 검증한다.
+정본 계약은 [study-systems.md](specs/study-systems.md), 교차 점검은 [agent-scenario.md](specs/agent-scenario.md)다. 패널 회귀는 [test_understanding_panel.py](../tests/test_understanding_panel.py), 세 조건 공통 화면과 패널·모바일은 [check_chat_browser.mjs](../tests/check_chat_browser.mjs)·최종 앱 모드 [check_lumi_panel_browser.mjs](../tests/check_lumi_panel_browser.mjs)로 검증한다. [품목 전환 검사](../tests/check_lumi_switch_browser.mjs)는 `LUMI_BROWSER_LAN_HOST`에 현재 컴퓨터의 사설 IP를 지정하면 실제 LAN HTTP 주소로 같은 흐름을 검사한다. LAN HTTP에서 `crypto.randomUUID`를 사용할 수 없어도 `crypto.getRandomValues`로 UUID v4 명령 ID를 생성하며, 화면 너비 검사와 별도로 첫 검색·후보함 저장·후속 요청까지 확인한다.
 
 ### 구현 상태
 

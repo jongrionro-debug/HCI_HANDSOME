@@ -5,6 +5,15 @@ import { chatPending, chatScreen, chatStart, chatWrap, lumiHome, lumiPre, trayDe
 import { createCharacter } from "./consumer-character.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
+function commandId() {
+  // randomUUID is restricted to secure contexts; phones use a LAN HTTP address.
+  if (typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
 const MODE_SWITCH_LABEL = { text_options: "글로 고를게요", photo_chips: "사진 선택지로 볼게요", select_images: "사진으로 비교할게요" };
 // Image questions take the place of the 8-card grid while they are open (3-mapping 9절).
@@ -899,7 +908,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const id = requestId();
     const previousFocus = root.contains(document.activeElement) ? document.activeElement?.id : null;
     const outgoing = command ?? {
-      contract_version: state.contract_version, command_id: crypto.randomUUID(),
+      contract_version: state.contract_version, command_id: commandId(),
       request_id: action.op === "start_request" ? null : id,
       expected: action.op === "start_request" ? null : clone(state.expected), action: clone(action),
     };

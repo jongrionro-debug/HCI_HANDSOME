@@ -5,21 +5,30 @@ import {createInterface} from 'node:readline';
 import {chromium} from 'playwright';
 
 const backend=spawn(process.env.LUMI_GRAPH_PYTHON || 'python3',['-u','-B','-W','ignore','-m','tests.chat_browser_fixture'],
-  {env:{...process.env,PYTHONPATH:'src:.',LUMI_APP:'on',LUMI_STUDY_CONDITION:'L2',LUMI_BROWSER_FAKE_VISION:'1'},stdio:['pipe','pipe','pipe']});
+  {env:{...process.env,PYTHONPATH:'src:.',LUMI_APP:'on',LUMI_STUDY_CONDITION:'L2',LUMI_BROWSER_FAKE_VISION:'1',
+    LUMI_BROWSER_LAN:process.env.LUMI_BROWSER_LAN_HOST?'1':'0'},stdio:['pipe','pipe','pipe']});
 let stderr='',browser;backend.stderr.on('data',b=>stderr+=b);
 try {
   const lines=createInterface({input:backend.stdout})[Symbol.asyncIterator]();
   const first=await Promise.race([lines.next(),new Promise((_,reject)=>setTimeout(()=>reject(Error(stderr||'fixture timeout')),30000))]);
-  const {url}=JSON.parse(first.value);
+  const address=new URL(JSON.parse(first.value).url);
+  if(process.env.LUMI_BROWSER_LAN_HOST)address.hostname=process.env.LUMI_BROWSER_LAN_HOST;
+  const url=address.origin;
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const commandIds=[];
+  page.on('request',r=>{if(new URL(r.url()).pathname==='/api/command')commandIds.push(r.postDataJSON().command_id);});
   const state=async()=>await (await page.request.get(url+'/api/state')).json();
   const settle=async()=>{
     await page.waitForTimeout(150);
     await page.locator('.c-thinking').waitFor({state:'detached',timeout:20000});
   };
   await page.goto(url);
+  if(process.env.LUMI_BROWSER_LAN_HOST) {
+    assert.equal(await page.evaluate(()=>isSecureContext),false);
+    assert.equal(await page.evaluate(()=>typeof crypto.randomUUID),'undefined');
+  }
   await page.click('[data-action="home-gender"][data-gender="women"]');
   await page.fill('#home-text','네이비 재킷 추천해줘');await page.press('#home-text','Enter');await settle();
   const original=await state();
@@ -64,7 +73,10 @@ try {
   assert.equal(await page.locator('#home-text').count(),1,'a late classification cannot leave the new-conversation screen');
   assert.equal(continued.length,0,'no request starts after the user has left the conversation');
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ok:true,checks:['category-switch','shared-color','correct-card-types','previous-shortlist','compound-label','physical-unverified','late-response','mobile-layout']}));
+  assert.ok(commandIds.length>=5);
+  assert.ok(commandIds.every(id=>/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)));
+  assert.equal(new Set(commandIds).size,commandIds.length);
+  console.log(JSON.stringify({ok:true,lan:Boolean(process.env.LUMI_BROWSER_LAN_HOST),checks:['category-switch','shared-color','correct-card-types','previous-shortlist','compound-label','physical-unverified','late-response','mobile-layout','command-ids']}));
 } finally {
   if(browser)await browser.close();
   backend.stdin.write(JSON.stringify({op:'close'})+'\n');backend.stdin.end();
