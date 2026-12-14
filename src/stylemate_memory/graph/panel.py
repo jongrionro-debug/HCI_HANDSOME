@@ -35,6 +35,8 @@ def _items(intent):
     result = {}
     for bucket in ('required_constraints', 'confirmed_preferences', 'hypotheses'):
         for item in prefs.active(state, bucket, scope=_scope(intent)):
+            if item.get('kind') in ('feeling', 'visual') and prefs.points_only(item.get('text') or item.get('quote')):
+                continue  # "이런 느낌 좋아" is the picked photos, not a wish in words
             result['state:' + item['id']] = (bucket, item)
     for row in dialogue.active_requirements(intent):
         # Navigation is not a clothing preference. Keep its ledger/evidence without showing a taste chip.
@@ -50,6 +52,8 @@ def _items(intent):
             continue
         if row.get('summary', '').strip(' “”.') in ('추가 요구', '추가 요청'):
             continue
+        if prefs.points_only(row.get('summary')) or prefs.points_only(row.get('quote')) and not row.get('pi_axes'):
+            continue  # "이런 느낌 유지": the meaning is the photo the user pointed at
         # Mapped state items already explain the request; keep unsupported/physical clauses separately.
         if row.get('status') in ('pending', 'unverified', 'partial', 'catalog', 'noted', 'retained'):
             result['request:' + row['id']] = ('requirements', row)
@@ -389,6 +393,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
         candidates = [item.get('quote'), label]
     if item.get('panel_note'):
         candidates = [label]  # after an edit the old evidence must not become the new chip title
+    meaningful = None
     for candidate in candidates:
         if not candidate:
             continue
@@ -396,7 +401,7 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
         text = re.sub(r'^(?:저는|나는|제가|이번에는|최대한)\s*', '', text)
         if item.get('polarity') == 'avoid':
             text = re.sub(r'^지금\s*보이는\s*', '', text)
-            text = re.sub(r'\s*제외$', '', text).strip()
+            text = re.sub(r'\s*(?:제외|기피|회피|배제|지양|싫음|거부)$', '', text).strip()
         # Remove reporting/request wrappers, not the condition or its negation.
         text = re.sub(r'\s*(?:을|를)?\s*(?:원해요|원해|원한다|원합니다|찾고 있어요|찾는다|찾아요|필요해요|필요해|필요하다|보고 싶어 해요|보고 싶어해요|선호해요)[.!?]*$', '', text)
         text = re.sub(r'\s*(?:입고 싶어요|입고 싶어|입고 싶다)[.!?]*$', '', text)
@@ -404,9 +409,14 @@ def _chip_label(item: dict[str, Any], label: str) -> str:
         text = re.sub(r'\s*(?:인상|느낌|분위기|스타일)(?:을|를)?\s*(?:주는|보이는)$', '', text)
         text = re.sub(r'([가-힣]{2,})하고\s*', r'\1함 · ', text)
         text = re.sub(r'([가-힣]{2,})한$', r'\1함', text).strip(' ·')
+        if text and meaningful is None:
+            meaningful = text
         if 0 < len(text) <= 20 and not re.search(r'(?:어요|아요|에요|해요|입니다|합니다|싶어|주세요)$', text):
             return ('피하기: ' if item.get('polarity')=='avoid' and not text.startswith('피하기:') else '') + text
-    # Do not cut off an unparsed sentence and accidentally hide negation or attach a new PI interpretation.
+    # A compound request may need more than 20 characters. Keep its actual meaning
+    # instead of "원하는 분위기", which _tidy would shorten further to "원하는".
+    if meaningful:
+        return ('피하기: ' if item.get('polarity')=='avoid' and not meaningful.startswith('피하기:') else '') + meaningful
     return {'feeling':'원하는 분위기', 'visual':'외형 조건'}.get(item.get('kind'), {
         'sleeve_length':'소매 길이', 'body_length':'몸판 기장', 'fabric_opacity':'비침 조건',
         'fabric_structure':'원단 조건', 'neckline':'목 형태', 'reference_mood':'선택한 옷의 분위기',
@@ -449,6 +459,7 @@ def _rows(state: dict[str, Any], registry) -> list[dict[str, Any]]:
                      'status': ('상황에서 추정' if item.get('source')=='situation' else '확인 전 추정') if group=='guess'
                                else '확인할 정보 부족' if group=='unverified' else '사용자 요구',
                      'source': item.get('source'),
+                     'verification': item.get('verification'),
                      'origin_label': prefs.ORIGIN_LABELS['system' if group=='guess' else 'user'],
                      'can_confirm': bucket=='hypotheses'})
     return rows
@@ -511,6 +522,9 @@ def _same_group(a, b):
         if bool(x[relation])!=bool(y[relation]) and x['quote']!=y['quote']:return False
     if x['semantic'] and y['semantic'] and x['semantic']['key']==y['semantic']['key']:
         return x['polarity']==y['polarity']
+    # a said feeling and its request-ledger line ("따뜻한" -> "따뜻한 패딩") are one wish, not a feeling and a 종류
+    if {a['kind'], b['kind']} == {'feeling', 'requirement'} and x['quote'] and x['quote'] == y['quote']:
+        return x['polarity'] == y['polarity']
     if x['polarity'] == y['polarity'] and x['text'] == y['text']:
         if x['concept'] == y['concept'] or not x['concept'] and not y['concept']:
             return True
@@ -549,8 +563,10 @@ def _groups(intent, registry):
     result = []
     for members in groups:
         # A visual residual preserves qualifiers; otherwise prefer the explicit PI editor.
+        # The final app names the dictionary value ("피하기: 와이드") over the model's paraphrase of the same words.
+        kinds = {'pi':0,'visual':1,'requirement':2} if _app() else {'visual':0,'requirement':1,'pi':2}
         primary = min(members, key=lambda r: (not bool(r['_meaning']['degree'] or r['_meaning']['relative']),
-                                             {'visual':0,'requirement':1,'pi':2}.get(r['kind'],3),
+                                             kinds.get(r['kind'],3),
                                              not r['required'], rows.index(r)))
         item = {k:v for k,v in primary.items() if k != '_meaning'}
         item['feature'] = _feature(primary, raw[primary['key']][1], primary['_meaning'])
@@ -584,7 +600,7 @@ def _groups(intent, registry):
 
 # Every visible chip names a clothing feature. Other is an internal classification fallback filtered out by
 # view(); it is never an extra-requirement box. Presentation never changes a preference or confirms a guess.
-FEATURE_ORDER = ('Type', 'Style', 'Color', 'Tone', 'Fit', 'Length', 'Fabric', 'Texture', 'Pattern', 'Detail', 'Weight',
+FEATURE_ORDER = ('Type', 'Style', 'Color', 'Tone', 'Fit', 'Silhouette', 'Length', 'Fabric', 'Texture', 'Pattern', 'Detail', 'Weight',
                  'Brand', 'Look', 'Other')
 FEATURE_LABELS = {'Style': '스타일·분위기', 'Look': '외형', 'Other': '그 밖의 요구'}
 FAMILY_FEATURES = {'body_length': 'Length', 'sleeve_length': 'Length', 'tone': 'Tone', 'surface': 'Texture',
@@ -607,7 +623,7 @@ def _feature(row, item, meaning):
     if dimension in DIMENSION_FEATURES:
         return DIMENSION_FEATURES[dimension]
     titled = dimension[:1].upper() + dimension[1:]
-    if titled in FEATURE_ORDER[:12]:
+    if titled in FEATURE_ORDER[:-2]:  # not Look / Other
         return titled
     if row['kind'] == 'feeling':
         return 'Style'
@@ -657,6 +673,8 @@ _TAIL = re.compile(r'\s*(?:(?:한|인|스러운|스런|해\s*보이는)\s*)?(?:�
 def _word_form(text: str) -> str:
     """A chip reads as a word, not the user's sentence: "좀 더 섹시한 느낌" / "섹시했으면" -> "섹시"."""
     word = str(text or '').strip()
+    if len(word) > 20 or re.search(r'지만|면서|고\s', word):
+        return word  # compound meaning is more useful than a short, truncated adjective
     for _ in range(3):
         shorter = _TAIL.sub('', _LEAD.sub('', word)).strip()
         if len(shorter) < 2 or shorter == word:
@@ -677,14 +695,18 @@ def _same_words(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return n >= 5
 
 
+def _tokens(text):
+    return [t for t in re.findall(r'[가-힣A-Za-z]{2,}', str(text or '').replace('피하기', '')) if t not in ('느낌', '스타일')]
+
+
 def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Final LUMI panel (2026-12-11): what reads as noise to a shopper is folded away, never lost.
-    - a raw sentence the system could not read yet ("좀 더 색감 있는걸로", unverified) is not shown;
+    - an unread residual ("좀 더 색감 있는걸로", unverified) is not shown; explicit physical needs stay visible;
     - a free-text item that only repeats a dictionary item of the same direction ("니트" under "스웨터·니트",
       "칙칙한 톤" beside "어두운 톤") is merged into it, so removing the one removes both."""
     shown, folded = [], []
     for row in rows:
-        if row.get('axis') is None and row.get('group') == 'unverified':
+        if row.get('axis') is None and row.get('group') == 'unverified' and row.get('verification') != 'physical':
             continue
         shown.append(row)
     keep = []
@@ -695,12 +717,18 @@ def _tidy(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         words = _word_form(_words(row.get('chip_label') or row.get('label')))
         same = [r for r in shown if r is not row and r.get('axis') is not None and r['polarity'] == row['polarity']]
         host = next((r for r in same if words and words in _words(r.get('chip_label') or r.get('label'))), None)
+        # one sentence read twice ("색만 밝게" -> 밝은 톤 + "밝은 색상"): a shared word under the same quote is one row
+        host = host or next((r for r in same if row.get('quote') and row['quote'] in (r.get('quotes') or [r.get('quote')])
+                             and set(_tokens(row.get('chip_label') or row.get('label')))
+                             & set(_tokens(r.get('chip_label') or r.get('label')))), None)
         host = host or next((r for r in same for noun in AXIS_NOUNS
                              if noun in words and noun in _words(r.get('chip_label') or r.get('label'))), None)
         # two free readings of the same words ("목 끝까지 올라온 넥" / "목 끝까지 올라오는 넥라인") are one row
         host = host or next((r for r in keep if r.get('axis') is None and r.get('group') != 'guess'
                              and r['polarity'] == row['polarity']
-                             and (_words(r.get('chip_label')) == words or _same_words(r, row))), None)
+                             and (_words(r.get('chip_label')) == words or _same_words(r, row)
+                                  # one sentence, one direction, read as two looks ("반짝이는 건 빼줘") is one wish
+                                  or (row.get('quote') and row['quote'] in (r.get('quotes') or [r.get('quote')])))), None)
         if host is None:
             row['chip_label'] = ('피하기: ' if row['polarity'] == 'avoid' else '') + words if words else row.get('chip_label')
             keep.append(row)

@@ -108,6 +108,20 @@ class ParseTurnTests(unittest.TestCase):
         self.assertIn("fea_path_repaired", parsed["warnings"])
         self.assertIn("fea_binding_dropped", parsed["warnings"])
 
+    def test_situation_with_widened_raw_or_misfiled_value_is_repaired_not_dropped(self):
+        # 2026-12-13 (real model): raw ran past its quote, so the situation was dropped, the wish tied to it was held
+        # and the user saw "'셔츠'는 어떤 상황에 해당하나요?"
+        body, registry = payload()
+        parsed = validate_parse_v2({"situations": [
+            situation(raw="회사 발표 때 편한 슬랙스", quote="회사 발표 때"),
+            situation(id="s2", key="activity", value="발표/미팅", raw="회사 발표", quote="회사 발표"),
+            situation(id="s3", value="우주여행", raw="회사 발표", quote="회사 발표")],  # outside the dictionary: dropped
+            "wishes": [wish()], "questions": []}, body, registry, [])
+        self.assertEqual([(s["id"], s["key"], s["value"], s["raw"]) for s in parsed["situations"]],
+                         [("s1", "occasion", "발표/미팅", "회사 발표 때"), ("s2", "occasion", "발표/미팅", "회사 발표")])
+        self.assertEqual(len(parsed["wishes"]), 1)
+        self.assertEqual((parsed["held"], parsed["questions"]), ([], []))
+
     def test_broken_situation_reference_is_held_not_widened(self):
         body, registry = payload()
         parsed = validate_parse_v2({"situations": [], "wishes": [wish(applies={"mode": "situations", "situation_ids": ["s9"]})],

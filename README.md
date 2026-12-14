@@ -18,7 +18,7 @@ LUMI는 대화·이미지 선택으로 의류 선호를 구체화하고 상품�
 
 ## 최종 LUMI 작업 버전
 
-`feat/lumi-polish` 브랜치에서 최종 LUMI를 사용할 수 있다. 기존 [graph/chat 실행 설정](docs/project.md#로컬-실행)에 `LUMI_APP=on`을 추가한다. 조건을 지정하지 않으면 L2와 같은 추천 코어·편집 패널을 사용한다. 시작 화면에서 성별과 찾는 옷을 입력하고, 이해한 것 패널을 수정한 뒤 **이 조건으로 다시 찾기**로 새 추천을 받는다. [최신 DB 연결](docs/specs/catalog-setup.md)의 카탈로그·이미지·SigLIP과 실제 모델 설정이 필요하다.
+`main`(작업 브랜치 `feat/lumi-polish`)에서 최종 LUMI를 사용할 수 있다. 실행 명령은 [최종 LUMI 앱 실행](docs/specs/catalog-setup.md#5-최종-lumi-앱-실행)을 따른다. 기존 [graph/chat 실행 설정](docs/project.md#로컬-실행)에 `LUMI_APP=on`을 추가하는 방식이다. 조건을 지정하지 않으면 L2와 같은 추천 코어·편집 패널을 사용한다. 시작 화면에서 성별과 찾는 옷을 입력하고, 이해한 것 패널을 수정한 뒤 **이 조건으로 다시 찾기**로 새 추천을 받는다. [최신 DB 연결](docs/specs/catalog-setup.md)의 카탈로그·이미지·SigLIP과 실제 모델 설정이 필요하다.
 
 ## B·L1·L2 팀 구현 시작
 

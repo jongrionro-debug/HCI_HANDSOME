@@ -1,10 +1,12 @@
 """New RQ contrast: identical visual core, L2-only silent explanation/edit panel; no external model."""
 from copy import deepcopy
+import re
 import unittest
 from unittest.mock import patch
 
 from stylemate_memory.graph import conditions, panel, preferences as prefs, scoring
 from tests.test_structured import StructuredHarness, named, feeling, turn
+from tests.test_agent import tool
 from tests.test_dialogue import requirement
 
 
@@ -27,6 +29,65 @@ class UnderstandingPanelTests(StructuredHarness):
             self.assertIsNone(study_condition())
         with patch.dict('os.environ', {'LUMI_APP':'on','LUMI_STUDY_CONDITION':'L1'}):
             self.assertEqual(study_condition(),'L1')
+
+    def labels(self):
+        return [(r['feature_label'], r.get('chip_label') or r['label'], r['group'])
+                for r in self.graph()['understanding']['items']]
+
+    def test_words_that_only_point_at_the_photos_are_not_a_wish_in_words(self):
+        self.assertTrue(all(prefs.points_only(t) for t in ('이런 느낌 좋아', '이런 느낌 유지', '이거랑 비슷한 거', '이런 스타일 좋아요')))
+        self.assertFalse(any(prefs.points_only(t) for t in ('이런 느낌인데 좀 더 길었으면', '깔끔한 느낌', '비슷한데 색만 밝게')))
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            self.begin('니트',turn(named('Type',['Sweater'],'니트')));self.clear_question()
+            self.svc.gateway.answers.append(turn(feeling('이런 느낌 좋아',[{'axis':'Style','values':['Minimal']}]),
+                                                requirement('이런 느낌인데','style','이런 느낌 유지',polarity='retain')))
+            self.say('이런 느낌 좋아')
+            self.assertFalse(self.active('confirmed_preferences',kind='feeling'))
+            self.assertFalse([l for l in self.labels() if '느낌' in l[1]], self.labels())
+
+    def test_a_style_read_from_a_negative_sentence_keeps_its_direction(self):
+        self.begin('슬랙스 말고',turn(named('Style',['Formal'],'슬랙스 말고',polarity='avoid')))
+        guesses=prefs.active(self.state(),'hypotheses',kind='pi')
+        self.assertEqual([(h['axis'],h['values'],h['polarity']) for h in guesses if h.get('source')=='text'],
+                         [('Style',['Formal'],'avoid')])
+
+    def test_final_app_names_the_dictionary_value_once_for_one_sentence(self):
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            from tests.test_structured import StudyGateway
+            self.service(StudyGateway([turn(named('Silhouette',['Wide'],'와이드는 별로야',polarity='avoid'),
+                       tool('add_visual_condition',target_id='top',target='와이드 실루엣 기피',direction='absent',strength='want',
+                            quote='와이드는 별로야',en='wide trousers'))]))
+            self.svc._graph.vision = self.make_vision()
+            self.send({'op':'start_request','mode':'shopping','timezone':'Asia/Seoul','condition':self.condition,
+                       'targets':[{'target_id':'top','garment_type':'Bottom'}],'text':'와이드는 별로야','gender':'women',
+                       'situation':None})
+            self.clear_question()
+            self.svc.gateway.answers.append(turn(named('Tone',['Light'],'색만 밝게'),
+                tool('add_visual_condition',target_id='top',target='밝은 색상',direction='present',strength='want',
+                     quote='색만 밝게',en='a lighter colour')))
+            self.say('색만 밝게')
+            rows=self.labels()
+            self.assertIn(('실루엣','피하기: 와이드','stated'),rows)
+            self.assertEqual([r for r in rows if '밝은' in r[1]],[('색 톤','밝은 톤','stated')])
+            self.assertFalse([r for r in rows if re.search('기피|회피|배제',r[1])],rows)
+
+    def test_a_twice_negated_look_is_a_wish_for_it_not_against_it(self):
+        flipped=prefs.normalize_visual({'kind':'visual','polarity':'avoid','quote':'핏은 너무 붙지 않게','text':'너무 붙지 않는 핏',
+                                        'en':'a relaxed shirt fit that is not tight on the body'})
+        self.assertEqual((flipped['polarity'],flipped['en']),('prefer','a relaxed shirt fit that is not tight on the body'))
+        named=prefs.normalize_visual({'kind':'visual','polarity':'avoid','quote':'너무 부해 보여','text':'너무 부해 보이지 않는',
+                                      'en':'an overly bulky or puffy silhouette'})
+        self.assertEqual((named['polarity'],named['text']),('avoid','너무 부해 보이는'))
+
+    def test_common_pattern_words_go_to_the_dictionary(self):
+        from stylemate_memory.graph.agent import _named_value
+        pi=self.svc.registry.describe()['product_information'] if hasattr(self,'svc') else None
+        if pi is None:
+            from stylemate_memory.registry import load_registry
+            pi=load_registry('lumi-pi-v5.1').describe()['product_information']
+        self.assertEqual(_named_value('무늬 없는',pi),('Pattern','Solid'))
+        self.assertEqual(_named_value('줄무늬',pi),('Pattern','Stripe'))
+        self.assertIsNone(_named_value('줄무늬 패턴 허용',pi))
 
     def test_l1_and_l2_only_differ_in_panel_profile(self):
         a,b=conditions.profile('L1'),conditions.profile('L2')
@@ -251,6 +312,121 @@ class UnderstandingPanelTests(StructuredHarness):
             self.assertTrue(any(s in short for s in ('없이','않게','없는')),short)
         self.assertEqual(panel._chip_label({'kind':'feeling','quote':'단정한','panel_note':'수정'},'힙한'),'힙한')
         self.assertEqual(panel._chip_label({'kind':'pi','axis':'Tone','values':['Light']},'밝은 톤'),'밝은 톤')
+
+    def test_long_compound_feeling_keeps_its_meaning_in_the_final_panel(self):
+        text='과하지 않게 귀여우면서 좀 어른스러운 느낌'
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            self.begin(text,turn(feeling(text,[])))
+            rows=self.graph()['understanding']['items']
+            row=next(r for r in rows if r['kind']=='feeling')
+            self.assertIn('귀여',row['chip_label'])
+            self.assertIn('어른스러',row['chip_label'])
+            self.assertIn('과하지 않게',row['chip_label'])
+            self.assertEqual(row['quote'],text)
+            self.assertNotEqual(row['chip_label'],'원하는')
+
+    def test_negated_visual_target_is_repaired_without_reversing_the_preference(self):
+        text='장식 없이 깔끔한 걸로'
+        bad=tool('add_visual_condition',target_id=None,target='장식 없이 깔끔한',direction='absent',
+                 strength='want',quote=text,en='minimal clean design with extra ornamentation')
+        fixed=tool('add_visual_condition',target_id=None,target='과한 장식',direction='absent',
+                   strength='want',quote=text,en='a garment with excessive ornamentation')
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            from tests.test_structured import StudyGateway
+            self.service(StudyGateway([turn(feeling(text,[]),bad),turn(fixed)]))
+            self.svc._graph.vision=self.make_vision()
+            self.start(text)
+            rows=self.graph()['understanding']['items']
+            self.assertFalse(any(r['polarity']=='avoid' and '장식 없이' in r['chip_label'] for r in rows))
+            self.assertTrue(any(r['polarity']=='avoid' and '과한 장식' in r['chip_label'] for r in rows))
+
+    def test_english_negation_is_repaired_instead_of_avoiding_a_relaxed_fit(self):
+        text='몸에 너무 붙는 건 싫어'
+        bad=tool('add_visual_condition',target_id=None,target='몸에 너무 붙는 여유 핏',direction='absent',
+                 strength='want',quote=text,en='a relaxed, non-slim fit jacket')
+        fixed=tool('add_visual_condition',target_id=None,target='몸에 너무 붙는 핏',direction='absent',
+                   strength='want',quote=text,en='a tight body-hugging garment')
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            from tests.test_structured import StudyGateway
+            self.service(StudyGateway([turn(bad),turn(fixed)]))
+            self.svc._graph.vision=self.make_vision()
+            self.start(text)
+            looks=prefs.active(self.state(),'confirmed_preferences',kind='visual')
+            self.assertEqual([i['en'] for i in looks],['a tight body-hugging garment'])
+
+    def test_button_size_does_not_exclude_all_buttons(self):
+        text='단추 큰 건 싫어'
+        bad=named('Detail',['Buttons'],text,polarity='avoid')
+        fixed=tool('add_visual_condition',target_id=None,target='큰 단추',direction='absent',
+                   strength='want',quote=text,en='a garment with large prominent buttons')
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            from tests.test_structured import StudyGateway
+            self.service(StudyGateway([turn(bad),turn(fixed)]))
+            self.svc._graph.vision=self.make_vision()
+            self.start(text)
+            self.assertFalse(any(i.get('axis')=='Detail' and 'Buttons' in i.get('values',[])
+                                 for i in prefs.active(self.state(),'confirmed_preferences')))
+            self.assertTrue(any('큰 단추' in i['chip_label'] for i in self.graph()['understanding']['items']))
+
+    def test_disliking_logo_free_clothes_does_not_mean_disliking_logos(self):
+        from stylemate_memory.graph.dialogue import pi_semantic_issue
+        self.assertEqual(pi_semantic_issue('Pattern',['Logo'],'로고 없는 건 싫어',{},'avoid'),
+                         'disliked_absence_not_feature_avoidance')
+        self.assertIsNone(pi_semantic_issue('Pattern',['Logo'],'로고 없는 건 싫어',{},'prefer'))
+        self.assertEqual(pi_semantic_issue('Pattern',['Logo'],'로고 큰 건 빼줘',{},'avoid'),
+                         'logo_visibility_not_presence')
+
+    def test_final_panel_keeps_an_explicit_physical_requirement_as_unverified(self):
+        text='비치는 건 절대 싫어'
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            self.begin(text,turn(requirement(text,'fabric_opacity',summary='비침',polarity='avoid',verification='physical')))
+            row=next(i for i in self.graph()['understanding']['items'] if i.get('verification')=='physical')
+            self.assertEqual((row['polarity'],row['group']),('avoid','unverified'))
+            self.assertTrue(row['verification_pending'])
+            self.assertIn('비침',row['chip_label'])
+
+    def test_avoiding_no_transparency_keeps_the_physical_target_affirmative(self):
+        text='비치는 건 절대 싫어'
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            self.begin(text,turn(requirement(text,'fabric_opacity',summary='비침 없음',polarity='avoid',
+                                            verification='physical',en='a fabric that is not see-through')))
+            row=next(i for i in self.graph()['understanding']['items'] if i.get('verification')=='physical')
+            self.assertEqual((row['chip_label'],row['polarity']),('피하기: 비침','avoid'))
+            self.assertIsNone(self.intent()['requirements'][0]['en'])
+
+    def test_opacity_cannot_be_misclassified_as_verified_appearance(self):
+        text='비치는 건 절대 싫어'
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            self.begin(text,turn(requirement(text,'fabric_opacity',summary='비침 없음',polarity='avoid',
+                    verification='appearance',en='non-sheer, opaque fabric',terms=['비침','시스루','sheer'])))
+            row=next(i for i in self.graph()['understanding']['items'] if i.get('verification')=='physical')
+            self.assertEqual((row['chip_label'],row['polarity'],row['group']),('피하기: 비침','avoid','unverified'))
+            self.assertTrue(row['verification_pending'])
+            self.assertIsNone(self.intent()['requirements'][0]['en'])
+
+    def test_avoidance_summary_does_not_repeat_the_avoidance_operator(self):
+        from stylemate_memory.graph.preferences import normalize_feature
+        for quote,summary,expected,verification in (
+            ('비치는 건 싫어','비침 방지','비침','physical'),
+            ('로고 없는 건 싫어','로고 없음 방지','로고 없음','appearance')):
+            with self.subTest(summary=summary):
+                row=normalize_feature({'summary':summary,'quote':quote,'polarity':'avoid','verification':verification})
+                self.assertEqual(row['summary'],expected)
+
+    def test_visual_and_requirement_tools_cannot_invert_a_disliked_absence(self):
+        text='로고 없는 건 싫어'
+        bad=tool('add_visual_condition',target_id=None,target='로고',direction='absent',
+                 strength='must',quote=text,en='a visible logo')
+        residual=requirement(text,'logo_presence',summary='로고',polarity='avoid',en='a visible logo')
+        fixed=named('Pattern',['Logo'],text,polarity='prefer')
+        with patch.dict('os.environ', {'LUMI_APP':'on'}):
+            from tests.test_structured import StudyGateway
+            self.service(StudyGateway([turn(bad,residual),turn(fixed)]))
+            self.svc._graph.vision=self.make_vision()
+            self.start(text)
+            rows=self.graph()['understanding']['items']
+            self.assertFalse(any(r['polarity']=='avoid' and r['chip_label']=='피하기: 로고' for r in rows))
+            self.assertTrue(any(r['axis']=='Pattern' and r['values']==['Logo'] and r['polarity']=='prefer' for r in rows))
 
     def test_legacy_apply_is_silent_and_previous_draft_survives_the_upgrade(self):
         self.begin('네이비',turn(named('Color',['Navy'],'네이비')));self.clear_question()

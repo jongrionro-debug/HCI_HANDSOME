@@ -75,11 +75,13 @@ L2와 최종 LUMI의 이해 패널은 [panel.py](../src/stylemate_memory/graph/p
 
 최종 LUMI 시작 화면·자유 대화는 graph/chat 실행에 `LUMI_APP=on`을 추가해 켠다. 별도 조건 설정이 없으면 **L2로 시작**하며 구조화 추천·시각 코어·편집 패널을 쓰고 장기 기억은 사용하지 않는다. 명시한 서버/요청 조건은 유지한다. 데이터·모델·SigLIP 준비는 [최신 DB 연결](specs/catalog-setup.md)을 따른다. 실제 모델 품질과 참가자 효과는 합성 브라우저 검사만으로 보장하지 않는다.
 
-여러 사람이 한 서버를 쓸 때는 `LUMI_MULTI_USER=on`을 더한다. 첫 화면에서 이름을 묻고 브라우저에 기억하며, 요청마다 `X-Lumi-User` 헤더로 보낸다. 서버는 이름마다 `ConsumerService`와 대화 DB(`<STYLEMATE_DB 폴더>/users/<이름 해시>.sqlite3`, graph 체크포인트 포함)를 따로 두고, 상품 DB·이미지·SigLIP 벡터는 함께 쓴다. 이름은 로그인이 아니라 구분용 표시이며 같은 이름이면 같은 대화를 이어 본다. `LUMI_USER_IDLE`초(기본 1800) 동안 쓰지 않은 사람의 서비스는 닫고(파일 유지), 동시에 `LUMI_MAX_USERS`명(기본 20)까지 연다. 끄면 이전처럼 고정 사용자 한 명이다.
+최종 앱에서 사용자가 큰 품목을 바꾸면(예: 재킷 → 니트), [ADR 0036](adr/0036-explicit-category-continuation.md)에 따라 새 품목의 요청으로 연결한다. 같은 사용자의 활성 색·톤·스타일·패턴·예산과 분위기 요구만 이어받고, 종류·핏·기장·소재·질감·사진 추정은 옮기지 않는다. 니트 재질의 재킷처럼 품목과 소재가 겹치면 대화 분류로 구분한다. 이전 대화와 후보함은 보존하며 새 대화의 바로가기로 다시 볼 수 있다. 일반 **새 대화**는 계속 독립적으로 시작한다. 이해 패널은 긴 복합 표현을 의미 없는 단어로 줄이지 않으며, 비침 등 명시적 물성 요구는 상품 확인이 필요한 상태로 표시한다. 미확인 물성 요구를 상품이 충족했다고 단정하는 자연어 문장은 기존 재작성·대체 응답 경로로 보낸다. 부정 대상이 이미 부정됐거나 디테일의 크기를 존재 여부로 바꾼 모델 제안은 재검증하며, 장기 기억과 대기시간 정책은 유지한다.
+
+여러 사람이 한 서버를 쓸 때는 `LUMI_MULTI_USER=on`을 더한다. 첫 화면에서 이름을 묻고 브라우저에 기억하며, 요청마다 `X-Lumi-User` 헤더로 보낸다. 서버는 이름마다 `ConsumerService`와 대화 DB(`<STYLEMATE_DB 폴더>/users/<이름 해시>.sqlite3`, graph 체크포인트 포함)를 따로 두고, 상품 DB·이미지·SigLIP 벡터는 함께 쓴다. 이름은 로그인이 아니라 구분용 표시이며 같은 이름이면 같은 대화를 이어 본다. `LUMI_USER_IDLE`초(기본 1800) 동안 쓰지 않은 사람의 서비스는 닫고(파일 유지), 동시에 `LUMI_MAX_USERS`명(기본 20)까지 연다. 끄면 이전처럼 고정 사용자 한 명이다. `--lan`(같은 Wi-Fi 휴대폰, 기기 쿠키별 분리)을 함께 주면 `--lan` 방식이 우선한다.
 
 첫 응답에서는 품목이 명확한 직접 검색(예: “여성 니트 추천해줘”)을 별도 대화 분류 모델 호출 없이 추천 경로로 보낸다. 코디·비교·관리 조언과 여러 품목을 함께 언급하는 질문은 분류 경로를 유지한다. 상품 캐시는 요청 품목만 PI Map을 읽으며, 결과 문장이 준비되면 후속 자연어 답변 모델을 기다리는 동안에도 먼저 표시한다. 미확인 조건에 대한 반복 안내(“원하신 정도까지 맞추지는 못했어요”)는 새 응답에서 만들지 않고, 과거 대화에서도 표시하지 않는다. 내부 미확인 상태는 유지한다. 실제 응답 시간은 네트워크·모델 호출·SigLIP 최초 로딩에 따라 달라지므로 모델 호출 생략과 실제 지연 단축 수치를 구분한다.
 
-정본 계약은 [study-systems.md](specs/study-systems.md), 교차 점검은 [agent-scenario.md](specs/agent-scenario.md)다. 패널 회귀는 [test_understanding_panel.py](../tests/test_understanding_panel.py), 세 조건 공통 화면과 패널·모바일은 [check_chat_browser.mjs](../tests/check_chat_browser.mjs)·최종 앱 모드 [check_lumi_panel_browser.mjs](../tests/check_lumi_panel_browser.mjs)로 검증한다.
+정본 계약은 [study-systems.md](specs/study-systems.md), 교차 점검은 [agent-scenario.md](specs/agent-scenario.md)다. 패널 회귀는 [test_understanding_panel.py](../tests/test_understanding_panel.py), 세 조건 공통 화면과 패널·모바일은 [check_chat_browser.mjs](../tests/check_chat_browser.mjs)·최종 앱 모드 [check_lumi_panel_browser.mjs](../tests/check_lumi_panel_browser.mjs)로 검증한다. [품목 전환 검사](../tests/check_lumi_switch_browser.mjs)는 `LUMI_BROWSER_LAN_HOST`에 현재 컴퓨터의 사설 IP를 지정하면 실제 LAN HTTP 주소로 같은 흐름을 검사한다. LAN HTTP에서 `crypto.randomUUID`를 사용할 수 없어도 `crypto.getRandomValues`로 UUID v4 명령 ID를 생성하며, 화면 너비 검사와 별도로 첫 검색·후보함 저장·후속 요청까지 확인한다.
 
 ### 구현 상태
 
@@ -309,7 +311,7 @@ PYTHONPATH=src ~/.venvs/lumi-graph/bin/python -m stylemate_memory.consumer --pro
 B는 위 graph 환경으로 실행한다. **L1/L2는 추가로** 같은 venv에 `pip install -e '.[graph,vision]'`을 설치하고, 카탈로그 이미지 버전과 일치하는 `STYLEMATE_IMAGE_EMBEDDINGS` 파일을 설정해야 한다. 이미지 임베딩·SigLIP 텍스트 인코더가 준비되지 않으면 두 조건 모두 시작을 거부한다. 모델 파일을 최초 준비할 때와 오프라인 캐시로 실행할 때를 구분한다.
 
 
-소비자 화면은 [http://127.0.0.1:8766](http://127.0.0.1:8766)이다. `python3 -m stylemate_memory.cli serve`도 같은 서버를 실행한다. 기본 fake는 빈 해석을 돌려주는 연결용 adapter라 화면 흐름만 확인한다. 자연어 해석에는 실제 모델이 필요하며 `--provider opencode-go --endpoint <확인한 https 주소>`는 실행이 요청된 경우에만 쓴다(OpenCode Go 키는 기존 설정 방식 그대로). [합성 fixture](../tests/fixtures/catalog/valid.jsonl)는 가져오기 형식 예시이며 Park 사전(`--registry park-2025-source-v1`)의 Pants 값으로 되어 있다.
+소비자 화면은 [http://127.0.0.1:8766](http://127.0.0.1:8766)이다. `--lan`을 붙이면 같은 Wi-Fi의 휴대폰도 `http://<노트북 사설 IP>:<포트>`로 접속한다(시작 시 주소 출력). 사설 IP·`.local` Host만 허용하고, 기기마다 쿠키로 대화·DB(`<db>-<기기>.sqlite3`)를 분리하며 카탈로그·모델·SigLIP은 공유한다. 로그인이 없으므로 같은 망의 누구나 쓸 수 있고 모델 비용이 든다. `python3 -m stylemate_memory.cli serve`도 같은 서버를 실행한다. 기본 fake는 빈 해석을 돌려주는 연결용 adapter라 화면 흐름만 확인한다. 자연어 해석에는 실제 모델이 필요하며 `--provider opencode-go --endpoint <확인한 https 주소>`는 실행이 요청된 경우에만 쓴다(OpenCode Go 키는 기존 설정 방식 그대로). [합성 fixture](../tests/fixtures/catalog/valid.jsonl)는 가져오기 형식 예시이며 Park 사전(`--registry park-2025-source-v1`)의 Pants 값으로 되어 있다.
 
 **써 보기([ADR 0015](adr/0015-top-memory-warm-start.md)).** 실행 DB를 지우지 않으면 앞 요청에서 동의한 기억이 다음 요청에 이어진다. 한 세션에서 상황을 바꿔 가며 요청 3~4회(예: 출근 → 데이트 → 나의 상황 "팀 회식" → 비슷한 나의 상황)를 해 보고, 매 요청 끝의 [평소에도]/[이 상황만]으로 저장한다.
 

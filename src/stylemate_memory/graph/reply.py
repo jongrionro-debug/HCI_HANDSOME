@@ -22,6 +22,8 @@ Rules:
   user just asked for. Refer to a product by its brand or a short description, never by number or ID.
 - Mention only colours, fits, lengths, materials, patterns and styles that appear in `products[].facts`,
   `shortlist[].facts` or `user_said`. Never invent details that are not in those facts.
+- `unverified_requirements` are requests, not product facts. Do not claim the products meet those needs or
+  reassure the user about them. Describe another supported detail instead; no disclaimer is needed.
 - If `user_said` is a question (about their taste, a comparison, a recommendation), answer it first in one sentence
   using `shortlist` and `products`, then say one thing about the new picks.
 - Do not ask the user anything; end with a statement (a separate card asks when needed).
@@ -40,6 +42,23 @@ MAX_CHARS = 140
 def enabled() -> bool:
     return (os.environ.get("LUMI_NATURAL_REPLY", "off").strip().casefold() == "on"
             or os.environ.get("LUMI_APP", "off").strip().casefold() == "on")  # the final LUMI app writes them too
+
+
+REWRITE = ("Your previous reply was not usable: it named a colour, fit, material or style that is not in the facts, "
+           "asked a question, or sounded like a system. Write it again, simpler, using only words from the facts.")
+
+
+def app() -> bool:
+    return os.environ.get("LUMI_APP", "off").strip().casefold() == "on"
+
+
+def fallback(user: dict[str, Any] | None) -> str:
+    """A plain stylist line that claims nothing about the products, for when no checked sentence could be written."""
+    if (user or {}).get("all_bad"):
+        return "이번엔 분위기를 바꿔서 다시 골라봤어요."
+    if (user or {}).get("similar"):
+        return "고른 옷과 비슷한 느낌으로 더 찾아봤어요."
+    return "말해 준 내용에 맞춰 골라봤어요. 마음에 드는 옷이 있으면 담아 주세요."
 
 
 def _facts(view: dict[str, Any] | None) -> dict[str, list[str]]:
@@ -81,9 +100,12 @@ def payload(intent: dict[str, Any], entry: dict[str, Any], user: dict[str, Any] 
         title, brand = titles.get(product_id, ("", None))
         return {"brand": brand, "title": title[:80], "facts": _facts(views.get((product_id, target_id)))}
     shortlist = [product(s["product_id"], s["target_id"]) for s in (intent.get("shortlist") or [])[-6:]]
+    from .dialogue import active_requirements
+    unverified = [{k:r.get(k) for k in ('summary','quote','terms')}
+                  for r in active_requirements(intent) if r.get('verification')=='physical']
     return {"user_said": _what_user_did(user), "preferences": preferences[:12],
             "products": [product(c["product_id"], c["target_id"]) for c in entry["cards"]],
-            "shortlist": shortlist}
+            "shortlist": shortlist, "unverified_requirements": unverified}
 
 
 def vocabulary(registry: Any) -> set[str]:
@@ -112,6 +134,10 @@ def check(message: Any, data: dict[str, Any], words: set[str]) -> str | None:
     text = " ".join(kept).strip()
     if not text:
         return None
+    for requirement in data.get('unverified_requirements', []):
+        terms = [requirement.get('summary') or '', *(requirement.get('terms') or [])]
+        if any(len(term.strip()) >= 2 and term.strip().casefold() in text.casefold() for term in terms):
+            return None  # an unverified physical request must not become product reassurance
     allowed = " ".join([data.get("user_said", ""), *data.get("preferences", [])]
                        + [v for p in data.get("products", []) + data.get("shortlist", [])
                           for vals in p["facts"].values() for v in vals]

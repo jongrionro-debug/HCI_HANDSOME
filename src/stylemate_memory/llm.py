@@ -655,6 +655,38 @@ def _urllib_transport(
     return decoded
 
 
+STATIC_KEYS = ("registry", "situation_dictionary")
+
+
+def _sorted(value: Any) -> Any:
+    """Nested dict keys sorted, as json.dumps(sort_keys=True) did, so the same data reads the same way."""
+    if isinstance(value, dict):
+        return {k: _sorted(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_sorted(v) for v in value]
+    return value
+
+
+def _retry(payload: dict[str, Any], attempt: int, retryable: bool) -> bool:
+    """Reasoning-off answers that came back empty/broken: resample once as they were (~2 s), then once with low
+    reasoning. 2026-12-13: going straight to low cost ~20 s on the 30 KB agent prompt (3,451 reasoning tokens)."""
+    if not retryable or attempt >= 2:
+        return False
+    if attempt == 1:
+        payload["reasoning_effort"] = "low"
+    return True
+
+
+def _unfence(text: str) -> str:
+    """The JSON inside a ```json fence, which some models add despite json_object mode."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.split("\n", 1)[1] if "\n" in stripped else ""
+        if stripped.rstrip().endswith("```"):
+            stripped = stripped.rstrip()[:-3]
+    return stripped
+
+
 def _decode_json(text: str) -> Any:
     """Reject duplicate keys and non-JSON NaN/Infinity instead of hiding them."""
     def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -723,7 +755,12 @@ class OpenAIResponsesGateway(ModelOperations):
         if not isinstance(instructions, str) or not isinstance(data, dict) or not isinstance(schema, dict):
             raise StyleMateError("invalid_input", "JSON conversion requires instructions, payload and schema.")
         try:
-            user_input = json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            # The fixed dictionary goes first so the provider's prefix cache covers it across turns (2026-12-13:
+            # sorted order put per-turn keys such as "dialogue" before it, and cached tokens stayed at 0).
+            fixed = {k: data[k] for k in STATIC_KEYS if k in data}
+            rest = {k: data[k] for k in sorted(data) if k not in fixed}
+            user_input = json.dumps({**{k: _sorted(v) for k, v in fixed.items()}, **{k: _sorted(v) for k, v in rest.items()}},
+                                    ensure_ascii=False, allow_nan=False)
             if len(user_input.encode("utf-8")) > MAX_JSON_BYTES:
                 raise ValueError("payload too large")
             json.dumps(schema, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -746,38 +783,54 @@ class OpenAIResponsesGateway(ModelOperations):
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise StyleMateError('invalid_input', 'Invalid image input.') from None
             self._attach_images(payload, user_input, images)
-        headers = self._build_headers()
-        try:
-            response = self._transport(self.endpoint, headers, payload, self.timeout)
-        except StyleMateError as error:
-            raise _safe_transport_error(error) from None
-        except _ProviderHTTPError as error:
-            code = "provider_rate_limited" if error.status == 429 else "provider_http_error"
-            raise StyleMateError(code, "The feature proposal provider returned an error.") from None
-        except (urllib.error.HTTPError,) as error:
-            code = "provider_rate_limited" if int(error.code) == 429 else "provider_http_error"
-            raise StyleMateError(code, "The feature proposal provider returned an error.") from None
-        except (socket.timeout, TimeoutError):
-            raise StyleMateError("provider_timeout", "The feature proposal request timed out.") from None
-        except Exception:
-            # Do not expose exception text: transports may contain provider
-            # bodies, credentials, or local paths.
-            raise StyleMateError("provider_unavailable", "The feature proposal provider is unavailable.") from None
+        # With reasoning off (STYLEMATE_REASONING_EFFORT=none) the model now and then answers a bare {} or broken
+        # JSON, and keeps doing so for the same input (2026-12-13: 8 failures in a row on one turn). One more try
+        # (only in that setting) with low reasoning gets a real answer (the default level can run past the token
+        # limit and take ~30 s); a second bad answer is still invalid_output.
+        retryable = payload.get("reasoning_effort") in ("none", "minimal")
+        for attempt in range(3 if retryable else 1):
+            headers = self._build_headers()
+            try:
+                response = self._transport(self.endpoint, headers, payload, self.timeout)
+            except StyleMateError as error:
+                raise _safe_transport_error(error) from None
+            except _ProviderHTTPError as error:
+                code = "provider_rate_limited" if error.status == 429 else "provider_http_error"
+                raise StyleMateError(code, "The feature proposal provider returned an error.") from None
+            except (urllib.error.HTTPError,) as error:
+                code = "provider_rate_limited" if int(error.code) == 429 else "provider_http_error"
+                raise StyleMateError(code, "The feature proposal provider returned an error.") from None
+            except (socket.timeout, TimeoutError):
+                raise StyleMateError("provider_timeout", "The feature proposal request timed out.") from None
+            except Exception:
+                # Do not expose exception text: transports may contain provider
+                # bodies, credentials, or local paths.
+                raise StyleMateError("provider_unavailable", "The feature proposal provider is unavailable.") from None
 
-        if not isinstance(response, Mapping):
-            raise StyleMateError("provider_invalid_response", "The provider returned an invalid response.")
-        output_text = self._response_text(response)
-        try:
-            if len(output_text.encode("utf-8")) > _MAX_RESPONSE_BYTES or self._api_key in output_text:
-                raise ValueError("unsafe response")
-            result = _decode_json(output_text)
-            if self._api_key in json.dumps(result, ensure_ascii=False):
-                raise ValueError("unsafe response")
-        except (TypeError, ValueError, UnicodeError, RecursionError):
-            raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.") from None
-        if not isinstance(result, dict):
-            raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
-        return result
+            if not isinstance(response, Mapping):
+                raise StyleMateError("provider_invalid_response", "The provider returned an invalid response.")
+            try:
+                output_text = self._response_text(response)
+            except StyleMateError as error:
+                if error.code in ("empty_response", "provider_incomplete") and _retry(payload, attempt, retryable):
+                    continue
+                raise
+            try:
+                if len(output_text.encode("utf-8")) > _MAX_RESPONSE_BYTES or self._api_key in output_text:
+                    raise ValueError("unsafe response")
+                result = _decode_json(_unfence(output_text))
+                if self._api_key in json.dumps(result, ensure_ascii=False):
+                    raise ValueError("unsafe response")
+            except (TypeError, ValueError, UnicodeError, RecursionError):
+                result = None
+            if isinstance(result, dict) and result != {}:
+                return result
+            if _retry(payload, attempt, retryable):
+                continue  # only the reasoning-off setting gets retries; otherwise failures never retry
+            if result == {}:
+                return result  # an empty object is still a (valid) empty proposal
+            break
+        raise StyleMateError("invalid_output", "The provider returned invalid feature JSON.")
 
     def _attach_images(self, payload: dict[str, Any], text: str, images: list[dict[str, str]]) -> None:
         content = [{'type': 'input_text', 'text': text}]

@@ -130,4 +130,21 @@ LUMI_STUDY_CONDITION=L2 STYLEMATE_DB="$LUMI_REVIEW_DB_ROOT/L2.sqlite3" \
 
 카탈로그를 바꿨을 때는 세 조건의 서버를 모두 다시 시작하고 **새 대화 DB/새 대화**를 사용한다. 기존 연구 세션이나 원래 DB를 삭제하지 않는다. 카탈로그가 다른 실험 결과를 같은 버전의 결과처럼 섞지 않는다. 기존 사용자 환경으로 돌아가려면 이전 카탈로그·이미지·벡터·대화 DB 경로를 함께 복원한다.
 
+## 5. 최종 LUMI 앱 실행
+
+1~3단계의 공통 변수와 실제 대화 API 환경(`OPENCODE_API_KEY`, `STYLEMATE_MODEL`, `STYLEMATE_OPENCODE_ENDPOINT`)을 설정한 터미널에서 실행한다. 대화 DB는 연구 조건과 다른 새 파일을 쓴다.
+
+```sh
+export STYLEMATE_UI=chat
+export STYLEMATE_AGENT=on
+export STYLEMATE_IMAGE_EMBEDDINGS="$LUMI_CATALOG_ROOT/siglip2-so400m-256.npz"
+export STYLEMATE_REASONING_EFFORT=none   # 응답 지연을 줄인다. 지원하지 않는 게이트웨이에서는 빼고 실행
+export HF_HUB_OFFLINE=1                  # SigLIP 텍스트 인코더를 한 번 받아 둔 뒤
+LUMI_APP=on LUMI_STUDY_CONDITION=L2 STYLEMATE_DB="$LUMI_CATALOG_ROOT/lumi-app.sqlite3" \
+  "$LUMI_PY" -m stylemate_memory.consumer --provider opencode-go \
+  --model "$STYLEMATE_MODEL" --endpoint "$STYLEMATE_OPENCODE_ENDPOINT" --port 8790 --lan
+```
+
+노트북에서는 [http://127.0.0.1:8790](http://127.0.0.1:8790)으로 접속한다. 같은 Wi-Fi의 휴대폰은 서버가 시작할 때 출력하는 `http://<노트북 사설 IP>:8790` 주소로 접속한다. `--lan`은 기기마다 대화를 분리하지만 로그인이 없어 같은 망의 누구나 쓸 수 있고 모델 비용이 든다. 휴대폰 없이 혼자 쓸 때는 `--lan`을 뺀다. 서버를 켠 뒤 상품 정보를 한 번 읽는 데 약 13초가 걸리며 이후 검색은 이 정보를 공유한다.
+
 [연구 질문](research-questions.md) · [조건 계약](study-systems.md) · [원자료·PI 수집 계약](crawling.md)

@@ -92,7 +92,7 @@ export function createCharacter(root) {
       const home = root.querySelector('.c-home');
       if (home) {
         home.classList.add('c-with-character');
-        home.querySelector('.c-home-brand')?.insertAdjacentHTML('beforebegin', markup(true));
+        home.querySelector('.c-home-brand')?.insertAdjacentHTML('afterbegin', markup(true));  // beside the logo, one row
       }
       const wrap = root.querySelector('.c-wrap-page');
       if (wrap) wrap.insertAdjacentHTML('afterbegin', markup(false).replace('c-character"', 'c-character c-character-finish"'));

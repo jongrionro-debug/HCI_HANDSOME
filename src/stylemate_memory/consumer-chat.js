@@ -94,7 +94,7 @@ const elapsed = x => x.waitSince ? `<span class="c-elapsed" data-since="${x.wait
 // No study chrome: the opening screen is the logo and one input; the conversation screen keeps only the logo
 // (tap = new conversation). Garment and gender are read from the first words, and only what is missing is asked.
 const HOME_EXAMPLES = ["주말 카페에 입을 코트 찾아 줘", "출근할 때 입을 니트", "데이트룩은 어떻게 입을까?"];
-const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "하의"], ["Skirt", "스커트"]];
+const SCOPE_GARMENTS = [["Outer", "아우터"], ["Top", "상의"], ["Bottom", "바지"], ["Skirt", "스커트"]];
 const SCOPE_GENDERS = [["women", "여성"], ["men", "남성"], ["any", "상관없어요"]];
 
 // What the user did while LUMI was still working: their words show at once and go out when LUMI is free.
@@ -116,7 +116,7 @@ function appBar(x, g) {
     <nav class="c-top-right" aria-label="패널">
       ${live && g.understanding ? button("drawer", "이해한 것", `class="c-btn ghost c-drawer-btn" aria-expanded="${x.drawerOpen && x.sideTab() === "u"}" aria-controls="c-side"`, false) : ""}
       ${live ? button("shortlist-drawer", `후보함 <span class="c-badge">${count}</span>`, `class="c-btn ghost c-drawer-btn" aria-expanded="${Boolean(x.drawerOpen && x.sideTab() === "t")}" aria-controls="c-side"`, false) : ""}
-      ${g && x.isOpen() ? button("end", "대화 마치기", 'class="c-btn ghost c-end-btn"', false) : ""}
+      ${g && x.isOpen() ? button("end", '<span class="c-end-long">대화 마치기</span><span class="c-end-short">마치기</span>', 'class="c-btn ghost c-end-btn" aria-label="대화 마치기"', false) : ""}
     </nav></header>`;
 }
 
@@ -277,6 +277,7 @@ export function chatScreen(x) {
   return `<div class="chat-ui c-workspace${app ? " c-app" : ""}${x.arriving ? " c-arrive" : ""}">${app ? appBar(x, g) : topBar(x, g)}
     <div class="c-body">
       <main class="c-thread" id="workspace" tabindex="-1" aria-label="대화">
+        ${app && g.continued_from ? `<div class="c-scope-return">${button('resume', '이전 품목의 대화·후보함 보기', `data-request="${x.esc(g.continued_from)}" class="c-btn quiet"`, x.busy)}</div>` : ''}
         ${opening}${(g.chat ?? []).map((entry, i) => entry.role === "user" && x.preHide && entry.text === x.preHide && !(g.chat ?? []).slice(0, i).some(e => e.role === "user") ? "" : enter(bubble(x, g, entry), i >= x.animateFrom)).join("")}${waiting}${liveBanners(x, g)}${finalBubble(x, g)}${thinking(x)}${app ? queuedNote(x) : ""}
         <div class="c-status-slot">${x.statusMarkup()}</div>
         ${composer(x, g)}
@@ -334,6 +335,9 @@ function bubble(x, g, entry) {
   if (entry.kind === "ask") return askBubble(x, g, entry);
   const presentation = replyPresentation(entry);
   presentation.natural = entry.natural ?? null;  // final LUMI: the stylist sentence written after the cards
+  // final LUMI: an answer about a picked product ("이건 무슨 소재야?") or a "which one?" comes as a say notice
+  const said = (entry.notices || []).filter(n => n.kind === "say" && n.text).map(n => n.text.replace(/^(?:비교|추정|확인 필요)\s*[:：]\s*/gm, "")).join("\n");
+  if (x.app && !presentation.natural && said && !entry.cards?.length) presentation.natural = { text: said };
   const notices = presentation.natural || presentation.summary || presentation.sections.length ? assistantReply(x, presentation) : '';
   const text = '';
   const empty = entry.empty && x.app ? `<div class="c-assistant"><p class="c-say">${entry.empty === "hidden_empty" ? "넘긴 옷을 빼니 더 보여 드릴 옷이 없어요." : "이 조건에 맞는 옷은 다 보여 드렸어요. 조금 다르게 말씀해 주시면 다시 찾아볼게요."}</p></div>`

@@ -13,6 +13,7 @@ interpretation and still reach the interrupt.
 
 from __future__ import annotations
 
+import os
 import re
 from statistics import median
 from copy import deepcopy
@@ -488,7 +489,9 @@ class GraphEngine:
                 if it.condition(intent)=='B':
                     ids=set(payload['action']['product_ids'])
                     photos=[baseline.photo(p,self.bridge.product_photo) for p in self._products(intent) if p['product_id'] in ids][:8]
-                result=self._call(intent,'conversation',conversation.REPLY_INSTRUCTIONS,payload,_object({'message':_string(2200)}),photos)
+                app=os.environ.get('LUMI_APP','off').strip().casefold()=='on' and it.condition(intent)=='L2'
+                result=self._call(intent,'conversation',conversation.APP_REPLY_INSTRUCTIONS if app else conversation.REPLY_INSTRUCTIONS,
+                                  payload,_object({'message':_string(2200)}),photos)
                 message=result.get('message') if isinstance(result,dict) else None
             except Exception:
                 message=None
@@ -820,6 +823,11 @@ class GraphEngine:
         """ADR 0015: gender, situation chip, consented memories and free-situation linking."""
         intent["started"] = True
         intent["gender"] = start.get("gender")
+        if start.get('continuation'):
+            context = start['continuation']
+            intent['preferences'] = deepcopy(context['preferences'])
+            intent['situations'] = deepcopy(context['situations'])
+            intent['continued_from'] = context['request_id']
         situation = start.get("situation")
         if situation:
             intent["situations"] = [situation]
@@ -980,7 +988,11 @@ class GraphEngine:
                 raw = self._call(intent, "agent" if attempt == 0 else "agent_retry", instructions, payload,
                                  ag.agent_schema(names, questions.STUDY_MODES if study else questions.MODE_NAMES))
                 out = ag.convert(raw, payload, registry, names)
-                if study and attempt == 0 and out["rejected"]:
+                # named_value (converted to PI), second_question and not_in_condition are deliberate drops: a repair
+                # call (~10 s) cannot improve them
+                serious = [r for r in out["rejected"] if not str(r.get("reason", "")).startswith(
+                    ("named_value", "second_question", "not_in_condition"))]
+                if study and attempt == 0 and serious:
                     # Partial tool failures used to masquerade as a successful turn. Recover once, preserving
                     # already validated tools; evidence/dictionary checks still run on every repaired proposal.
                     repair_payload = dict(payload, repair={"rejected": out["rejected"],

@@ -288,7 +288,8 @@ def load(path: str | os.PathLike[str] | None = None, text_encoder: Callable[[lis
     """Vision from STYLEMATE_IMAGE_EMBEDDINGS, or None when anything needed is missing.
 
     With the default text encoder the index is loaded once per file (path, size, mtime) and shared, so several
-    services in one process (LUMI_MULTI_USER) do not each hold a copy of the vectors."""
+    services in one process (LUMI_MULTI_USER names, or phones on one --lan server) hold one copy of the vectors
+    and one SigLIP text tower."""
     path = path or os.environ.get("STYLEMATE_IMAGE_EMBEDDINGS")
     if not path or not Path(path).is_file():
         return None
@@ -328,8 +329,13 @@ def siglip_text_encoder(model_name: str) -> Callable[[list[str]], Any] | None:
     except Exception:
         return None
     state: dict[str, Any] = {}
+    lock = threading.Lock()  # one tower may serve several sessions' model threads
 
     def encode(phrases: list[str]) -> Any:
+        with lock:
+            return run(phrases)
+
+    def run(phrases: list[str]) -> Any:
         import torch
         from transformers import AutoModel, AutoProcessor
         if "model" not in state:

@@ -155,7 +155,8 @@ class ConsumerService:
             vision = self._graph.vision
             if vision is not None:
                 vision.text(["a photo of clothing"])
-            self._graph_bridge.products_now()
+            from .graph.service import warm_catalog
+            warm_catalog(self._catalog)
         except Exception:
             pass  # warming is an optimisation; the first turn loads whatever is missing
 
@@ -457,7 +458,13 @@ class ConsumerService:
                 if self._graph is not None and action["mode"] == "shopping":
                     from .graph.service import start_info as graph_start_info
                     start_info = graph_start_info(action)
-                elif action.get("gender") is not None or action.get("situation") is not None or action.get("condition") is not None:
+                    if 'continue_from' in action:
+                        if start_info['condition'] != 'L2':
+                            raise StyleMateError('invalid_input')
+                        from .graph.continuation import prepare as prepare_continuation
+                        start_info['continuation'] = prepare_continuation(self, action['continue_from'], action['targets'])
+                elif (action.get("gender") is not None or action.get("situation") is not None
+                      or action.get("condition") is not None or action.get('continue_from') is not None):
                     raise StyleMateError("invalid_input")
                 request = self._store.start_request(self.user_id, input_id=self._step(command_id, "start"),
                     text=action["text"], timezone=action["timezone"], mode=action["mode"], targets=action["targets"],
@@ -578,7 +585,7 @@ class ConsumerService:
             raise StyleMateError("invalid_input")
         optional = {"text"} if action["op"] == "respond_comparison" and "text" in action else set()
         if action["op"] == "start_request":
-            optional = {k for k in ("gender", "situation", "condition") if k in action}
+            optional = {k for k in ("gender", "situation", "condition", "continue_from") if k in action}
         if action["op"] == "grid_feedback":
             optional = {k for k in ("liked", "mode", "references") if k in action}
         if action["op"] == "adjust_intent" and "edit" in action:

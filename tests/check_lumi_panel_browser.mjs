@@ -145,8 +145,26 @@ try {
   assert.ok(Math.abs((await footer.boundingBox()).y-footerBox.y)<1,'only the conditions scroll, not the action button');
   await stress.screenshot({path:join(captures,'mobile-long-panel.png'),fullPage:true});
   await stress.close();
+  // 2026-12-13: a request for clothes without a category asks it (no 스커트 for men); 원피스 is not sold here
+  for(const [gender,text,expect] of [['women','데이트 때 입을 옷 추천해줘',['아우터','상의','바지','스커트']],['men','면접 볼 때 입을 거 찾아줘',['아우터','상의','바지']],
+                                     ['women','원피스 추천해줘',['아우터','상의','바지','스커트']]]){
+    const scopePage=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});
+    const started=[];scopePage.on('request',r=>{if(new URL(r.url()).pathname==='/api/command'&&r.postDataJSON().action.op==='start_request')started.push(r.postDataJSON().action);});
+    const talked=[];scopePage.on('request',r=>{if(new URL(r.url()).pathname==='/api/talk')talked.push(1);});
+    await scopePage.goto(url);await scopePage.click(`[data-action="home-gender"][data-gender="${gender}"]`);
+    await scopePage.fill('#home-text',text);await scopePage.press('#home-text','Enter');
+    await scopePage.locator('[data-action="scope-garment"]').first().waitFor();
+    assert.deepEqual(await scopePage.locator('[data-action="scope-garment"]').allInnerTexts(),expect,text);
+    assert.equal(talked.length+started.length,0,'asking the category needs no model call');
+    if(text.includes('원피스')) assert.ok((await scopePage.locator('.c-thread').innerText()).includes('원피스는 아직 준비하지 못했어요'));
+    await scopePage.click('[data-action="scope-garment"][data-garment="Top"]');
+    for(let i=0;i<40&&!started.length;i++) await scopePage.waitForTimeout(100);
+    assert.equal(started[0].targets[0].garment_type,'Top');
+    assert.equal(started[0].text,text.includes('원피스')?null:text,'the situation words go along, the dress words do not');
+    await scopePage.close();
+  }
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ok:true,captures,checks:['final-app','search-fast-path','navigation-filter','direct-edit-delete','no-auto-repick','explicit-search','draft-preserved','compact-rows','fixed-action','mobile-keyboard']}));
+  console.log(JSON.stringify({ok:true,captures,checks:['final-app','search-fast-path','navigation-filter','direct-edit-delete','no-auto-repick','explicit-search','draft-preserved','compact-rows','fixed-action','mobile-keyboard','category-question']}));
 } finally {
   await browser?.close();
   backend.stdin.write(JSON.stringify({op:'close'})+'\n');backend.stdin.end();

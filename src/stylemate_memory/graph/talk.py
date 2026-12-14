@@ -29,6 +29,11 @@ QUESTION = re.compile(r"\?|뭐야|뭘|뭐가|뭐\s*입|무엇|어때|어떨까|�
 INSTRUCTIONS = """You are LUMI, a warm Korean fashion stylist chatting with a shopper. Read `user_said` with the
 recent `conversation`.
 Decide `route`:
+- An explicit request to find/show/recommend garments takes priority over an advice-like phrase.
+  "이 재킷이랑 어울리는 바지 찾아줘" is search, garment Bottom. The jacket is a reference, not the wanted item.
+  "니트 재질로 보여줘" while browsing jackets is search, garment Outer: knit is the material here.
+- Only tops, outerwear, bottoms and skirts can be searched. If they request an unsupported category such as a
+  dress, use talk: briefly explain that it is not available, without claiming to have found it or changing scope.
 - "talk": a question, a request for advice or 코디, small talk, or a question about their own taste. Answer it
   directly like a stylist friend would, in Korean 해요체, 1-3 short natural sentences (at most 150 Korean characters).
   When `shown` or `shortlist` products help, you may point to one by its brand and its listed facts only.
@@ -36,8 +41,10 @@ Decide `route`:
   pattern, style, price, a situation to dress for). Then `message` is "".
 `suggest`: a short Korean phrase (at most 30 characters) that turns your advice into clothes to look at, for example
 "부드러운 니트 카디건". Use the garment in `scope` when it is known. "" when nothing fits.
-`garment` (one of Outer, Top, Bottom, Skirt) and `gender` (women, men): only when `scope` lacks them and the user
-clearly said them; otherwise null.
+`garment` (one of Outer, Top, Bottom, Skirt): the category they NOW want to browse. When they explicitly switch
+from coats to knits, return Top even if scope says Outer. A garment worn WITH the wanted item is only a reference
+("청바지랑 입을 재킷" -> Outer); never switch to a reference or to a category they reject. When unchanged, null.
+`gender` (women, men): only when scope lacks it and the user clearly said it; otherwise null.
 Never talk about the system, data, models, matching, attributes or 'PI'. Do not start with "말씀하신" or
 "요청하신". No lists, no emoji.
 `when`: today in Korea and the dates/seasons the user's time words point to. Advice for a time ("다음주",
@@ -138,10 +145,12 @@ def handle(service: Any, body: Any) -> dict[str, Any]:
         targets = intent.get("targets") or []
         known["garment"] = known["garment"] or (targets[0].get("garment_type") if targets else None)
         known["gender"] = known["gender"] or intent.get("gender")
-    if direct_search(text):
-        plain = scope(text)
+    plain = scope(text)
+    if direct_search(text) and (request_id is None or plain['garment'] == known['garment']):
+        # Cross-category wording needs the semantic classifier: "니트 재질로"
+        # can describe a coat's texture rather than a switch to tops.
         return {"route": "search", "message": "", "suggest": "",
-                "garment": known['garment'] or plain['garment'], "gender": known['gender'] or plain['gender']}
+                "garment": plain['garment'] or known['garment'], "gender": known['gender'] or plain['gender']}
     if request_id is not None:
         talks = service._graph.talks(request_id)
         entry, _ = natural_reply.latest_cards_entry(intent)
@@ -170,7 +179,8 @@ def handle(service: Any, body: Any) -> dict[str, Any]:
     data = {"user_said": text[:600], "conversation": said_before,
             "scope": {"garment": GARMENT_KO.get(known["garment"] or ""), "gender": GENDER_KO.get(known["gender"] or "")},
             "preferences": prefs[:12], "shown": shown, "shortlist": shortlist, "when": when.view(text)}
-    future = service._models.submit(service.gateway.complete, INSTRUCTIONS, data, SCHEMA)
+    complete = getattr(service.gateway, 'complete_deterministic', service.gateway.complete)
+    future = service._models.submit(complete, INSTRUCTIONS, data, SCHEMA)
     try:
         raw = future.result(timeout=90) or {}
     except Exception as exc:
@@ -180,9 +190,12 @@ def handle(service: Any, body: Any) -> dict[str, Any]:
     if message and (shown or shortlist) and not natural_reply.named_ok(
             message, shown + shortlist, natural_reply.vocabulary(service.registry)):
         message = None  # it gave a named product a colour or fit that product does not have
+    requested = raw.get('garment')
+    if requested not in GARMENTS or not re.search(GARMENTS[requested], text):
+        requested = None  # a model cannot silently switch to an unmentioned category
     result = {"route": "search" if raw.get("route") == "search" else "talk",
               "message": message, "suggest": _clean_suggest(raw.get("suggest")),
-              "garment": known["garment"] or plain["garment"] or (raw.get("garment") if raw.get("garment") in GARMENT_KO else None),
+              "garment": (requested if raw.get('route') == 'search' else None) or known["garment"] or plain["garment"],
               "gender": known["gender"] or plain["gender"] or (raw.get("gender") if raw.get("gender") in GENDER_KO else None)}
     if result["route"] == "talk" and not result["message"]:
         result["message"] = "좋은 질문이에요. 마음에 드는 옷을 몇 벌 보면서 같이 정해 볼까요?"

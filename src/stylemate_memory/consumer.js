@@ -5,6 +5,15 @@ import { chatPending, chatScreen, chatStart, chatWrap, lumiHome, lumiPre, trayDe
 import { createCharacter } from "./consumer-character.js";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const clone = value => structuredClone(value);
+function commandId() {
+  // randomUUID is restricted to secure contexts; phones use a LAN HTTP address.
+  if (typeof globalThis.crypto.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 // Question loop seam: label of the "다른 방식으로 볼게요" buttons per mode (graph/questions.py MODE_NAMES).
 const MODE_SWITCH_LABEL = { text_options: "글로 고를게요", photo_chips: "사진 선택지로 볼게요", select_images: "사진으로 비교할게요" };
 // Image questions take the place of the 8-card grid while they are open (3-mapping 9절).
@@ -38,6 +47,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
   let characterSavePending = null;  // accepted async saves react only after the existing state poll completes
   let state = null;
   let busy = false;
+  let commandFinished = Promise.resolve();
   let panel = null;
   let startMode = "onboarding";
   let detailsOpen = false;
@@ -898,7 +908,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const id = requestId();
     const previousFocus = root.contains(document.activeElement) ? document.activeElement?.id : null;
     const outgoing = command ?? {
-      contract_version: state.contract_version, command_id: crypto.randomUUID(),
+      contract_version: state.contract_version, command_id: commandId(),
       request_id: action.op === "start_request" ? null : id,
       expected: action.op === "start_request" ? null : clone(state.expected), action: clone(action),
     };
@@ -906,6 +916,8 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     silentPanel = (outgoing.action.op==='adjust_intent' && ['panel_edit','panel_apply','panel_cancel'].includes(outgoing.action.action))
       || (app() && Boolean(saveChanges(outgoing.action)));  // storing in 후보함 shows no "옷을 고르는 중"
     if (app()) for (const [id, on] of saveChanges(outgoing.action) ?? []) localSaves.set(id, on);
+    let finishCommand;
+    commandFinished = new Promise(resolve => { finishCommand = resolve; });
     busy = true; localError = null; notice = ""; clearTimeout(pollTimer); patchSaves(); render();
     try {
       const result = await adapter.command(clone(outgoing));
@@ -941,6 +953,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
       return null;
     } finally {
       busy = false;
+      finishCommand();
       if (state?.operation !== "running") silentPanel = false;
       render(); schedulePoll(); setTimeout(drain, 0);
       if (document.activeElement === document.body) {
@@ -1469,13 +1482,30 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
         if (text && appBusy() && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
           queue.push({ text }); d.text = ""; d.version += 1; render(); scrollThreadEnd(); return;
         }
-        if (text && isQuestion(text) && !directSearch(text) && !d.selections?.length && !d.references?.length && !d.productReferences?.length) {
+        const currentGarment = state.request?.targets?.[0]?.garment_type;
+        const mentionsOtherGarment = Object.entries(GARMENT_WORDS).some(([g, re]) => g !== currentGarment && re.test(text));
+        if (text && (mentionsOtherGarment || DRESS.test(text) || (isQuestion(text) && !directSearch(text)
+            && !d.selections?.length && !d.references?.length && !d.productReferences?.length))) {
+          const sourceRequest = requestId(), sourceGeneration = generation;
           talkWaiting = text; d.text = ""; d.version += 1; render(); scrollThreadEnd();
           let r = null;
-          try { r = await adapter.talk({ request_id: requestId(), text }); } catch { r = null; }
+          try { r = await adapter.talk({ request_id: sourceRequest, text }); } catch { r = null; }
+          await commandFinished;  // include a panel edit/save made while the classifier was working
           talkWaiting = null;
+          if (disposed || requestId() !== sourceRequest || generation !== sourceGeneration || panel === 'start' || !isOpen()) return;
           if (r?.route === "talk") { await refresh(requestId(), false); scrollThreadEnd(); setTimeout(drain, 0); return; }
           d.text = text; d.version += 1;  // a change of what to look for: the usual turn
+          if (r?.route === 'search' && r.garment && r.garment !== currentGarment) {
+            const previous = requestId();
+            const result = await send({op:'start_request', mode:'shopping', timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Seoul',
+              targets:[{target_id:'item-1',garment_type:r.garment}], text, gender:state.graph?.gender || null,
+              situation:null, continue_from:previous});
+            if (result && result.outcome !== 'rejected') {
+              d.text = ''; d.version += 1; preLog = null; panel = null; chatLength = 0;
+              render(); scrollThreadEnd();
+            }
+            return;
+          }
         }
       }
       const action = feedbackAction();
@@ -1491,7 +1521,9 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     Bottom: /바지|팬츠|슬랙스|청바지|데님\s*팬츠|하의|쇼츠|반바지|조거|레깅스/, Skirt: /스커트|치마/ };
   const WOMEN = /여성|여자(?!\s*친구)|우먼/, MEN = /남성|남자(?!\s*친구)|맨즈/;
   const QUESTION = /\?|뭐야|뭘|뭐가|뭐\s*입|무엇|어때|어떨까|어떻게|어울리|추천해|알려\s*줘|무슨|궁금|왜|좋을까|할까|인가요|나요(?![가-힣])|까요(?![가-힣])|고민/;
-  const isQuestion = text => QUESTION.test(text);
+  // thanks or a short reaction ("고마워", "좋네요 ㅎㅎ") is a reply to LUMI, never a new search
+  const CHAT = /고마워|고맙|감사|땡큐|thank|좋네|좋다|좋아요|최고|대박|ㅎㅎ|ㅋㅋ|알겠|오케이|ㅇㅋ|안녕|반가워/i;
+  const isQuestion = text => QUESTION.test(text) || (text.length <= 15 && CHAT.test(text));
   function scopeOf(text) {
     const found = Object.entries(GARMENT_WORDS).filter(([, re]) => re.test(text)).map(([g]) => g);
     const w = WOMEN.test(text), m = MEN.test(text);
@@ -1518,13 +1550,29 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     await transition(render);
     await routePre(text, true);
   }
+  // "데이트 때 입을 옷 추천해줘": they want clothes but named no category, so ask it (2026-12-13). 원피스 is not sold here.
+  const WANTS_CLOTHES = /추천\s*해|보여\s*(?:줘|주세요|줄래)|찾아\s*(?:줘|주세요|줄래)|골라\s*(?:줘|주세요|줄래)|찾고\s*있|사고\s*싶|살\s*(?:거|건데)/;
+  const DRESS = /원피스|드레스/;
   async function routePre(text, ask) {
     if (!pre) return;
+    if (ask && !scopeOf(text).garment && !pre.garment && (WANTS_CLOTHES.test(text) || DRESS.test(text))) {
+      if (DRESS.test(text)) {  // the dress words must not steer the search ("데이트용 원피스를 찾으시는군요")
+        const said = [...pre.messages].reverse().find(m => m.role === "user");
+        if (said) said.notForSearch = true;
+        pre.messages.push({ role: "lumi", text: "원피스는 아직 준비하지 못했어요." });
+      }
+      pre.base = pre.messages.filter(m => m.role === "user" && !m.notForSearch).slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+      pre.asked = null;
+      pre.ask = true; render(); scrollThreadEnd(); return;
+    }
     if (ask && isQuestion(text) && !directSearch(text) && adapter.talk) {
       pre.messages.push({ role: "lumi", pending: true }); pre.ask = false; render(); scrollThreadEnd();
       const history = pre.messages.filter(m => m.text).slice(-7, -1).map(m => ({ who: m.role, text: m.text }));
       let r = null;
-      try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); } catch { r = null; }
+      for (let attempt = 0; attempt < 2 && !r; attempt += 1) {  // one quiet retry: a dropped connection is not a reason to give up
+        try { r = await adapter.talk({ request_id: null, text, garment: pre.garment, gender: pre.gender || null, history }); }
+        catch { r = null; if (attempt === 0) await new Promise(ok => setTimeout(ok, 800)); }
+      }
       if (!pre) return;
       pre.messages = pre.messages.filter(m => !m.pending);
       if (r) { pre.garment = pre.garment ?? r.garment; if (pre.gender == null && r.gender) pre.gender = r.gender; }
@@ -1534,7 +1582,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const sc = scopeOf(text);
     pre.garment = sc.garment ?? pre.garment;
     // what starts the search: the user's recent words (a question and its follow-up read together)
-    pre.base = pre.messages.filter(m => m.role === "user").slice(-3).map(m => m.text).join(" ").slice(0, 1000);
+    pre.base = pre.messages.filter(m => m.role === "user" && !m.notForSearch).slice(-3).map(m => m.text).join(" ").slice(0, 1000);
     await maybeStart();
   }
   async function maybeStart() {
@@ -1546,7 +1594,7 @@ export function mountConsumer(root, adapter, { fixture = false, scenarios = {}, 
     const p = pre;
     p.ask = false; p.starting = true; render(); scrollThreadEnd();
     const result = await send({ op: "start_request", mode: "shopping", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul",
-      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base, gender: p.gender || null, situation: null });
+      targets: [{ target_id: "item-1", garment_type: p.garment }], text: p.base || null, gender: p.gender || null, situation: null });
     if (result && result.outcome !== "rejected" && state.request) {
       preLog = { requestId: state.request.id, messages: p.messages.filter(m => !m.pending && m.text), hide: p.base };
       pre = null; panel = null; arriving = true; chatLength = 0;
