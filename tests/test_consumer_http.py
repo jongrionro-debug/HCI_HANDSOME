@@ -9,6 +9,7 @@ import time
 import unittest
 
 from stylemate_memory.consumer import make_server
+from stylemate_memory.app import ConsumerService
 from tests.test_consumer_service import ServiceFixture, PNG
 
 
@@ -92,6 +93,75 @@ class ConsumerHttpTests(ServiceFixture):
         self.assertNotIn(b"ServiceFixture", data)
 
 
+class MultiUserHttpTests(ServiceFixture):
+    """LUMI_MULTI_USER: each visitor name has its own conversations; images and catalog stay shared."""
+
+    def setUp(self):
+        super().setUp()
+        from urllib.parse import quote
+        from stylemate_memory.consumer import UserHub
+        self.quote = quote
+        self.opened = []
+
+        def factory(key):
+            service = ConsumerService(self.root / f"user-{key}.sqlite3", self.root / "catalog.sqlite3", self.gateway,
+                                      user_id=f"lumi-{key}", image_root=self.images, clock=lambda: self.now)
+            self.opened.append(key)
+            return service
+        self.clock = [0.0]
+        self.hub = UserHub(factory, idle=60, limit=2, clock=lambda: self.clock[0])
+        self.addCleanup(self.hub.close)
+        self.server = make_server(self.service, 0, self.hub)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop_server)
+
+    stop_server = ConsumerHttpTests.stop_server
+    request = ConsumerHttpTests.request
+
+    def as_user(self, name):
+        return {"X-Lumi-User": self.quote(name)}
+
+    def start_as(self, name, text):
+        command = {"contract_version": "lumi-memory-v1", "command_id": f"start-{name}", "request_id": None, "expected": None,
+                   "action": {"op": "start_request", "mode": "shopping", "timezone": "UTC",
+                              "targets": [{"target_id": "pants", "garment_type": "Pants"}], "text": text}}
+        code, data, _ = self.request("POST", "/api/command", json.dumps(command),
+                                     {"Content-Type": "application/json", **self.as_user(name)})
+        return code, json.loads(data)
+
+    def requests_of(self, name):
+        code, data, _ = self.request("GET", "/api/state", headers=self.as_user(name))
+        self.assertEqual(code, 200, data)
+        return [r["id"] for r in json.loads(data)["requests"]]
+
+    def test_names_get_separate_conversations_and_the_entry_asks_for_a_name(self):
+        code, html, _ = self.request("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertIn(b'data-multi-user="on"', html)
+        self.assertEqual(self.start_as("김재현", "네이비가 좋아요")[0], 202)
+        self.assertEqual(self.start_as("노종현", "베이지가 좋아요")[0], 202)
+        mine, theirs = self.requests_of("김재현"), self.requests_of("노종현")
+        self.assertEqual((len(mine), len(theirs)), (1, 1))
+        self.assertNotEqual(mine, theirs)
+        # The same name (spacing and case aside) reopens the same conversations; the single tester sees none.
+        self.assertEqual(self.requests_of(" 김재현 "), mine)
+        self.assertEqual(self.service.state()["requests"], [])
+        for headers in ({}, {"X-Lumi-User": ""}, self.as_user("가" * 21), self.as_user("a\x07b")):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("GET", "/api/state", headers=headers)[0], 400)
+
+    def test_idle_and_overflow_services_close_but_keep_their_conversations(self):
+        self.start_as("하나", "네이비가 좋아요")
+        first = self.requests_of("하나")
+        self.requests_of("둘")
+        self.requests_of("셋")  # limit 2: the least recently used idle one closes
+        self.assertEqual(len(self.hub._open), 2)
+        self.clock[0] = 120  # every other service is now idle and closes on the next visit
+        self.assertEqual(self.requests_of("하나"), first)
+        self.assertEqual(len(self.hub._open), 1)
+
+
 class StubService:
     def __init__(self, device):
         self.device, self._jobs, self.closed = device, {}, False
@@ -170,7 +240,7 @@ class LanModeTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(self.opened[0].closed)
         self.opened[2]._jobs["busy"] = "x"
-        self.assertEqual(self.get("/api/state", cookie=a)[0], 400)  # everyone busy: try again later
+        self.assertEqual(self.get("/api/state", cookie=a)[0], 503)  # everyone busy: try again later
 
     def test_loopback_server_is_unchanged(self):
         self.assertFalse(make_server.__kwdefaults__["lan"])

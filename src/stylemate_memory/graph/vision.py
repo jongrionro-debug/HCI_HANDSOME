@@ -280,28 +280,34 @@ def complement(vision: "Vision", intent: dict[str, Any], products: list[dict[str
             "similar": similar if centre is not None else None, "notes": notes, "used": used, "model": vision.model}
 
 
-_SHARED: dict[str, Vision | None] = {}
-_SHARED_LOCK = threading.Lock()
+_LOADED: dict[tuple[str, int, int], Vision] = {}  # one read-only index per vector file, shared by every engine
+_LOAD_LOCK = threading.Lock()
 
 
 def load(path: str | os.PathLike[str] | None = None, text_encoder: Callable[[list[str]], Any] | None = None) -> Vision | None:
     """Vision from STYLEMATE_IMAGE_EMBEDDINGS, or None when anything needed is missing.
 
-    Without an explicit encoder the result is shared per file: several phones on one LAN server
-    (one ConsumerService each) then hold one copy of the vectors and one SigLIP text tower."""
+    With the default text encoder the index is loaded once per file (path, size, mtime) and shared, so several
+    services in one process (LUMI_MULTI_USER names, or phones on one --lan server) hold one copy of the vectors
+    and one SigLIP text tower."""
     path = path or os.environ.get("STYLEMATE_IMAGE_EMBEDDINGS")
     if not path or not Path(path).is_file():
         return None
     if text_encoder is None:
-        with _SHARED_LOCK:
-            key = str(Path(path).resolve())
-            if key not in _SHARED:
-                _SHARED[key] = _load(path, None)
-            return _SHARED[key]
-    return _load(path, text_encoder)
+        stat = Path(path).stat()
+        key = (str(Path(path).resolve()), stat.st_size, stat.st_mtime_ns)
+        with _LOAD_LOCK:
+            if key not in _LOADED:
+                loaded = _read(path, None)
+                if loaded is None:
+                    return None
+                _LOADED.clear()
+                _LOADED[key] = loaded
+            return _LOADED[key]
+    return _read(path, text_encoder)
 
 
-def _load(path: str | os.PathLike[str], text_encoder: Callable[[list[str]], Any] | None) -> Vision | None:
+def _read(path: str | os.PathLike[str], text_encoder: Callable[[list[str]], Any] | None) -> Vision | None:
     try:
         import numpy as np
         data = np.load(path, allow_pickle=False)
