@@ -73,3 +73,4 @@ ADR은 구조·계약·운영·연구 방향에 오래 영향을 주는 선택�
 - [0033 · 요구별 PI 표현 범위와 확정 연구 질문](0033-requirement-coverage-and-research-questions.md)
 
 - [0034 · 최신 통합 패키지 17,438개를 공통 데이터로 사용](0034-latest-unified-catalog.md)
+- [0036 · 최종 앱의 명시적 품목 변경은 공통 요구를 이어받은 새 요청으로 연결한다](0036-explicit-category-continuation.md)

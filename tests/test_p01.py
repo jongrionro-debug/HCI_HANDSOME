@@ -18,6 +18,19 @@ class P01CoreTests(StructuredHarness):
     def product(self,op,ids,text=None,ok=True):
         return self.send({'op':'product_action','operation':op,'product_ids':ids,'text':text},ok=ok)
 
+    def test_rejecting_the_screen_in_words_shows_new_cards(self):
+        # 2026-12-13: "이건 별로야 다른 스타일로" with no photo picked asked "어느 옷을 말하는지" and kept the cards
+        self.begin_results(turn())
+        before={c['product_id'] for c in self.cards()}
+        self.feedback(text='이건 별로야 다른 스타일로')
+        self.assertNotEqual(self.intent()['conversation_action']['action'],'clarify')
+        said=[e for e in self.intent()['chat'] if e.get('role')=='user'][-1]
+        self.assertTrue(said['all_bad'])
+        self.assertFalse(before & {c['product_id'] for c in self.cards()})
+        # a liked screen or one unclear card still behaves as before
+        self.assertFalse(conversation.rejects_shown('좋은데 다른 색도 있어?'))
+        self.assertFalse(conversation.rejects_shown('별로 안 비싼 걸로'))
+
     def test_historical_save_is_independent_and_replay_safe(self):
         self.begin_results(turn())
         old=self.cards()[0]['product_id']
@@ -191,6 +204,14 @@ class P01PolicyTests(unittest.TestCase):
         i['conversation_focus']={'product_ids':['1']}
         action=conversation.prepare(i,{'chat_text':'이거 좀 부담스러워'},products)
         self.assertEqual(action['product_ids'],['1'])
+
+    def test_a_question_about_a_picked_photo_is_answered_not_searched(self):
+        # 2026-12-13: "이거 겨울에 입기 따뜻할까?" on a picked card ran a ~30 s search and showed new clothes
+        products=[{'product_id':str(n),'title':'상의'+str(n)} for n in range(4)]
+        for text,action in (('이거 겨울에 입기 따뜻할까?','explain'),('이건 무슨 소재야?','explain'),('이거 데이트에 입어도 돼?','explain'),
+                            ('이거랑 비슷한 거 있어?','similar'),('이 색으로 더 보여줘','recommend'),('이거 다른 색도 있어?','recommend')):
+            i={'condition':'L2','chat_in':{},'chat':[],'shortlist':[],'last_grid':{'cards':products},'seen_products':['0','1','2','3']}
+            self.assertEqual(conversation.prepare(i,{'chat_text':text,'product_references':['1']},products)['action'],action,text)
 
     def test_question_format_follows_the_uncertainty_not_a_rotation_quota(self):
         candidate={'kind':'check','axes':['Style'],'modes':['photo_chips','text_options']}

@@ -14,6 +14,7 @@ A faulty tool is dropped with a reason; only a malformed answer as a whole fails
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -175,7 +176,10 @@ Study core additions:
   or quote history. The host binds the original span if your copied quote differs. Separate clauses need
   separate evidence, even within one sentence. History resolves context; only current words authorize edits.
 - track_requirement: record EVERY independent request/praise/negative/uncertain clause, alongside PI/impression/
-  critique tools when applicable. dimension is a stable semantic name (sleeve_length, body_length, neckline,
+  critique tools when applicable. Record clothing qualities only: "더 보여줘", "선택한 옷과 비슷한 옷을 더 보여줘",
+  saving, comparison, advice and UI instructions are actions, not additional clothing requirements. Never emit a
+  generic "추가 요구" summary. Keep any actual clothing condition in a mixed request as its own clause.
+  dimension is a stable semantic name (sleeve_length, body_length, neckline,
   fabric_opacity, fabric_structure, style, color...). summary is a concise Korean request label, not formal reported speech ("짧은 소매", not "짧은 소매를 원한다"). polarity
   prefer|avoid|retain|explore preserves negation and praise. verification appearance for visible appearance,
   physical for opacity/comfort/actual measurements that photos cannot verify, catalog for explicit named facts,
@@ -185,6 +189,8 @@ Study core additions:
   Do not put sleeve and body requests into one Length critique: Top Length mixes sleeve and body categories.
   A cropped BODY can use PI Length Cropped; slightly shorter long SLEEVES remain separate/unverified.
   A physical request stays recorded even if no current tool can verify it. Do not invent product measurements.
+  Example: "비치는 건 싫어" -> dimension fabric_opacity, summary "비침", polarity avoid, verification physical,
+  pi_axes [], pi_coverage none, en null. Avoid supplies the negative direction; do not label it "비침 없음".
   pi_axes lists ONLY axes that express THIS requirement (pattern -> Pattern, garment_type -> Type).
   pi_coverage exact means those PI values FULLY express this requirement; partial means some qualifiers remain;
   none means PI cannot express it. Never reuse another clause's tool just because the quote overlaps.
@@ -304,7 +310,12 @@ def _named_value(label: str, pi: dict[str, Any]) -> tuple[str, str] | None:
     """A visual-condition target that is exactly a dictionary value name (Korean label or English) -> (axis, value).
     "단추" is Detail Buttons; "큰 로고" (a size of a logo) is not a value and stays a visual condition."""
     from .labels import value_label
-    wanted = label.strip().lower()
+    wanted = re.sub(r"\s+(?:실루엣|패턴)$", "", label.strip().lower())  # "와이드 실루엣" names Silhouette Wide
+    alias = {"줄무늬": ("Pattern", "Stripe"), "민무늬": ("Pattern", "Solid"),
+             "무늬 없는": ("Pattern", "Solid"), "무늬 없음": ("Pattern", "Solid"), "단색": ("Pattern", "Solid"),
+             "땡땡이": ("Pattern", "Dot")}.get(wanted)
+    if alias and alias[1] in ((pi.get(alias[0]) or {}).get("values") or []):
+        return alias
     for axis in VISIBLE_AXES:
         for value in (pi.get(axis) or {}).get("values") or []:
             if wanted in (value.lower(), value_label(axis, value).lower()):
@@ -384,7 +395,7 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                 bindings, price = [{"feature": axis, "values": list(dict.fromkeys(values)), "match": "any"}], None
             if "track_requirement" in names and axis != 'Price':
                 from .dialogue import pi_semantic_issue
-                issue = pi_semantic_issue(axis, values, args['quote'], pi)
+                issue = pi_semantic_issue(axis, values, args['quote'], pi, args.get('polarity'))
                 if issue:
                     drop(name, issue)
                     continue
@@ -426,10 +437,24 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                     or args.get("direction") not in VISUAL_DIRECTIONS or args.get("strength") not in VISUAL_STRENGTHS):
                 drop(name, "visual_shape")
                 continue
+            # The direction supplies the negation. Reject an already-negated
+            # target rather than turning "장식 없이 깔끔한" into an unwanted look.
+            # "로고 없는 옷은 싫어" explicitly rejects the absence and remains valid.
+            from . import preferences as pref_state
+            canonical = pref_state.normalize_visual({'kind':'visual','polarity':'avoid','text':label,
+                'quote':args['quote'],'en':args.get('en')}) if args['direction']=='absent' else {}
+            if canonical.get('semantic_canonical'):
+                label = canonical['text']
+                args = dict(args, target=label, en=canonical['en'])
+            issue=pref_state.avoidance_issue(label,args['quote'],args.get('en')) if args['direction']=='absent' else None
+            if issue:
+                drop(name, issue)
+                continue
             named = _named_value(label, pi)
             if named and "track_requirement" in names:
                 from .dialogue import pi_semantic_issue
-                if pi_semantic_issue(named[0], [named[1]], args['quote'], pi):
+                if pi_semantic_issue(named[0], [named[1]], args['quote'], pi,
+                                     'avoid' if args['direction']=='absent' else 'prefer'):
                     named = None  # coarse label normalization must not swallow a specific visual request
             if named:  # a dictionary value: the PI path filters products now, no VLM needed
                 axis, value = named
@@ -512,6 +537,21 @@ def convert(raw: Any, payload: dict[str, Any], registry: Any, names: tuple[str, 
                     or args.get('pi_coverage', 'exact') not in ('exact', 'partial', 'none')):
                 drop(name, 'requirement_coverage_shape')
                 continue
+            if args['dimension']=='fabric_opacity':
+                # Opacity cannot be verified from a product photo, even when the
+                # model inconsistently labels this same dimension as appearance.
+                args=dict(args,verification='physical',pi_axes=[],pi_coverage='none')
+            if args['verification']=='physical':
+                args=dict(args,en=None)
+            if args['polarity']=='avoid':
+                from . import preferences as pref_state
+                canonical=pref_state.normalize_feature(args)
+                english=None if args['verification']=='physical' else canonical.get('en')
+                issue=pref_state.avoidance_issue(canonical['summary'],args['quote'],english)
+                if issue:
+                    drop(name,issue)
+                    continue
+                args=dict(args,summary=canonical['summary'],en=english)
             requirements.append(dict(args, target_id=target_id))
             accepted.append(name)
             kept_calls.append(deepcopy(call))

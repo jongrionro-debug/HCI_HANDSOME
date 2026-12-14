@@ -31,6 +31,21 @@ def plan(state, **kw):
 
 
 class ConditionTableTests(unittest.TestCase):
+    def test_product_cache_reads_maps_only_for_requested_garments(self):
+        from types import SimpleNamespace
+        from stylemate_memory.graph.service import GraphBridge
+        catalog=mock.Mock()
+        catalog.current_versions.return_value={'catalog_version':'v1','products':[],'images':[]}
+        catalog.export_records.return_value=[{'product_id':g,'garment_type':g,'images':[],
+            'raw_metadata':{},'title':g,'source':{},'description':None} for g in ('Top','Outer','Bottom')]
+        catalog.get_product_map.return_value={'registry_version':'lumi-pi-v5.1','assertions':[]}
+        bridge=GraphBridge(SimpleNamespace(_catalog=catalog,registry=None))
+        bridge._targets=[{'target_id':'top','garment_type':'Top'}]
+        self.assertEqual([p['product_id'] for p in bridge.products_now()],['Top'])
+        catalog.get_product_map.assert_called_once_with('Top')
+        bridge.products_now()
+        catalog.get_product_map.assert_called_once_with('Top')  # subsequent state polls reuse the cache
+
     def test_profiles_follow_adr_0030(self):
         rows = {n: (p.structured, p.vision, p.panel, p.memory) for n, p in conditions.PROFILES.items()}
         self.assertEqual(rows, {"B": (False, False, False, False), "L1": (True, True, False, False),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
@@ -141,9 +143,22 @@ class ConsumerService:
                 db = Path(db_path)
                 # Checkpoints sit next to the external memory DB, never in the repository.
                 self._graph = GraphEngine(self._graph_bridge, db.with_name(db.stem + ".graph.sqlite3"))
+                if os.environ.get("LUMI_APP", "off").strip().casefold() == "on":
+                    self._models.submit(self._warm)  # final LUMI: the first search should not pay for loading
             except BaseException:
                 self.close()
                 raise
+
+    def _warm(self) -> None:
+        """Load the SigLIP2 vectors, its text tower and the catalog view once at start (LUMI_APP=on)."""
+        try:
+            vision = self._graph.vision
+            if vision is not None:
+                vision.text(["a photo of clothing"])
+            from .graph.service import warm_catalog
+            warm_catalog(self._catalog)
+        except Exception:
+            pass  # warming is an optimisation; the first turn loads whatever is missing
 
     def _open(self, db_path: Any, catalog_path: Any, image_root: Any, clock: Any) -> None:
         from .catalog import Catalog
@@ -318,7 +333,10 @@ class ConsumerService:
         }
         if self.engine == "graph":
             from .graph.grid import ui_mode
+            from .graph import talk as free_talk
             result["ui"] = ui_mode()  # Phase 3: STYLEMATE_UI=chat (default) | grid
+            if free_talk.enabled():
+                result["lumi_app"] = True  # final LUMI: opening screen, free talk, no study chrome
         if request_id is None:
             return result
         snapshot = self._snapshot(request_id)
@@ -412,6 +430,13 @@ class ConsumerService:
                             "snapshot": {"meaning": None, "bindings": [], "subject_refs": []}})
         return reviews
 
+    def talk(self, body: Any) -> dict[str, Any]:
+        """Final LUMI free talk (graph/talk.py). Model work runs on the model executor, data on the DB thread."""
+        if self.engine != "graph":
+            raise StyleMateError("invalid_input")
+        from .graph import talk as free_talk
+        return free_talk.handle(self, body)
+
     def command(self, command: c.ConsumerCommand) -> c.ConsumerResult:
         return self._run(self._command, deepcopy(command))
 
@@ -433,7 +458,13 @@ class ConsumerService:
                 if self._graph is not None and action["mode"] == "shopping":
                     from .graph.service import start_info as graph_start_info
                     start_info = graph_start_info(action)
-                elif action.get("gender") is not None or action.get("situation") is not None or action.get("condition") is not None:
+                    if 'continue_from' in action:
+                        if start_info['condition'] != 'L2':
+                            raise StyleMateError('invalid_input')
+                        from .graph.continuation import prepare as prepare_continuation
+                        start_info['continuation'] = prepare_continuation(self, action['continue_from'], action['targets'])
+                elif (action.get("gender") is not None or action.get("situation") is not None
+                      or action.get("condition") is not None or action.get('continue_from') is not None):
                     raise StyleMateError("invalid_input")
                 request = self._store.start_request(self.user_id, input_id=self._step(command_id, "start"),
                     text=action["text"], timezone=action["timezone"], mode=action["mode"], targets=action["targets"],
@@ -554,7 +585,7 @@ class ConsumerService:
             raise StyleMateError("invalid_input")
         optional = {"text"} if action["op"] == "respond_comparison" and "text" in action else set()
         if action["op"] == "start_request":
-            optional = {k for k in ("gender", "situation", "condition") if k in action}
+            optional = {k for k in ("gender", "situation", "condition", "continue_from") if k in action}
         if action["op"] == "grid_feedback":
             optional = {k for k in ("liked", "mode", "references") if k in action}
         if action["op"] == "adjust_intent" and "edit" in action:

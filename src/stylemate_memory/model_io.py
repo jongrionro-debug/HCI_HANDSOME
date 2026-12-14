@@ -529,6 +529,9 @@ class FakeModelGateway(ModelOperations):
             elif results:
                 action.update(action='finish', query=None, message='조건에 맞는 상품을 찾지 못했어요. 조건을 바꿔 볼까요?')
             return action
+        if {"route", "suggest"} <= set(properties):  # final LUMI free talk: offline, no semantic claim
+            return {"route": "talk", "message": "연습 모드라 자세한 답은 어려워요. 찾는 옷을 말씀해 주시면 골라 볼게요.",
+                    "suggest": "", "garment": None, "gender": None}
         if "candidates" in properties:
             return {"candidates": [], "questions": []}
         if "suggestions" in properties:

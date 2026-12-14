@@ -703,6 +703,7 @@ class StartRequestUI(TypedDict):
     text: str | None
     gender: NotRequired[Literal["men", "women"] | None]   # ADR 0015 graph engine only
     situation: NotRequired[StartSituation | None]         # ADR 0015 graph engine only
+    continue_from: NotRequired[str]  # final app: same user's explicit category change
 
 
 class SimpleUI(TypedDict):

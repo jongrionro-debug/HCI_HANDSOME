@@ -36,4 +36,8 @@ const photoOnly=replyPresentation({text:'선택하신 사진과 분위기가 가
 assert.equal(photoOnly.summary,'');assert.deepEqual(photoOnly.sections,[]);
 const mixed=replyPresentation({notices:[{kind:'rationale',text:'공통 추천 근거: 고르신 짧은 기장 / 사진에서 보이는 느낌을 참고했어요. (추정)'}]});
 assert.deepEqual(mixed.sections[0].items,['고르신 짧은 기장']);
-console.log(JSON.stringify({ok:true,checks:14}));
+const oldUnmet=replyPresentation({notices:[{reply:{summary:'다시 골랐어요.',sections:[
+ {title:'반영한 내용',items:['소매 길이 — 원하신 정도까지 맞추지는 못했어요','색상: 네이비']}],details:[]}}]});
+assert.deepEqual(oldUnmet.sections,[{title:'반영한 내용',items:['색상: 네이비']}]);
+assert.ok(!JSON.stringify(replyPresentation({text:'다시 골랐어요 — 원하신 정도까지 맞추지는 못했어요'})).includes('맞추지는 못'));
+console.log(JSON.stringify({ok:true,checks:16}));

@@ -330,6 +330,21 @@ def correct(state: dict[str, Any], *, target_id: str | None, axis: str, values: 
     return new_id
 
 
+_POINTING = re.compile(r"이런|요런|저런|그런|이거|요거|이것|이\s*(?:옷|느낌|스타일|분위기|디자인)|비슷")
+_FILLER = re.compile(r"이런|요런|저런|그런|이거|요거|이것|느낌|스타일|분위기|디자인|옷|거|것|좋아요?|좋은데|좋다|좋네요?|"
+                     r"괜찮[가-힣]*|마음에\s*들[가-힣]*|선택한|선택된|고른|골라\s*준|보여\s*준|사진|지금|원한다|원해요?|원함|유지|그대로|비슷[가-힣]*|선호|계속|이|그|저|의|인데|은|는|가|을|를|도|"
+                     r"으로|로|요|해요?|하게|한|"
+                     r"니트|스웨터|카디건|가디건|셔츠|블라우스|티셔츠|맨투맨|후드티|후디|상의|코트|재킷|자켓|패딩|점퍼|아우터|"
+                     r"바지|팬츠|슬랙스|청바지|하의|스커트|치마|[\s.,!?~]")
+
+
+def points_only(text: str | None) -> bool:
+    """"이런 느낌 좋아", "이거랑 비슷한 거", "이런 느낌 유지": words that only point at the picked photos. Their meaning
+    is the pick itself (image evidence), so they are not a wish to keep or show in words."""
+    text = str(text or "")
+    return bool(_POINTING.search(text)) and len(_FILLER.sub("", text)) < 2
+
+
 def positive_feature(text: str) -> str:
     """Remove an explicit predicate negation, never an arbitrary '안' substring or a degree qualifier."""
     text=re.sub(r'([가-힣]+)하지\s*않(?:은|는)\s*',r'\1한 ',text)
@@ -337,9 +352,29 @@ def positive_feature(text: str) -> str:
         text=re.sub(before+r'\s*않(?:은|는)',after,text)
     text=re.sub(r'스럽지\s*않(?:은|는)', '스러운',text)
     text=re.sub(r'(튀|띄)지\s*않는\s*',r'\1는 ',text)
+    text=re.sub(r'([가-힣])지\s*않는',r'\1는',text)  # "부해 보이지 않는" -> "부해 보이는", "붙지 않는" -> "붙는"
     text=re.sub(r'\s*(?:이|가)?\s*없는\s*(?:디자인|옷|상품|것)?$', '',text)
     text=re.sub(r'\s*(?:이|가)?\s*없음$', '',text)
+    text=re.sub(r'\s*(?:기피|회피|배제|제외|지양|싫음|거부)$', '',text)  # "와이드 실루엣 기피": avoid is the direction
+    text=re.sub(r'^덜\s+', '',text)  # avoid "덜 부해 보이는 것" means avoid looking puffy
     return text.strip()
+
+
+def disliked_absence(name: str, quote: str) -> bool:
+    """'로고 없는 건 싫어' rejects absence, not the logo itself."""
+    return bool(name.strip() and re.search(re.escape(name.strip())+
+        r'\s*(?:가|이|은|는)?\s*없(?:는|던|어|으|음|이).{0,14}(?:싫|원하지)',quote,re.I))
+
+
+def avoidance_issue(label: str, quote: str, en: str | None = None) -> str | None:
+    if disliked_absence(label,quote):
+        return 'disliked_absence_not_feature_avoidance'
+    if re.search(r'(?:않|없|없이).{0,14}(?:싫|피하|제외|말고|부담|원하지)',quote):
+        return None  # rejecting an absent property is a legitimate double negative
+    if (re.search(r'지\s*않|없(?:는|이|음)',label)
+            or re.search(r'\b(?:not|no|without)\b|\bnon[-\s]',en or '',re.I)):
+        return 'negated_avoidance_target'
+    return None
 
 
 def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
@@ -356,9 +391,20 @@ def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
         degree = bool(re.search(r'덜|조금|줄|너무|과하|과한',quote))
         out['text'] = '강한 표면 광택' if degree else '표면 광택'
         out['en'] = 'a garment with a highly glossy shiny surface' if degree else 'a garment with a glossy shiny surface'
+        out['semantic_canonical'] = True
         return out
-    text=item.get('text') or '';positive=positive_feature(text)
-    en=item.get('en') or '';clean_en=en
+    text=item.get('text') or ''
+    en=item.get('en') or ''
+    # "너무 붙지 않는 핏" to avoid, described as "a relaxed fit that is not tight": the model negated twice. Avoiding
+    # that description would push relaxed fits DOWN; what was said is a wish FOR it.
+    inner=re.sub(r'^(?:no|without|not)\s+|^(?:a|an)\s+non[- ]|\bwith\s+no\s+','',en,flags=re.I)
+    if re.search(r'[가-힣]지\s*않(?:는|은)',text) and re.search(r'\b(?:not|no|without)\b',inner,re.I):
+        out=copy.deepcopy(item)
+        out.setdefault('semantic_original',{'text':text,'en':item.get('en'),'polarity':'avoid'})
+        out['polarity']='prefer'
+        return out
+    positive=positive_feature(text)
+    clean_en=en
     # A target's English description is affirmative; direction already supplies the absence operator.
     if positive!=text or re.search(r'없|않|말고|피하|싫|보다|제외',quote):
         clean_en=re.sub(r'^(?:no|without|not)\s+','',en,flags=re.I)
@@ -373,6 +419,19 @@ def normalize_visual(item: dict[str, Any]) -> dict[str, Any]:
 
 def normalize_feature(item: dict[str, Any]) -> dict[str, Any]:
     if item.get('kind')=='visual':return normalize_visual(item)
+    if item.get('polarity')=='avoid' and item.get('summary'):
+        # The direction already says to avoid this target. "비침 방지" or
+        # "로고 없음 방지" would add another negative operator to the chip.
+        target=re.sub(r'\s*(?:방지|기피|회피|배제|제외|지양|싫음|거부)$','',item['summary']).strip()
+        if target and target!=item['summary']:
+            item=dict(item,summary=target,semantic_original={'summary':item['summary']})
+    if item.get('verification')=='physical' and item.get('polarity')=='avoid' and item.get('summary'):
+        # Presentation of an unverified physical need still needs a single direction.
+        # Do not turn "avoid opacity" into "avoid no transparency".
+        if not re.search(r'(?:않|없|없이).{0,14}(?:싫|원하지)',item.get('quote') or ''):
+            positive=positive_feature(item['summary'])
+            if positive != item['summary']:
+                return dict(item,summary=positive,semantic_original={'summary':item['summary']})
     if item.get('summary') and item.get('verification')!='physical':
         proxy=dict(item,kind='visual',text=item['summary'])
         changed=normalize_visual(proxy)
@@ -380,6 +439,8 @@ def normalize_feature(item: dict[str, Any]) -> dict[str, Any]:
             out=copy.deepcopy(item)
             out.setdefault('semantic_original',{'summary':item['summary'],'en':item.get('en')})
             out['summary'],out['en']=changed['text'],changed['en']
+            out['polarity']=changed.get('polarity',item.get('polarity'))
+            if changed.get('semantic_canonical'):out['semantic_canonical']=True
             if re.search(r'반질|번들|광택|윤기',item.get('quote') or '') and re.search(r'덜|조금|줄|너무|과하',item.get('quote') or ''):
                 out['terms']=[]  # A relative amount cannot be excluded by matching a broad title word.
             return out

@@ -110,9 +110,13 @@ def absorb_wishes(intent: dict[str, Any], wishes: list[dict[str, Any]], replaces
                                  or value_label("Style", v).lower() in quote.lower()]
                         references = (intent.get("refinement") or {}).get("product_ids", [])
                         invariant = bool(references and any(w in quote for w in ("그대로", "유지")))
+                        if not named and not invariant and prefs.points_only(quote):
+                            _log(intent, "interpretation_dropped", axis="Style", quote=quote)
+                            continue  # "이런 스타일로 더": the picked photos carry the style, not a guessed word
                         if not named and not invariant:
                             hid = prefs.suppose(state, target_id=target_id, axis="Style", values=list(binding["values"]),
-                                                source="text", quote=quote, evidence=evidence, scope=sc, turn=turn)
+                                                source="text", quote=quote, evidence=evidence, scope=sc,
+                                                polarity=wish["polarity"], turn=turn)  # "슬랙스 말고" is no wish FOR 포멀
                             if hid:
                                 ids.append(hid)
                             _log(intent, "interpretation_demoted", axis="Style", quote=quote)
@@ -126,7 +130,7 @@ def absorb_wishes(intent: dict[str, Any], wishes: list[dict[str, Any]], replaces
                     ids.append(prefs.say_price(state, target_id=target_id, op=price["op"], min_krw=price["min_krw"],
                                                max_krw=price["max_krw"], quote=quote, evidence=evidence, scope=sc,
                                                required=True, turn=turn))
-                if wish.get("fea") and wish["polarity"] == "prefer":
+                if wish.get("fea") and wish["polarity"] == "prefer" and not (prefs.points_only(quote) or prefs.points_only(wish.get("content"))):
                     ids.append(prefs.say_feeling(state, target_id=target_id, text=wish.get("content") or quote,
                                                  quote=quote, evidence=evidence, scope=sc, required=required,
                                                  en=(english or {}).get(key), turn=turn))
@@ -225,6 +229,8 @@ def absorb_visual(intent: dict[str, Any], conditions: list[dict[str, Any]]) -> N
     """An out-of-PI look ("큰 로고 없는") kept in the user's words. Both structured study conditions check it as an estimate."""
     state = _state(intent)
     for condition in conditions:
+        if prefs.points_only(condition["target"]) or prefs.points_only(condition["quote"]):
+            continue  # "이런 느낌" is what the picked photos already carry
         polarity = "avoid" if condition["direction"] == "absent" else "prefer"
         known = [i for bucket in SETTLED for i in prefs.active(state, bucket, condition["target_id"], None, kind="visual")
                  if i["text"] == condition["target"] and i["target_id"] == condition["target_id"]]

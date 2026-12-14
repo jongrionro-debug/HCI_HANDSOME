@@ -363,8 +363,9 @@ class DialogueTests(StructuredHarness):
         reply=dialogue.reply_outline({'reference_turn':True},[{}]*4,rows,changes)
         self.assertIn('말씀하신 방향',reply['summary'])
         self.assertEqual(reply['sections'][0]['items'][0],'색상: 검정 · 차콜 등 6가지를 우선했어요')
-        self.assertTrue(any('소매 길이' in item and '맞추지는 못' in item
-                            for section in reply['sections'] for item in section['items']))
+        self.assertFalse(any('소매 길이' in item for section in reply['sections'] for item in section['items']))
+        self.assertNotIn('원하신 정도까지 맞추지는 못했어요',str(reply))
+        self.assertEqual(rows[1]['status'],'unverified')  # omitting the sentence does not mark the request fulfilled
         self.assertTrue(all(section['title'] in ('비교 기준','반영한 내용','고른 이유') for section in reply['sections']))
         self.assertNotIn('4벌 중 4벌',str(reply))
         rows[0]['pi_matches']=0

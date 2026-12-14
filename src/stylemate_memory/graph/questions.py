@@ -29,6 +29,8 @@ All numbers here are pilot assumptions (가정) named in the decision documents.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import math
 import os
 import random
@@ -292,11 +294,35 @@ def _image(product: dict[str, Any]) -> dict[str, Any]:
     return {"product_id": product["product_id"], "image_id": product["image_id"], "image_version": product["image_version"]}
 
 
+# The photo that stands for a value (2026-12-11): among the products carrying it, the one whose picture looks most like
+# the value to SigLIP2 ("a photo of minimal style clothing"). The engine sets the vision index per turn; without one
+# (B, L1, no vectors) the old order stays: single-valued first, the dominant Type next, then the product ID.
+RANKER: ContextVar[Any] = ContextVar("lumi_question_ranker", default=None)
+RANK_POOL = 60
+
+
+def value_prompt(axis: str, value: str, kind: str | None) -> str:
+    thing = (kind or "clothing").lower()
+    if axis == "Style":
+        return f"a photo of {value.lower()} style {thing}"
+    return f"a photo of {thing} with {value.lower()} {axis.lower()}"
+
+
 def _representative(pool: list[dict[str, Any]], axis: str, value: str, kind: str | None) -> dict[str, Any] | None:
     """One product showing the value: single-valued on the axis first, the dominant Type next (3-mapping 7절)."""
     options = [p for p in pool if value in (p["facts"].get(axis) or []) and p.get("image_id")]
     options.sort(key=lambda p: (len(p["facts"].get(axis) or []) != 1,
                                 kind is not None and kind not in (p["facts"].get("Type") or []), p["product_id"]))
+    vision = RANKER.get()
+    if vision is not None and len(options) > 1:
+        head = [p for p in options if len(p["facts"].get(axis) or []) == 1 and (kind is None or kind in (p["facts"].get("Type") or []))]
+        head = (head or options)[:RANK_POOL]
+        target = vision.text([value_prompt(axis, value, kind)])
+        if target:
+            scored = [(vision.cosine(p, target[0]), p) for p in head]
+            scored = [(c, p) for c, p in scored if c is not None]
+            if scored:
+                return max(scored, key=lambda cp: cp[0])[1]
     return options[0] if options else None
 
 

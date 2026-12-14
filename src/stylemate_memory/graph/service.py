@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from typing import Any
 from urllib.parse import quote
 
@@ -26,6 +27,8 @@ from . import questions
 from . import scoring
 from . import structured
 from . import panel as understanding
+from . import reply as natural_reply
+from . import talk as free_talk
 from .labels import VALUE_LABELS_KO, value_label
 from .summary_text import POLISH_INSTRUCTIONS, polish_payload, polish_schema, validate_polish
 
@@ -37,6 +40,67 @@ def profile_rewrite_enabled() -> bool:
     """F3: STYLEMATE_PROFILE_REWRITE=off skips the profile rewrite step (default on, ADR 0015 decision 6)."""
     return os.environ.get("STYLEMATE_PROFILE_REWRITE", "on").strip().lower() not in ("off", "0", "false", "no")
 
+
+
+# Final LUMI (2026-12-13): reading every product map took 3-5 s on the first turn of each garment, per phone (--lan
+# opens one service per device). The per-product facts depend only on the catalog file and its version, so they are
+# read once per process and shared; views per request target stay per bridge.
+_BASE_CACHE: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+_BASE_LOCK = threading.Lock()
+
+
+def _catalog_base(catalog: Any, version: Any, raw: bool, garments: set[str]) -> list[dict[str, Any]]:
+    """Per-product facts of the given garments, read once per catalog file/version/garment and shared."""
+    where = getattr(catalog, "db_path", None)
+    with _BASE_LOCK:
+        if where is not None:
+            for old in [k for k in _BASE_CACHE if k[0] == where and k[1] != version]:
+                del _BASE_CACHE[old]  # a new catalog version replaces the old one
+        missing = {g for g in garments if where is None or (where, version, raw, g) not in _BASE_CACHE}
+        fresh = _read_base(catalog, raw, missing) if missing else {}
+        if where is None:  # an in-memory catalog has no stable identity to share by
+            return [b for g in sorted(garments) for b in fresh.get(g, [])]
+        for g in missing:
+            _BASE_CACHE[(where, version, raw, g)] = fresh.get(g, [])
+        return [b for g in sorted(garments) for b in _BASE_CACHE[(where, version, raw, g)]]
+
+
+def warm_catalog(catalog: Any) -> None:
+    """Read every garment's facts once at server start, so no phone's first search pays for it."""
+    version = catalog.current_versions([], [])["catalog_version"]
+    for garment in sorted({r["garment_type"] for r in catalog.export_records()}):
+        _catalog_base(catalog, version, False, {garment})  # one garment at a time: a live turn can take the lock
+
+
+def _read_base(catalog: Any, raw: bool, garments: set[str]) -> dict[str, list[dict[str, Any]]]:
+    from ..registry import product_fact_statuses
+    records = [r for r in catalog.export_records() if r["garment_type"] in garments]
+    ids = [r["product_id"] for r in records]
+    images = [i["image_id"] for r in records for i in r["images"][:1] if i["kind"] == "local"]
+    # current_versions accepts at most 256 IDs per call; real catalogs are larger (ADR 0014).
+    maps, image_versions = {}, {}
+    for start in range(0, max(len(ids), len(images)), 256):
+        versions = catalog.current_versions(ids[start:start + 256], images[start:start + 256])
+        maps.update({p["product_id"]: p["map_version"] for p in versions["products"]})
+        image_versions.update({i["image_id"]: i["version"] for i in versions["images"]})
+    bases: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        facts: dict[str, list[str]] = {}
+        if not raw:
+            try:
+                product_map = catalog.get_product_map(record["product_id"])
+            except Exception:
+                continue
+            statuses = product_fact_statuses(product_map["registry_version"])
+            for assertion in product_map["assertions"]:
+                obs = assertion["observation"]
+                if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
+                    facts[obs["feature"]] = sorted(obs["values"])
+        image = next((i for i in record["images"][:1] if i["kind"] == "local"), None)
+        bases.setdefault(record["garment_type"], []).append(
+            {"record": record, "facts": facts, "image": image, "map_version": maps.get(record["product_id"]),
+             "image_version": image_versions.get(image["image_id"]) if image else None})
+    return bases
 
 class GraphBridge:
     def __init__(self, service: Any) -> None:
@@ -143,45 +207,25 @@ class GraphBridge:
     def products_now(self, raw: bool = False) -> list[dict[str, Any]]:
         """Product views per request target (garment match), cached per catalog version."""
         def run() -> list[dict[str, Any]]:
-            from ..registry import product_fact_statuses
             catalog = self.s._catalog
             version = catalog.current_versions([], [])["catalog_version"]
             key = f"{raw}:{version}:{sorted((t['target_id'], t['garment_type']) for t in self._targets)}"
             if key in self._cache:
                 return self._cache[key]
-            records = catalog.export_records()
-            ids = [r["product_id"] for r in records]
-            images = [i["image_id"] for r in records for i in r["images"][:1] if i["kind"] == "local"]
-            # current_versions accepts at most 256 IDs per call; real catalogs are larger (ADR 0014).
-            maps, image_versions = {}, {}
-            for start in range(0, max(len(ids), len(images)), 256):
-                versions = catalog.current_versions(ids[start:start + 256], images[start:start + 256])
-                maps.update({p["product_id"]: p["map_version"] for p in versions["products"]})
-                image_versions.update({i["image_id"]: i["version"] for i in versions["images"]})
+            garments = {t['garment_type'] for t in self._targets}
             views = []
-            for record in records:
-                facts: dict[str, list[str]] = {}
-                if not raw:
-                    try:
-                        product_map = catalog.get_product_map(record["product_id"])
-                    except Exception:
-                        continue
-                    statuses = product_fact_statuses(product_map["registry_version"])
-                    for assertion in product_map["assertions"]:
-                        obs = assertion["observation"]
-                        if obs["domain"] == "PI" and obs["values"] and assertion["status"] in statuses:
-                            facts[obs["feature"]] = sorted(obs["values"])
-                image = next((i for i in record["images"][:1] if i["kind"] == "local"), None)
-                price = record["raw_metadata"].get("price_amount")
+            for base in _catalog_base(catalog, version, raw, garments):
+                record = base["record"]
+                image, price = base["image"], record["raw_metadata"].get("price_amount")
                 for target in self._targets:
                     if target["garment_type"] != record["garment_type"]:
                         continue
                     views.append({"product_id": record["product_id"], "target_id": target["target_id"],
                                   # B uses only the opaque version for shared candidate freshness checks, not PI content.
-                                  "product_map_version": maps.get(record["product_id"]),
+                                  "product_map_version": base["map_version"],
                                   "image_id": image["image_id"] if image else None,
-                                  "image_version": image_versions.get(image["image_id"]) if image else None,
-                                  "facts": facts, "absent_facts": record["raw_metadata"].get("absent_facts", {}), "price": price if type(price) is int else None,
+                                  "image_version": base["image_version"],
+                                  "facts": {a: list(v) for a, v in base["facts"].items()}, "absent_facts": record["raw_metadata"].get("absent_facts", {}), "price": price if type(price) is int else None,
                                   "gender": record["raw_metadata"].get("gender"),
                                   # PI v3 shapes (ordinal scores, colour Lab, price_krw) for answer reflection; None before v3.
                                   "v3": None if raw else record["raw_metadata"].get("pi_v3"),
@@ -276,6 +320,7 @@ def graph_view(service: Any, request_id: str) -> dict[str, Any] | None:
     clarify = intent.get("clarify") if prompt else None
     return {
         "outcome": intent["outcome"], "set_id": last["set_id"],
+        **({'continued_from': intent['continued_from']} if intent.get('continued_from') else {}),
         "slots": {c["candidate_id"]: c["slot"] for c in last["cards"]},
         "chips": chips,
         "question": question,
@@ -390,6 +435,10 @@ def _price_label(price: dict[str, Any]) -> str:
 
 def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
     """Transcript bubbles with image URLs and titles. Cards keep their candidate IDs so the latest set stays clickable."""
+    try:
+        natural = service._graph.replies(intent["request_id"]) if natural_reply.enabled() else {}
+    except Exception:
+        natural = {}
     titles: dict[str, str] = {}
     brands: dict[str, str | None] = {}
 
@@ -433,7 +482,17 @@ def _chat_view(service: Any, intent: dict[str, Any]) -> list[dict[str, Any]]:
         if entry.get("picks"):
             view["picks"] = [{"product_id": p, "title": title(p), "image_url": url(shortlist[p]) if p in shortlist else None}
                              for p in entry["picks"]]
+        reply = natural.get(entry.get("id"))
+        if reply and reply["status"] == "pending":
+            view["natural"] = {"pending": True}
+        elif reply and reply["status"] in ("ok", "fallback") and reply["text"]:
+            view["natural"] = {"text": reply["text"]}
         result.append(view)
+    if free_talk.enabled() and it.condition(intent) in (None, "L2"):
+        try:
+            result = free_talk.interleave(result, service._graph.talks(intent["request_id"]))
+        except Exception:
+            pass
     return result
 
 
@@ -557,8 +616,58 @@ def run_turn(service: Any, request_id: str, command_id: str, event: dict[str, An
             service._journal.set_operation(request_id, "error", "storage_failed")
         else:
             service._journal.set_operation(request_id, "idle")
+            if outcome == "grid" and natural_reply.enabled():
+                entry, _ = natural_reply.latest_cards_entry(intent)
+                if entry and entry["id"] not in service._graph.replies(request_id):
+                    service._graph.put_reply(request_id, entry["id"], "pending")
+                    service._models.submit(write_reply, service, request_id, entry["id"])
 
     service._submit_model(request_id, calculate, apply_result)
+
+
+def write_reply(service: Any, request_id: str, entry_id: str) -> None:
+    """Final LUMI: the sentence above the products just shown (graph/reply.py). Runs after the turn on the model
+    thread; the screen shows the cards first and polls until this is done. Any failure keeps the template reply."""
+    try:
+        intent = service._graph.intent(request_id)
+        entry, user = natural_reply.latest_cards_entry(intent or {})
+        if not intent or not entry or entry["id"] != entry_id:
+            service._graph.put_reply(request_id, entry_id, "skipped")
+            return
+
+        def gather() -> tuple[dict, dict, list[str], set[str]]:
+            views = {(v["product_id"], v["target_id"]): v for v in service._graph_bridge.products_now()}
+            ids = {c["product_id"] for c in entry["cards"]} | {s["product_id"] for s in intent.get("shortlist") or []}
+            titles = {}
+            for pid in ids:
+                try:
+                    record = service._catalog.get_record(pid)
+                    meta = record.get("raw_metadata") or {}
+                    titles[pid] = (record["title"], meta.get("brand") or meta.get("brand_text"))
+                except Exception:
+                    titles[pid] = ("", None)
+            try:
+                prefs = [i.get("chip_label") or i.get("label") for i in understanding.view(intent, service.registry)["items"]]
+            except Exception:
+                prefs = []
+            return views, titles, [p for p in prefs if p], natural_reply.vocabulary(service.registry)
+        views, titles, prefs, words = service._graph_bridge._db(gather)
+        data = natural_reply.payload(intent, entry, user, views, titles, prefs)
+        raw = service._graph.bridge.complete(natural_reply.INSTRUCTIONS, data, natural_reply.SCHEMA)
+        text = natural_reply.check((raw or {}).get("message"), data, words)
+        if not text:  # one more try, told what went wrong; the final app never leaves the products without a word
+            raw = service._graph.bridge.complete(natural_reply.INSTRUCTIONS, {**data, "rewrite": natural_reply.REWRITE},
+                                                 natural_reply.SCHEMA)
+            text = natural_reply.check((raw or {}).get("message"), data, words)
+        status = "ok" if text else "rejected"
+        if not text and natural_reply.app():
+            text, status = natural_reply.fallback(user), "fallback"
+        service._graph.put_reply(request_id, entry_id, status, text)
+    except Exception:
+        try:
+            service._graph.put_reply(request_id, entry_id, "failed")
+        except Exception:
+            pass
 
 
 # ---- ADR 0015 end summary ------------------------------------------------------------
@@ -898,6 +1007,9 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         if action["all_bad"] and fresh:
             raise StyleMateError("invalid_input")
         text = action["text"] if isinstance(action["text"], str) and action["text"].strip() else None
+        # "이건 별로야 다른 스타일로" with nothing picked rejects the screen: the same turn as the 다 별로 button
+        all_bad = action["all_bad"] or bool(text and not fresh and not selected and not references and not similar
+                                            and not action["dislikes"] and conversation.rejects_shown(text))
         feedback_ref = None
         if fresh or text or action["all_bad"]:
             if service._latest_pending(snapshot):
@@ -911,7 +1023,7 @@ def handle_command(service: Any, snapshot: dict[str, Any], command: dict[str, An
         run_turn(service, request_id, command_id, {"type": "feedback", "feedback_ref": feedback_ref,
             "answers_question": bool(text), "chat_text": text, "novel_hint": bool(text and mem.NOVEL_HINT.search(text)), "hints": text_hints(text),
             "grid": {"set_id": action["candidate_set_id"], "selected": selected,
-            "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": action["all_bad"],
+            "dislikes": list(action["dislikes"]), "similar": similar, "all_bad": all_bad,
             "liked": {cid: list(axes) for cid, axes in liked.items() if axes}, "references": references}})
         return True
     if op == "graph_summary":
@@ -994,9 +1106,9 @@ def start_info(action: dict[str, Any]) -> dict[str, Any]:
 
 
 def study_condition() -> str | None:
-    """ADR 0025: the server default study condition (LUMI_STUDY_CONDITION=B|L1|L2); unset = the normal LUMI."""
+    """Explicit server condition, or L2 for the final app; otherwise keep the legacy default."""
     value = os.environ.get("LUMI_STUDY_CONDITION", "").strip().upper()
-    return value if value in it.CONDITIONS else None
+    return value if value in it.CONDITIONS else 'L2' if free_talk.enabled() else None
 
 
 def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str, Any] | None,
@@ -1006,6 +1118,8 @@ def start(service: Any, request_id: str, command_id: str, feedback_ref: dict[str
     event |= {"start": {"gender": info["gender"], "situation": info["situation"], "condition": info.get("condition")},
               "novel_hint": info["novel_hint"],
               "chat_text": info.get("text")}
+    if info.get('continuation'):
+        event['start']['continuation'] = info['continuation']
     run_turn(service, request_id, command_id, event)
 
 
